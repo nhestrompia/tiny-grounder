@@ -1014,17 +1014,36 @@ class CompactSession(PlannerSession):
         dest_folders = list(folders)
         summary = decision.summary()
         target_key = call.target.key if call.target else None
-        receipt = await self._send("act", call.arguments, result, started)
+        async def auto(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why)
+
+        def command_button(label: str) -> str:
+            for el in state.ranked() + list(state.elements.values()):
+                if el.surface == state.surface and not el.is_fact and el.ref and norm(el.name) == norm(label) \
+                        and norm(el.role) == "button" and not el.flags.get("disabled"):
+                    return el.ref
+            return ""
+
+        args = call.arguments
+        chord = "CTRL+X" if move else "CTRL+C"
+        steps = args.get("actions") if isinstance(args.get("actions"), list) else []
+        if state.desktop_os == "windows" and any(st.get("chord") == chord for st in steps if isinstance(st, dict)):
+            # Explorer's command bar Copy/Cut: CTRL+C after a row click left the clipboard empty on the VM (the
+            # destination's Paste stayed disabled in copy-into); CTRL+C stays the fallback
+            label = "Cut" if move else "Copy"
+            if not command_button(label) and "find" in self.client.tools:
+                await auto("find", {"text": label, "k": 6}, f"find the command bar's {label} button")
+            button = command_button(label)
+            if button:
+                args = {"actions": [st if st.get("chord") != chord else {"op": "click", "ref": button} for st in steps]}
+        receipt = await self._send("act", args, result, started)
         if receipt is None or not receipt.ok:
             detail = f"{receipt.error_code}: {short(receipt.error_detail, 100)}" if receipt is not None else "client error"
             state.add_effect(Effect(state.step, summary, "failed", f"select and copy {name}: {detail}", state.surface,
                                     state.revision, target_key, decision.action or "", receipt.error_code if receipt else ""))
             self._unproductive(summary)
             return
-
-        async def auto(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
-            result.auto_calls += 1
-            return await self._send(tool, args, result, started, auto=why)
 
         def folder_ref(folder: str) -> str:
             for el in state.ranked() + list(state.elements.values()):
@@ -1088,11 +1107,7 @@ class CompactSession(PlannerSession):
         dest = "\\".join(dest_folders)
 
         def paste_button() -> str:
-            for el in state.ranked() + list(state.elements.values()):
-                if el.surface == state.surface and not el.is_fact and el.ref and norm(el.name) == "paste" \
-                        and norm(el.role) == "button" and not el.flags.get("disabled"):
-                    return el.ref
-            return ""
+            return command_button("Paste")
 
         async def listed_here() -> bool | None:
             """Whether the folder now shown lists the item (read from its Items View rows); None if unreadable."""

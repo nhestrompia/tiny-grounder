@@ -12,8 +12,9 @@ app = FastMCP("fake-explorer", instructions="Fake Explorer for arm tests. Finish
 ROOT = "C:\\work"
 TREE: dict[str, list[str]] = {ROOT: ["onyx-summary.txt", "reports"], ROOT + "\\reports": ["2024"],
                               ROOT + "\\reports\\2024": ["November"], ROOT + "\\reports\\2024\\November": []}
-# --empty: the command bar's Paste is omitted from snapshots (find lists it, and its click pastes), and CTRL+V pastes
-# only when the act clicked the Items View first (in an empty folder the focus sits on "This folder is empty.")
+# --empty (the VM's copy-into): the command bar's Copy and Paste are omitted from snapshots (find lists them); CTRL+C
+# copies nothing (only the Copy button does), and CTRL+V pastes only when the act clicked the Items View first (in an
+# empty folder the focus sits on "This folder is empty.")
 EMPTY = "--empty" in sys.argv
 STATE: dict[str, Any] = {"revision": 1, "folder": ROOT, "selected": [], "clipboard": [], "address": None, "calls": []}
 
@@ -54,7 +55,9 @@ def act(action: dict | None = None, actions: list[dict] | None = None) -> str:
         op = step.get("op")
         if op == "select_files":
             STATE["selected"] = list(step["names"])
-        elif op == "key" and step["chord"] == "CTRL+C":
+        elif op == "click" and step.get("ref") == "u01:02c":  # the command bar's Copy
+            STATE["clipboard"] = [(STATE["folder"], n) for n in STATE["selected"]]
+        elif op == "key" and step["chord"] == "CTRL+C" and not EMPTY:
             STATE["clipboard"] = [(STATE["folder"], n) for n in STATE["selected"]]
         elif op == "key" and step["chord"] == "CTRL+L":
             STATE["address"] = ""
@@ -79,7 +82,8 @@ def act(action: dict | None = None, actions: list[dict] | None = None) -> str:
 if EMPTY:
     @app.tool(description="Find.")
     def find(text: str, k: int = 8, surface: str | None = None) -> str:
-        hits = [{"type": "control", "ref": "u01:02q", "role": "button", "text": "Paste"}] if text == "Paste" else []
+        buttons = {"Paste": "u01:02q", "Copy": "u01:02c"}
+        hits = [{"type": "control", "ref": buttons[text], "role": "button", "text": text}] if text in buttons else []
         return env("find", {"status": "ok" if hits else "absent", "matches": hits})
 
 

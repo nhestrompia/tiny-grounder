@@ -290,7 +290,8 @@ async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path,
         server = json.loads((await client.call("state", {})).text)
     assert server["tree"]["C:\\work\\reports\\2024\\November"] == ["onyx-summary.txt"]
     assert "onyx-summary.txt" in server["tree"]["C:\\work"]  # a copy: the original stays
-    assert server["calls"][0] == [{"op": "select_files", "names": ["onyx-summary.txt"]}, {"op": "key", "chord": "CTRL+C"}]
+    copy = {"op": "click", "ref": "u01:02c"} if mode else {"op": "key", "chord": "CTRL+C"}  # the found Copy button
+    assert server["calls"][0] == [{"op": "select_files", "names": ["onyx-summary.txt"]}, copy]
     assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
     assert "copied onyx-summary.txt into reports\\2024\\November" in provider.prompts[2][1]["content"]
 
