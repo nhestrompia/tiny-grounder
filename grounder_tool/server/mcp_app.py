@@ -1008,8 +1008,12 @@ def build_mcp(
                     # Only a final batch step can request a desktop read. Keep single ops and web unchanged.
                     properties["action"].pop("description")
                     properties["actions"].pop("description")
-                    batch_op = properties["actions"]["items"]["properties"]["op"]
-                    batch_op["enum"] = [*operations, "snapshot", "find", "screenshot", "ocr"]
+                    batch = properties["actions"]["items"]["properties"]
+                    batch["op"]["enum"] = [*operations, "snapshot", "find", "screenshot", "ocr"]
+                    batch.update(surface={"type": "string"}, query={"type": "string"},
+                                 budget={"type": "integer"}, max_side={"type": "integer"})
+                    if "amount" in batch:
+                        batch["amount"].pop("description", None)
             elif fn in {done, done_compat}:
                 tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
                 if fn is done:

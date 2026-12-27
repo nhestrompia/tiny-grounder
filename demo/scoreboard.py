@@ -122,6 +122,9 @@ def join_official_scores(records: Iterable[dict[str, Any]], scores: dict[str, di
     for record in records:
         score = scores[record["_run_id"]]
         validate_official_score(score)
+        # Legacy score files predate launch IDs. New files must bind the exact launch.
+        if "launch_id" in score and score["launch_id"] != record.get("launch_id"):
+            raise ScoreboardError(f"official score is for a different launch of {record['_run_id']}")
         item = dict(record)
         item["harness_success"] = bool(record.get("success"))
         item["official_score"] = float(score.get("score", 0.0))

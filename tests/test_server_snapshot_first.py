@@ -248,6 +248,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = '<!doctype html><title>Success</title><main><h1>Success</h1></main>'
         elif parsed.path == "/paged-source":
             page_no = int((query.get("p") or ["1"])[0])
+            # Page two used to arrive after the deadline and was incorrectly counted.
+            # Only the already loaded prefix is authoritative until the cursor resumes.
             if page_no > 1:
                 time.sleep(1.1)
             body = paged_source_html(page_no)
@@ -1577,7 +1579,14 @@ def test_read_rows_remembered_source_sort_limit_partial_is_not_definitive(web_co
     assert coverage.get("query_sufficient") is not True
     assert rows["data"]["answerability"]["definitive"] is False
     assert rows["data"]["answerability"]["winner_definitive"] is False
-    assert rows["data"]["rows"] == [["Product 4", 40], ["Product 3", 30]]
+    assert rows["data"]["rows"] == [["Product 2", 20], ["Product 1", 10]]
+    resumed = web_core.read_rows(
+        "Products", columns=["Name", "Price"], sort="-price", limit=2,
+        scope="traverse", cursor=rows["next"], population_time_budget_seconds=8, surface=surface, detail="full",
+    )
+    assert "error" not in resumed, resumed
+    assert resumed["data"]["coverage"]["complete"] is True
+    assert resumed["data"]["rows"] == [["Product 6", 60], ["Product 5", 50]]
 
 
 def test_read_rows_remembered_source_never_shadows_visible_collection_match(web_core, nav_server):

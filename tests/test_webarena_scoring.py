@@ -74,3 +74,15 @@ def test_scorer_requires_selected_cells_even_when_absent_from_both_logs_and_scor
 def test_scorer_rejects_no_attempts(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="no WebArena attempt logs"):
         webarena.cmd_score(argparse.Namespace(out=str(tmp_path)))
+
+
+def test_scorer_binds_new_launch_and_replaces_prior_har(tmp_path, monkeypatch):
+    write_attempt(tmp_path)
+    path = tmp_path / "logs/run-a.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "launch_id": "current"}))
+    (tmp_path / "logs/current.net.jsonl").write_text('{"url": "fresh"}\n')
+    evaluator_output(monkeypatch, '{"run":"run-a","score":1,"status":"success"}\n')
+    webarena.cmd_score(argparse.Namespace(out=str(tmp_path)))
+    score = json.loads((tmp_path / "scores.jsonl").read_text())
+    assert score["launch_id"] == "current"
+    assert json.loads(path.with_suffix(".har").read_text())["log"]["entries"] == [{"url": "fresh"}]

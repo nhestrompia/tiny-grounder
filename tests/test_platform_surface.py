@@ -174,6 +174,8 @@ def test_desktop_batch_read_ops_are_valid_in_the_advertised_schema():
         _, tools = advertised(adapters)
         schema = tools["act"].inputSchema
         assert reads.isdisjoint(action_ops(tools))
+        batch = schema["properties"]["actions"]["items"]["properties"]
+        assert {"surface", "query", "budget", "max_side"} <= batch.keys()
         for op in reads:
             validate({"actions": [{"op": op, **({"text": "OK"} if op == "find" else {})}]}, schema)
     _, web = advertised([WebDummy()])
