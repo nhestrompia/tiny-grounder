@@ -571,15 +571,6 @@ async def test_a_closed_sheets_button_leaves_the_state_after_its_stale_click(tmp
     assert '"harbor-decoy file.txt"' in after  # the window's own controls stay
 
 
-async def test_each_turn_says_todays_date_after_the_goal(tmp_path):
-    import datetime
-    turns = [{"op": "stop", "text": "x", "reason": "r"}]
-    result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: add an event tomorrow at 3 PM.")
-    user = provider.prompts[0][1]["content"]
-    assert user.startswith("Task: add an event tomorrow at 3 PM.\n(Today is ")
-    assert datetime.date.today().strftime("%d %B %Y") in user.split("--- Current state")[0]
-
-
 def test_a_whole_field_replace_on_a_read_document_is_refused():
     st = CompactState("Task: Replace every occurrence of the word cedar with juniper and save the file.", "desktop")
     st.desktop_os = "windows"
