@@ -1,4 +1,6 @@
 import json
+import sys
+from pathlib import Path
 
 from planner_fakes import FakeProvider
 from grounder_planner.client import GrounderClient
@@ -33,7 +35,10 @@ async def test_happy_path_done(fake_server_cmd, tmp_path):
         assert later[: len(earlier)] == earlier
     assert "Fake server" in provider.prompts[0][0]["content"]
     kinds = [e["type"] for e in events]
-    assert kinds[0] == "session_start" and kinds[-1] == "session_end" and kinds.count("call") == 4
+    assert kinds[0] == "session_start" and kinds[-2:] == ["session_end", "transcript"] and kinds.count("call") == 4
+    # the transcript event holds the full conversation: system, goal, then one assistant + tool message per call
+    msgs = events[-1]["messages"]
+    assert [m["role"] for m in msgs[:2]] == ["system", "user"] and sum(m["role"] == "tool" for m in msgs) == 4
 
 
 async def test_stale_ref_goes_back_to_model(fake_server_cmd, tmp_path):
@@ -47,9 +52,10 @@ async def test_stale_ref_goes_back_to_model(fake_server_cmd, tmp_path):
 async def test_repeat_returns_previous_evidence_then_stops(fake_server_cmd, tmp_path):
     turns = [("snapshot", {}), ("snapshot", {}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
     result, provider, events = await run(fake_server_cmd, turns, tmp_path)
-    assert result.outcome == "stalled" and result.calls == 1 and result.repeats == 2
+    # reads are sent again; they stall only because the result is identical each time
+    assert result.outcome == "stalled" and result.calls == 3 and result.repeats == 2
     repeat_reply = [m for m in provider.prompts[2] if m["role"] == "tool"][-1]["content"]
-    assert repeat_reply.startswith("Repeated call") and '"kind": "snapshot"' in repeat_reply
+    assert repeat_reply.startswith("Repeated read") and '"kind": "snapshot"' in repeat_reply
     assert [e["type"] for e in events].count("repeat") == 2
 
 
@@ -77,8 +83,9 @@ async def test_invalid_and_unknown_calls_are_not_dispatched(fake_server_cmd, tmp
 async def test_error_envelope_does_not_reset_state(fake_server_cmd, tmp_path):
     turns = [("snapshot", {}), ("read_rows", {"collection": "nope"}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
     result, _, events = await run(fake_server_cmd, turns, tmp_path)
-    # The second snapshot is in the same state as the first, so it is a repeat, not a new dispatch.
-    assert result.repeats == 1 and [e["type"] for e in events].count("call") == 3
+    # The second snapshot is in the same state as the first and returns the same receipt, so it is a repeat (a read
+    # is sent again, then counted as a stall because nothing changed).
+    assert result.repeats == 1 and [e["type"] for e in events].count("call") == 4
 
 
 async def test_progress_between_repeats_resets_the_stall_count(fake_server_cmd, tmp_path):
@@ -86,3 +93,59 @@ async def test_progress_between_repeats_resets_the_stall_count(fake_server_cmd, 
              ("snapshot", {}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
     result, _, _ = await run(fake_server_cmd, turns, tmp_path)
     assert result.outcome == "done" and result.repeats == 2
+
+
+async def test_history_window_stubs_old_receipts(fake_server_cmd, tmp_path):
+    from grounder_planner.history import STUB_MARK
+
+    turns = [("snapshot", {}), ("act", {"actions": [{"op": "click", "ref": "web-1:r1:n1"}]}), ("snapshot", {}),
+             ("read_rows", {"collection": "Rows"}), ("done", {"result": {"answered": "b"}})]
+    result, provider, events = await run(fake_server_cmd, turns, tmp_path, history_window=2, stub_chars=40)
+    assert result.outcome == "done"
+    last = provider.prompts[-1]
+    tools = [m for m in last if m["role"] == "tool"]
+    assert len(tools) == 4
+    assert all(m["content"].endswith(STUB_MARK) and len(m["content"]) <= 40 + len(STUB_MARK) for m in tools[:2])
+    assert not any(m["content"].endswith(STUB_MARK) for m in tools[2:])
+    # every assistant call is still there with its arguments
+    assert sum(len(m.get("tool_calls") or []) for m in last if m["role"] == "assistant") == 4
+    start = events[0]
+    assert start["history_window"] == 2 and {t["function"]["name"] for t in start["tool_schemas"]} >= {"snapshot", "done"}
+
+
+VISION = [sys.executable, str(Path(__file__).parent / "fake_vision.py")]
+
+
+async def test_changed_reads_do_not_stall(tmp_path):
+    turns = [("snapshot", {}), ("snapshot", {}), ("snapshot", {}), ("done", {"result": {"completed": True}})]
+    result, _, events = await run(VISION, turns, tmp_path)
+    assert result.outcome == "done" and result.repeats == 0 and result.calls == 4
+
+
+async def test_repeated_action_is_still_not_resent(fake_server_cmd, tmp_path):
+    bad = ("act", {"actions": [{"op": "click", "ref": "web-1:r0:n1"}]})
+    result, provider, _ = await run(fake_server_cmd, [bad, bad, bad, ("done", {"result": {"answered": "x"}})], tmp_path)
+    assert result.calls == 1 and result.repeats == 2 and result.outcome == "stalled"
+    assert [m for m in provider.prompts[2] if m["role"] == "tool"][-1]["content"].startswith("Repeated call")
+
+
+async def test_text_only_screenshot_answered_with_ocr(tmp_path):
+    from grounder_planner.session import SCREENSHOT_AS_OCR
+
+    turns = [("screenshot", {"surface": "ax-app"}), ("done", {"result": {"completed": True}})]
+    result, provider, events = await run(VISION, turns, tmp_path)
+    reply = [m for m in provider.prompts[1] if m["role"] == "tool"][-1]["content"]
+    assert reply.startswith(SCREENSHOT_AS_OCR) and "Flip Horizontal done" in reply and "image omitted" not in reply
+    swap = [e for e in events if e["type"] == "screenshot_as_ocr"]
+    assert swap and swap[0]["sent"] == {"surface": "ax-app"}
+    assert [e.get("sent_as") for e in events if e["type"] == "call"][0] == "ocr"
+
+
+async def test_text_only_screenshot_without_ocr_gets_a_note(tmp_path, monkeypatch):
+    from grounder_planner.session import NO_SCREENSHOT
+
+    monkeypatch.setenv("FAKE_NO_OCR", "1")
+    turns = [("screenshot", {}), ("done", {"result": {"completed": True}})]
+    result, provider, events = await run(VISION, turns, tmp_path)
+    assert [m for m in provider.prompts[1] if m["role"] == "tool"][-1]["content"] == NO_SCREENSHOT
+    assert result.calls == 1 and result.outcome == "done"

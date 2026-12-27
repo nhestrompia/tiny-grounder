@@ -1,8 +1,10 @@
 """The plain-MCP planner loop: the model picks tool calls, the server's receipts go back verbatim.
 
-Text only. Caps on turns and wall time, repeat detection (same call in the same state: return the previous
-evidence without dispatching and ask for a different action; on a second stall without a state change in between,
-stop), and a JSONL trace.
+Text only. Caps on turns and wall time, repeat detection (an action repeated in the same state: return the previous
+evidence without dispatching and ask for a different action; a read -- screenshot, ocr, snapshot, find, read_rows --
+is sent again and counts only if its result is identical; on a second stall without a state change in between,
+stop), and a JSONL trace. A text-only provider's screenshot call is answered with the server's ocr of the same
+surface (marked as such), or with a note to use snapshot/find where ocr is not offered.
 """
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from .client import GrounderClient, GrounderError, Receipt
+from .conventions import PROMPT_VERSION, conventions_for
+from .history import window_messages
 from .platforms import detect_desktop_os, surface_label
 from .providers.base import Provider, ProviderError, ProviderTurn, ToolCall
 
@@ -27,15 +31,26 @@ BASE_PROMPT = (
 )
 SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
 NUDGE = "No tool call was received. Continue with a tool call, or call done with the result."
+READ_TOOLS = {"screenshot", "ocr", "snapshot", "find", "read_rows"}  # a repeat counts as a stall only if its result is identical
+SCREENSHOT_AS_OCR = "screenshot shown as OCR text (this planner reads text only):\n"
+NO_SCREENSHOT = ("screenshot is not available to this text-only planner and the server offers no ocr; "
+                 "use snapshot or find instead.")
+READ_REPEAT_NOTE = ("Repeated read: this same call in this same state returned exactly the same result again. "
+                    "Choose a different action.\n")
 REPEAT_NOTE = (
     "Repeated call: you already made exactly this call in this same state, so it was not sent again. "
     "Its previous result follows. Choose a different action.\n"
 )
 
 
-def system_prompt(platform: str, instructions: str = "", desktop_os: str = "") -> str:
+def system_prompt(platform: str, instructions: str = "", desktop_os: str = "", conventions: bool = False) -> str:
+    """Prompt v1 is the base prompt plus the server's instructions. Prompt v2 (conventions=True) also carries
+    tiny-grounder's platform conventions verbatim, unless the server's own instructions already contain them."""
     surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
     text = BASE_PROMPT.format(surface=surface)
+    conv = conventions_for(platform, desktop_os) if conventions else ""
+    if conv and conv not in instructions:
+        text += f"\n\ntiny-grounder conventions:\n{conv}"
     return f"{text}\n\nServer instructions:\n{instructions.strip()}" if instructions.strip() else text
 
 
@@ -114,6 +129,9 @@ class Limits:
     max_wall_seconds: float = 300.0
     result_chars: int = 12000
     thinking: bool = False
+    conventions: bool = True  # plain arm prompt v2: add tiny-grounder's platform conventions (False = prompt v1)
+    history_window: int = 0  # plain arm: keep this many latest receipts in full, stub older ones (0 = full history)
+    stub_chars: int = 120
 
 
 @dataclass
@@ -212,7 +230,7 @@ class PlannerSession:
 
     def initial_messages(self) -> list[dict[str, Any]]:
         instructions = self.client.instructions if self.include_instructions else ""
-        return [{"role": "system", "content": system_prompt(self.platform, instructions, self.resolve_desktop_os())},
+        return [{"role": "system", "content": system_prompt(self.platform, instructions, self.resolve_desktop_os(), self.limits.conventions)},
                 {"role": "user", "content": self.goal}]
 
     async def run(self) -> SessionResult:
@@ -221,7 +239,9 @@ class PlannerSession:
         self.messages = self.initial_messages()
         started = time.monotonic()
         self.trace.write("session_start", goal=self.goal, platform=self.platform, desktop_os=self.resolve_desktop_os(),
-                         tools=[t["function"]["name"] for t in tools],
+                         tools=[t["function"]["name"] for t in tools], tool_schemas=tools,
+                         history_window=self.limits.history_window, stub_chars=self.limits.stub_chars,
+                         prompt_version=PROMPT_VERSION if self.limits.conventions else "v1",
                          system_prompt=self.messages[0]["content"], limits=asdict(self.limits))
         no_call_streak = 0
         stalls = 0
@@ -281,6 +301,8 @@ class PlannerSession:
         finally:
             result.wall_seconds = round(time.monotonic() - started, 3)
             self.trace.write("session_end", **{k: v for k, v in result.record().items() if k != "steps"})
+            # the full, unwindowed conversation exactly as the session built it (native-v2 SFT reads this)
+            self.trace.write("transcript", messages=self.messages)
         return result
 
     async def _model_turn(self, tools: list[dict[str, Any]], result: SessionResult) -> ProviderTurn | None:
@@ -288,7 +310,8 @@ class PlannerSession:
         if self.cancel is not None:
             kwargs["cancel"] = self.cancel
         try:
-            turn = await asyncio.to_thread(self.provider.chat, self.messages, tools, **kwargs)
+            messages = window_messages(self.messages, self.limits.history_window, self.limits.stub_chars)
+            turn = await asyncio.to_thread(self.provider.chat, messages, tools, **kwargs)
         except ProviderError as exc:
             if self.cancel is not None and self.cancel.is_set():
                 result.outcome = "stopped"
@@ -332,8 +355,19 @@ class PlannerSession:
             self.trace.write("invalid_call", turn=result.turns, name=call.name, reason=reason)
             self._reply(call, call_id, f"Invalid tool call: {reason}")
             return "invalid"
+        send = call
+        if call.name == "screenshot" and not getattr(self.provider, "accepts_images", False):
+            # A text-only model gets nothing from an image: read the same surface's text with ocr instead.
+            if "ocr" not in self.client.tools:
+                self.trace.write("screenshot_unavailable", turn=result.turns, args=call.arguments)
+                self._reply(call, call_id, NO_SCREENSHOT)
+                return "unavailable"
+            props = (getattr(self.client.tools["ocr"], "schema", None) or {}).get("properties") or {}
+            send = replace(call, name="ocr", arguments={k: v for k, v in call.arguments.items() if k in props})
+            self.trace.write("screenshot_as_ocr", turn=result.turns, args=call.arguments, sent=send.arguments)
         key = call_key(call, self.state)
-        if key in self.seen:
+        read = call.name in READ_TOOLS
+        if key in self.seen and not read:
             result.repeats += 1
             self.trace.write("repeat", turn=result.turns, name=call.name, args=call.arguments, state=list(self.state))
             self._reply(call, call_id, REPEAT_NOTE + self.seen[key])
@@ -344,7 +378,7 @@ class PlannerSession:
         if result.first_dispatch_ms is None:
             result.first_dispatch_ms = round((time.monotonic() - started) * 1000, 1)
         try:
-            receipt = await self.client.call(call.name, call.arguments)
+            receipt = await self.client.call(send.name, send.arguments)
         except GrounderError as exc:
             result.calls += 1
             result.error_calls += 1
@@ -355,6 +389,9 @@ class PlannerSession:
             return "fatal" if exc.code == "transport" else "error"
         result.calls += 1
         content = truncate(receipt.text, self.limits.result_chars)
+        if send is not call:
+            content = SCREENSHOT_AS_OCR + content
+        stalled_read = read and self.seen.get(key) == content
         self.seen[key] = content
         if call.name != "done":
             result.receipts.append(receipt.text)
@@ -362,10 +399,17 @@ class PlannerSession:
             result.error_calls += 1
             code = receipt.error_code or "server_error"
             result.errors_by_code[code] = result.errors_by_code.get(code, 0) + 1
-        self.trace.write("call", turn=result.turns, name=call.name, args=call.arguments, ok=receipt.ok, kind=receipt.kind,
+        self.trace.write("call", turn=result.turns, name=call.name, args=call.arguments, sent_as=send.name, ok=receipt.ok, kind=receipt.kind,
                          surface=receipt.surface, revision=receipt.revision, error_code=receipt.error_code,
                          partial=receipt.partial, refs=len(receipt.refs), elapsed_ms=round(receipt.elapsed_ms, 1),
                          done=receipt.done, receipt=receipt.text)
+        if stalled_read:
+            # the same read in the same state with an identical result: a stall (it was sent, so it is counted)
+            result.repeats += 1
+            self.trace.write("repeat", turn=result.turns, name=call.name, args=call.arguments, state=list(self.state),
+                             dispatched=True)
+            self._reply(call, call_id, READ_REPEAT_NOTE + content)
+            return "repeat"
         if receipt.surface:  # error envelopes report surface "" and revision 0: they carry no state
             if self.state == ("", None):
                 # The first call ran before any state was known; it observed the state its receipt reports.
