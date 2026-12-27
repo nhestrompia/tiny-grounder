@@ -481,6 +481,14 @@ class CompactSession(PlannerSession):
             label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
             state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt), label)
 
+    def _drop_dead_target(self, call: Call) -> None:
+        """After a stale ref's recovery snapshot: a target the snapshot did not list again (a closed sheet's button)
+        still holds the dead ref, and its id would only send it once more (finder-search-select and
+        textedit-plain-replica clicked one 3-4 times). Forget it; the next observation lists it again if it exists."""
+        el = self.cstate.elements.get(call.target.key) if call.target is not None else None
+        if el is not None and el.ref == call.target.ref:
+            self.cstate._drop(call.target.key)
+
     def _pane_text_facts(self, receipt: Receipt) -> None:
         """An act that typed into a document pane (Notepad++) reads the whole document back: its lines become the
         file's facts, the true text that OCR garbles ("ss-AY-S6771" for S8-AY-5677 made Haiku redo a done edit)."""
@@ -776,6 +784,8 @@ class CompactSession(PlannerSession):
                 if fresh is not None:
                     retry = await self._send("act", fresh, result, started, auto="resend with fresh refs")
                     result.auto_calls += 1
+                else:
+                    self._drop_dead_target(call)
             if retry is not None:
                 receipt = retry
         if not receipt.ok and call.tool == "open" and state.desktop_os == "macos" and receipt.error_code == "open_failed" \
@@ -815,11 +825,7 @@ class CompactSession(PlannerSession):
                     await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
             elif receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools and not recovered:
                 await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
-                if call.target is not None and state.ref_key(call.target.ref) in state.elements \
-                        and state.elements[state.ref_key(call.target.ref)].ref == call.target.ref:
-                    # the fresh snapshot did not list it again: its id would only send the dead ref once more
-                    # (finder-search-select clicked a stale Search button three times)
-                    state.drop_ref(call.target.ref)
+                self._drop_dead_target(call)
             elif receipt.error_code == "unknown_surface" and "open" in self.client.tools:
                 # the window closed (a dialog was dismissed): go back to the window it came from, or one still open
                 known = re.findall(r"'([^']+)'", (receipt.error_detail or "").split("known surfaces:", 1)[-1])

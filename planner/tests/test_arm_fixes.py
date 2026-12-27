@@ -549,3 +549,15 @@ def test_an_edit_into_a_document_pane_reads_the_file_back_and_ends_the_ocr_hint(
     CompactSession._pane_text_facts(SimpleNamespace(cstate=st), receipt)
     text = st.render()
     assert "gate.txt line 2: ACCESS CODE: S8" in text and "The goal's line" not in text
+
+
+async def test_a_closed_sheets_button_leaves_the_state_after_its_stale_click(tmp_path):
+    click = act(("e2", "click", None))
+    turns = [click, click, {"op": "stop", "text": "x", "reason": "r"}]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_macwin.py")]) as client:
+        session = CompactSession(client, provider, "Task: save the memo as rtf.", "desktop", Limits(max_turns=4),
+                                 Trace(tmp_path / "t.jsonl"), desktop_os="macos")
+        await session.run()
+    assert '"Use .rtf"' in provider.prompts[0][1]["content"]
+    assert '"Use .rtf"' not in provider.prompts[2][1]["content"]  # after the stale click it is gone
