@@ -677,27 +677,57 @@ async def test_command_palette_types_on_the_focused_palette_field_then_returns()
     opened = env("act", {"status": "settled", "focus": {"ref": "ax-code:r2:ax351", "role": "textbox",
                                                         "label": "Type the name of a command to run.", "value": ">"}},
                  "ax-code", 2)
-    keys = {"n": 0}
 
-    def answer(tool, args):
-        if tool == "act" and any(s.get("chord") == "CMD+SHIFT+P" for s in args["actions"]):
-            keys["n"] += 1
-            return swallowed if keys["n"] == 1 else opened
-        if tool == "find":  # the palette echo is a textbox; the opened editor tab is not
-            return find_hits(("Keyboard Shortcuts", "textbox", "ax-code:r3:ax351"),
-                             ("Keyboard Shortcuts", "tab", "ax-code:r3:ax500"), surface="ax-code")
-        return ok(tool, args)
+    def typed(focus_label):
+        return env("act", {"status": "completed", "focus": {"ref": "ax-code:r3:ax374", "role": "text", "label": focus_label},
+                           "handles": {"controls": [
+                               {"ref": "ax-code:r3:ax374", "role": "text", "label": focus_label},
+                               {"ref": "ax-code:r3:ax380", "role": "text", "label": "Preferences: Open Keyboard Shortcuts"}]}},
+                   "ax-code", 3)
 
-    script = Script(answer)
-    ctx = MacroContext("macos", script)
-    await BY_NAME["command_palette"].run(ctx, {"command": "Preferences: Open Keyboard Shortcuts"})
-    assert keys["n"] == 2
-    assert script.calls[-1][1]["actions"] == [
-        {"op": "type", "ref": "ax-code:r2:ax351", "text": ">Preferences: Open Keyboard Shortcuts", "replace": True},
-        {"op": "key", "chord": "RETURN"}]
+    async def run(focus_label, command):
+        keys = {"n": 0}
+
+        def answer(tool, args):
+            acts = args.get("actions") or []
+            if tool == "act" and any(st.get("chord") == "CMD+SHIFT+P" for st in acts):
+                keys["n"] += 1
+                return swallowed if keys["n"] == 1 else opened
+            if tool == "act" and acts and acts[0]["op"] == "type":
+                return typed(focus_label)
+            if tool == "find":  # the palette echo is a textbox; the opened editor tab is not
+                return find_hits(("Keyboard Shortcuts", "textbox", "ax-code:r3:ax351"),
+                                 ("Keyboard Shortcuts", "tab", "ax-code:r3:ax500"), surface="ax-code")
+            return ok(tool, args)
+
+        script = Script(answer)
+        ctx = MacroContext("macos", script)
+        error = ""
+        try:
+            await BY_NAME["command_palette"].run(ctx, {"command": command})
+        except MacroStop as exc:
+            error = str(exc)
+        return script, ctx, error, keys["n"]
+
+    # the highlighted entry is the command: RETURN
+    script, ctx, error, presses = await run("Preferences: Open Keyboard Shortcutssimilar commands",
+                                            "Preferences: Open Keyboard Shortcuts")
+    assert error == "" and presses == 2
+    acts = [a["actions"] for t, a in script.calls if t == "act"]
+    assert {"op": "type", "ref": "ax-code:r2:ax351", "text": ">Preferences: Open Keyboard Shortcuts", "replace": True} in acts[-2]
+    assert acts[-1] == [{"op": "key", "chord": "RETURN"}]
     verified, evidence = await verify("command_palette", ctx, {"command": "Preferences: Open Keyboard Shortcuts",
                                                                 "expect": "Keyboard Shortcuts"})
     assert verified is True and "tab" in evidence
+    # recorded: the highlighted entry was a near match (the JSON file); click the entry that names the command
+    script, ctx, error, _ = await run("Preferences: Open Default Keyboard Shortcuts (JSON)",
+                                      "Preferences: Open Keyboard Shortcuts")
+    assert error == "" and script.calls[-1][1]["actions"] == [{"op": "click", "ref": "ax-code:r3:ax380"}]
+    # no entry names the command: stop with the top entry, never RETURN on a near match
+    script, ctx, error, _ = await run("Preferences: Open Default Keyboard Shortcuts (JSON)",
+                                      "Preferences: Open Keyboard Shortcuts (UI)")
+    assert error == "not_found" and "top entry" in ctx.notes[-1]
+    assert all({"op": "key", "chord": "RETURN"} not in a.get("actions", []) for _, a in script.calls)
 
 
 async def test_rename_in_a_name_field_verifies_from_its_readback():

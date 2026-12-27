@@ -164,11 +164,10 @@ between rounds, and each fix has a regression test:
 | 2 (+ shortcuts-create-empty) | 5/6 | 0 | find matches carry `text`, not `label`, so the find-based checks could not see files (fixed); Finder tags are radio items `Add “Orange” label` (whole-word match, `set_checked`, verified from the checked readback); Shortcuts renames verify from the name field's readback; a lagging source window is re-read once before calling a move a copy |
 | 3 (move, palette, shortcuts) | 2/3 | 1 | move verified; palette: the gate refused done twice, then let it through as `done_unverified` (counted as a false success). RETURN ran the closest palette entry, not the command typed |
 
-None of the five recorded false dones repeated. The palette task stays open: the macro opens the palette and types
-the command, but the model passed a command name the palette does not have, and RETURN runs the highlighted near
-match. The fix (press RETURN only when the highlighted entry names the command, otherwise click the matching entry
-or stop with the top entry) is written but held back until the gate's last arm finishes, so all four arms run the
-same code (5d175152). Haiku spend for this branch: $0.87.
+None of the five recorded false dones repeated. In round 3 the macro opened the palette and typed the command, but the model passed a command name the palette
+does not have, and RETURN ran the highlighted near match. Since then (after the gate, so the gate's four arms all
+ran 5d175152), `command_palette` presses RETURN only when the highlighted entry names the command. Otherwise it
+clicks the matching entry, or stops and reports the top entry. It is tested offline and not yet run live. Haiku spend for this branch: $0.87.
 
 ### Stock E2B, plain arm
 
@@ -220,7 +219,31 @@ Fixes for the next round, not in these runs:
    effect clears it: the same macro verified, or a read (find, read_text, snapshot) after the model's own act. A
    verified save does not clear an unverified edit.
 
-PG30C_PLACEHOLDER
+### Fourth arm: procedures + postconditions on the public-grounding LoRA (pg30c)
+
+`plain-e2b-w3-proc-pg30c`: the same procedures arm, with the licence-clean public-grounding adapter `pg30c` (30%
+Screen2AX + DeskForge; docs/planner-public-grounding.md on `t3/planner-public-grounding`). The MLX adapter was fused
+into the MLX q4 base with `--dequantize`, converted to GGUF bf16, and quantized to Q4_0 (`planner/finetune/fuse.sh`
+and `export_gguf.sh` on `t3/planner-finetune`, the route used for `e2b-r1`), then served by llama-server. Fuse and
+export took 2 min. This arm ran after the three stock arms, not interleaved with them. The GGUF stays under `runs/`
+and is not committed.
+
+| platform | arm | valid | passed | false success | calls/run | wall s/run | runs that called done |
+|---|---|---|---|---|---|---|---|
+| Windows (30) | stock E2B, procedures | 30 | 4/30 | 9 | 9.3 | 17.2 | 16 |
+| | pg30c, procedures | 30 | 3/30 | 2 | 8.3 | 8.4 | 5 |
+| Mac (11 paired) | stock E2B, no procedures | 11 | 4/11 | 3 | 9.9 | 14.1 | |
+| | stock E2B, procedures | 11 | 1/11 | 2 | 7.9 | 10.1 | |
+| | pg30c, procedures | 11 | 0/11 | 2 | 10.9 | 13.8 | |
+
+The Mac half is partial (16 of 30 tasks, 11 valid). From 18:23 the Mac VM lock was held by other agents'
+runs and the 2 h job limit stopped the arm. By then it had used about 2 h of llama lock time, past the hour
+allowed for this arm, so it was not restarted.
+
+The adapter's lower false-success count on Windows comes from finishing less often, not from better judgment: it
+called done in 5 of 30 runs (stock: 16) and stalled in 25. It used fewer macros (8 vs 15). The offline
+right-element gain (38% to 52%) does not show up as live passes on these tasks. The open problems are the ones the
+public-grounding report names (when to act, read or finish), plus the procedure regressions above.
 
 ## VM table
 
