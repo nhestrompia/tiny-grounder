@@ -82,10 +82,14 @@ async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
         popup = next((e for e in pops if names_format(e)), None)
         shown = next((e for e in pops if norm_label(elem_label(e)) == norm_label(a["format"])), None)
         if popup is None and shown is None:
-            ctx.fail("not_found", "the panel has no file format pop-up", final=True)
-        if popup is None:
+            if not (name and "." in name.strip(".")):
+                ctx.fail("not_found", "the panel has no file format pop-up", final=True)
+            # a plain-text panel has no format pop-up: the name's extension sets the type (a keep-format prompt
+            # that follows is answered by the save check's prompt handling)
+            ctx.notes.append("no file format pop-up; the file name's extension sets the type")
+        elif popup is None:
             popup = shown  # labelled by its current value, which is the format wanted
-        if norm_label(str(popup.get("value") or elem_label(popup))) != norm_label(a["format"]):
+        if popup is not None and norm_label(str(popup.get("value") or elem_label(popup))) != norm_label(a["format"]):
             await ctx.act({"op": "select_option", "ref": popup["ref"], "values": [a["format"]]})
             els = await wait_panel(ctx)
     field_, commit = panel_parts(els)
@@ -98,6 +102,8 @@ async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
         steps.append({"op": "type", "ref": field_["ref"], "text": name, "replace": True})
     steps.append({"op": "click", "ref": commit["ref"]} if commit else {"op": "key", "chord": "RETURN"})
     await ctx.act(*steps)
+    from .save import answer_format_prompt
+    await answer_format_prompt(ctx)  # "keep the current format?" after naming a file: keep the named type
     after = await ctx.elements(refresh=True)
     exists = any("already exists" in norm_label(elem_label(e)) or "already exists" in norm_label(str(e.get("parent") or ""))
                  for e in after)

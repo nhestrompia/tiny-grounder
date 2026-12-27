@@ -158,6 +158,21 @@ DATE_LIKE = re.compile(r"\d|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)
                        r"tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|ago|noon|midnight)\b", re.I)
 
 
+TEXT_ARGS = ("text", "find", "new_name", "name", "value")
+SAVE_GOAL = re.compile(r"\bsav(?:e|ing)\b", re.I)
+
+
+def truncated_arg(args: dict[str, Any]) -> str:
+    """A text argument copied from a shortened display ("The cedar inventory counts nine r…") is not the text."""
+    for key in TEXT_ARGS:
+        value = args.get(key)
+        if isinstance(value, str) and len(value) > 8 and re.search(r"(?:\u2026|\.\.\.)\s*$", value) \
+                and not re.search(r"(?:\u2026|\.\.\.)", value.rstrip().rstrip(".\u2026")):
+            return (f"{key} ends with an ellipsis ({value[-24:]!r}): that is shortened display text, not the text; "
+                    "write the full text from the goal or from what a read returned")
+    return ""
+
+
 def answer_shape_problem(goal: str, answer: Any) -> str:
     """The latest question's kind against the answer's shape: "when" wants a date or time, "how many" a number."""
     questions = [q for q in re.split(r"(?<=\?)", goal) if "?" in q]
@@ -307,6 +322,9 @@ class SkillsSession(PlannerSession):
                     parts.append(f"   evidence: {r.data['text'][:1500]}")
         else:
             parts.append("(none yet)")
+        nxt = self.next_hint()
+        if nxt:
+            parts.append(f"Next: {nxt}")
         parts += [f"! {note}" for note in self.rejected]
         parts.append("\nReply with one JSON object: {\"skill\": ..., \"args\": {...}}.")
         return "\n".join(parts)
@@ -455,10 +473,27 @@ class SkillsSession(PlannerSession):
             return f"{self.must_ask}; after an ambiguous match only ask_user (naming the candidates) or report_blocked may follow"
         problem = skill.validate(args)
         if not problem and skill.kind == "act":
+            problem = truncated_arg(args)
+        if not problem and skill.kind == "act":
             # an item this run created but could not name (created_unnamed) is the run's own: rename may name it
             created = any(r.skill == "create_new" and r.error.startswith("created_unnamed") for r in self.history)
             problem = ungrounded(name, args, self.goal, self.seen_texts(), own_items=created)
         return problem
+
+    def next_hint(self) -> str:
+        """After a verified change: say what the goal still asks (a save) or that finishing is allowed."""
+        acts = [(i, r) for i, r in enumerate(self.history) if r.ok and r.verified is True
+                and (self.registry.get(r.skill) is not None and self.registry.get(r.skill).kind == "act")]
+        if not acts or self.history[-1] is not acts[-1][1]:
+            return ""
+        saves = [i for i, r in acts if change_kind(r.skill, r.args) == "save"]
+        changes = [i for i, r in acts if change_kind(r.skill, r.args) != "save"]
+        if SAVE_GOAL.search(goal_core(self.goal)) and changes and (not saves or saves[-1] < changes[-1]):
+            return ("the last change is verified; the goal also asks to save, so save next (save_as when the goal "
+                    "names a new file or format)")
+        if not self.pending:
+            return "the last step is verified; if nothing else in the goal is left, finish completed"
+        return ""
 
     def seen_texts(self) -> list[str]:
         """What earlier skills read and the screen shows: the sources an argument may be grounded in."""

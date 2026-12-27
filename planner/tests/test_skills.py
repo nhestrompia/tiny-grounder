@@ -474,6 +474,50 @@ def test_replace_text_refuses_a_no_op():
     assert skill.validate({"text": "TOTAL: 1995", "find": "TOTAL: ???"}) == ""
 
 
+def test_date_field_is_found_by_a_find_match_label():
+    # regression (E2B Mac dev reminders-add-dated): find names the field under "text"; "Add Date" was no date field
+    from grounder_planner.skills.library.type_into import date_field
+    assert date_field({"ref": "ax-r:r3:ax13", "role": "textbox", "text": "Add Date"})
+    assert date_field({"ref": "ax-r:r4:ax13", "role": "textbox", "text": "Today"})
+
+
+async def test_type_into_a_date_field_refuses_a_phrase_and_replaces():
+    app = MiniDesktop(fields={"Add Date": "Today"})
+    res, _ = await run("type_into", {"target": "Add Date", "text": "two days from today", "replace": False}, app)
+    assert not res.ok and "date" in res.error and app.fields["Add Date"] == "Today"
+    res, _ = await run("type_into", {"target": "Add Date", "text": "12/29/2026", "replace": False}, app)
+    assert [s for s in acts(app) if s["op"] == "type"][-1]["replace"] is True
+
+
+def test_save_is_not_the_goal_file_when_a_conversion_renamed_it():
+    # regression (E2B Mac dev textedit-plain-replica): Make Plain Text renamed memo.rtf to memo.txt and save "verified"
+    from grounder_planner.skills.library.save import other_extension
+    goal = "Convert it to plain text, keeping the document at its original memo.rtf filename, and save it."
+    assert other_extension(goal, "memo.txt", "file:///x/memo.txt") == ("memo.txt", "memo.rtf")
+    assert other_extension(goal, "memo.rtf", "file:///x/memo.rtf") is None
+    assert other_extension("Save memo.txt as memo.rtf too.", "memo.txt", "") is None  # the goal names both
+
+
+def test_truncated_display_text_is_refused_as_an_argument():
+    # regression (E2B Mac dev textedit-save-rtf): append_text text "The cedar inventory counts nine r\u2026"
+    from grounder_planner.skills_session import truncated_arg
+    assert "ellipsis" in truncated_arg({"text": "The cedar inventory counts nine r\u2026"})
+    assert truncated_arg({"text": "Wait for it..."}) != ""  # an ellipsis at the end is shortened text too
+    assert truncated_arg({"text": "A full sentence."}) == "" and truncated_arg({"target": "More Fonts..."}) == ""
+
+
+async def test_next_hint_asks_for_the_save_after_a_verified_change(tmp_path):
+    # regression (E2B Mac dev textedit-nondefault-font): select_option verified, then no save was ever chosen
+    app = MiniDesktop(popups={"typeface": "Helvetica"}, title="sample.rtf", editor="x")
+    turns = [turn("select_option", target="typeface", value="Georgia"), turn("finish", status="completed", answer=None)]
+    _, provider, _ = await session(app, turns, tmp_path, goal="Task: set the font to Georgia and save the document.")
+    assert "save next" in provider.prompts[1][-1]["content"]
+    app = MiniDesktop(items=["draft.txt"])
+    turns = [turn("rename", item="draft.txt", new_name="final.txt"), turn("finish", status="completed", answer=None)]
+    _, provider, _ = await session(app, turns, tmp_path, goal="Task: rename draft.txt to final.txt.")
+    assert "finish completed" in provider.prompts[1][-1]["content"]
+
+
 def test_names_file_needs_the_whole_name():
     from grounder_planner.skills.common import names_file
 

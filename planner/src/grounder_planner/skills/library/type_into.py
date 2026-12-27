@@ -23,7 +23,8 @@ def date_field(el: dict[str, Any] | None) -> bool:
         return False
     value = str(el.get("value") or "")
     value = value if len(value) <= 24 and "\n" not in value else ""  # a date picker shows a short value; a document is no date field
-    return "date" in role or "time" in role or bool(DATE_FIELD.search(f"{el.get('label') or ''} {value}"))
+    # find matches name the field under "text", snapshots under "label"
+    return "date" in role or "time" in role or bool(DATE_FIELD.search(f"{elem_label(el)} {value}"))
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
@@ -33,6 +34,10 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.fail("not_a_date", f"{elem_label(el)!r} is a date/time field; type a date (e.g. 12/29/2026 or "
                  "December 29, 2026), computed from the goal's dates, not a phrase", final=True)
     replace = a.get("replace", True)
+    if date_field(el) and not replace:
+        replace = True  # a date field holds one date: typing after "Today" makes "<text>Today", never a date
+        ctx.notes.append("a date field: replaced its value instead of appending")
+        ctx.memo["forced_replace"] = True
     if el is not None and replace and len(str(el.get("value") or "").splitlines()) >= 2:
         check_overwrite(ctx, str(el.get("value") or ""), a["text"])
     step: dict[str, Any] = {"op": "type", "text": a["text"], "replace": bool(replace)}
@@ -53,7 +58,7 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
             return None, "typed and submitted; the field has no readback"
         return False, "the field gave no readback of its text"
     want = a["text"]
-    if same_text(value, want) if a.get("replace", True) else contains_text(value, want):
+    if same_text(value, want) if a.get("replace", True) or ctx.memo.get("forced_replace") else contains_text(value, want):
         return True, f"the field reads back {value[:80]!r}"
     if a.get("submit") and not value.strip():
         return True, "submitted; the field was cleared by the submit"

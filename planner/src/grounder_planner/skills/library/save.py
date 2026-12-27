@@ -2,11 +2,32 @@
 document's own format."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ...procedures.macros import _menu, elem_label
 from ...procedures.postconditions import EDITED_RE, KEEP_FORMAT, confirm_open, buttons, fresh, prompt_open, save_error, title_of
 from ..base import DESKTOP, Attempt, Skill, SkillContext, mod_key
+
+FILE_TOKEN = re.compile(r"[\w.-]+\.[A-Za-z0-9]{1,5}\b")
+
+
+def other_extension(goal: str, title: str, document: str) -> tuple[str, str] | None:
+    """The front document has the goal's file name with another extension (a conversion renamed cedar.rtf to
+    cedar.txt): (the document's name, the goal's name), else None."""
+    from urllib.parse import unquote
+
+    current = (unquote(document).rstrip("/").rsplit("/", 1)[-1] if document else "") or title.split(" — ")[0].strip()
+    if "." not in current:
+        return None
+    stem, ext = current.rsplit(".", 1)
+    for name in FILE_TOKEN.findall(goal or ""):
+        s, e = name.rsplit(".", 1)
+        if s.casefold() == stem.casefold() and e.casefold() != ext.casefold():
+            if not any(n.casefold() == current.casefold() for n in FILE_TOKEN.findall(goal)):
+                return current, name
+    return None
+
 
 async def answer_format_prompt(ctx: SkillContext) -> None:
     """A "keep the current format?" prompt after saving: keep the document's own format (its own file type)."""
@@ -44,6 +65,10 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
         return False, f"{why} (window {title!r}); the document is not saved yet"
     if not title:
         return False, "the window title could not be read"
+    renamed = other_extension(ctx.goal, title, doc)
+    if renamed:
+        return False, (f"the document was saved as {renamed[0]!r}, but the goal names {renamed[1]!r}: use save_as "
+                       f"with the folder path and {renamed[1]!r} (keep its format when asked)")
     if EDITED_RE.search(title):
         return False, f"the window title {title!r} still shows unsaved changes"
     data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
