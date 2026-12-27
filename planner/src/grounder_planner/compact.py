@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import datetime
 import re
 import time
 from dataclasses import asdict
@@ -307,7 +308,10 @@ class CompactSession(PlannerSession):
                 await self._read_editor(result, started)
                 state.step += 1
                 text = state.render()
-                user = f"{self.goal.strip()}\n\n--- Current state (step {state.step}) ---\n{text}"
+                # the date, as a native agent's system prompt carries it: "tomorrow at 3 PM" became today
+                # (calendar-create-event, a false success)
+                today = datetime.date.today().strftime("%A, %d %B %Y")
+                user = f"{self.goal.strip()}\n(Today is {today}.)\n\n--- Current state (step {state.step}) ---\n{text}"
                 self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
                 if self.pending_images and state.images:
                     self.messages[-1]["images"] = list(self.pending_images)

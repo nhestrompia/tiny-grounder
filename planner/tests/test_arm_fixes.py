@@ -567,3 +567,12 @@ async def test_a_closed_sheets_button_leaves_the_state_after_its_stale_click(tmp
         await session.run()
     assert '"Use .rtf"' in provider.prompts[0][1]["content"]
     assert '"Use .rtf"' not in provider.prompts[2][1]["content"]  # after the stale click it is gone
+
+
+async def test_each_turn_says_todays_date_after_the_goal(tmp_path):
+    import datetime
+    turns = [{"op": "stop", "text": "x", "reason": "r"}]
+    result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: add an event tomorrow at 3 PM.")
+    user = provider.prompts[0][1]["content"]
+    assert user.startswith("Task: add an event tomorrow at 3 PM.\n(Today is ")
+    assert datetime.date.today().strftime("%d %B %Y") in user.split("--- Current state")[0]
