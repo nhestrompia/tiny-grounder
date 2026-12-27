@@ -1009,6 +1009,11 @@ class CompactSession(PlannerSession):
             if cov:
                 total = f"/{cov.get('total')}" if cov.get("total") is not None else ""
                 detail += f", seen {cov.get('seen')}{total}" + (" complete" if cov.get("complete") else " partial")
+            if self.cstate.platform == "desktop" and headers[:1] == ["name"] and 0 < len(rows) <= 20 \
+                    and not data.get("measure_meta"):
+                # a folder listing names its files here: the rows can fall outside the ranked elements, and
+                # crew-roster asked the user whether the folder held more notes after reading all 4 rows
+                detail += ": " + ", ".join(str(r[0]) for r in rows if isinstance(r, list) and r)
             for key in ("value", "aggregate", "measures", "result"):
                 if data.get(key) not in (None, "", [], {}):
                     detail += f", {key} {fmt_value(data[key])[:80]}"

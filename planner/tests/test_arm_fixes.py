@@ -685,3 +685,14 @@ async def test_an_unknown_collection_is_forgotten_and_the_window_listed_again(tm
     calls = [json.loads(l) for l in open(tmp_path / "t.jsonl")]
     assert any(c.get("type") == "call" and c.get("name") == "snapshot" and "unknown_collection" in str(c.get("auto"))
                for c in calls), [(c.get("name"), c.get("auto")) for c in calls if c.get("type") == "call"]
+
+
+async def test_a_folder_listing_names_its_files_in_the_effect(tmp_path):
+    turns = [{"op": "query", "query": {"collection": "C2"}, "reason": "list"}, {"op": "stop", "text": "x", "reason": "r"}]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py")]) as client:
+        session = CompactSession(client, provider, "Task: list the files.", "desktop", Limits(max_turns=3),
+                                 Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        await session.run()
+    assert "rows: onyx-summary.txt, reports" in provider.prompts[1][1]["content"].replace(", seen 2/2 complete", "") \
+        or ": onyx-summary.txt, reports" in provider.prompts[1][1]["content"]
