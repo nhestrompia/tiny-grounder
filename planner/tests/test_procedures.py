@@ -345,3 +345,27 @@ async def test_procedures_off_offers_no_macros_or_cards(tmp_path):
     result, provider, events, _ = await run_session(turns, tmp_path, procedures=False)
     assert result.invalid_calls == 1 and "save_file" not in events[0]["tools"]
     assert "card" not in events[0]["system_prompt"]
+
+
+async def test_save_as_never_types_into_the_document_area():
+    """The document's own text area is a text field too: only the panel's focused name field may take the name."""
+    doc = {"ref": "ax-textedit:r4:ax0", "role": "textbox", "label": "the document text", "value": "the document text"}
+    name_field = {"ref": "ax-textedit:r4:ax127", "role": "textbox", "label": "old.rtf", "value": "old.rtf"}
+    save = {"ref": "ax-textedit:r4:ax135", "role": "button", "label": "Save"}
+
+    def answer(tool, args, fields=(doc, name_field)):
+        if tool == "snapshot":
+            return env("snapshot", {"other_controls": [*fields, save]})
+        if args["actions"][0].get("chord") == "CMD+SHIFT+G":
+            return env("act", {"status": "completed", "focus": {"ref": "ax-textedit:r3:ax127", "role": "textbox"}})
+        return ok(tool, args)
+    calls, _, error = await run_macro("save_as", {"path": "/u/x/new.rtf"}, answer)
+    assert not error and steps(calls[-1]) == [{"op": "type", "ref": "ax-textedit:r4:ax127", "text": "new.rtf", "replace": True},
+                                              {"op": "click", "ref": "ax-textedit:r4:ax135"}]
+    # the name is already right: just commit
+    calls, _, _ = await run_macro("save_as", {"path": "/u/x/old.rtf"}, answer)
+    assert steps(calls[-1]) == [{"op": "click", "ref": "ax-textedit:r4:ax135"}]
+    # no identifiable name field: stop with a note instead of typing into the document
+    calls, ctx, error = await run_macro("save_as", {"path": "/u/x/new.rtf"},
+                                        lambda t, a: answer(t, a, fields=(doc,)) if t == "snapshot" else ok(t, a))
+    assert error == "not_found" and all(s.get("ref") != doc["ref"] for c in calls if c[0] == "act" for s in steps(c))

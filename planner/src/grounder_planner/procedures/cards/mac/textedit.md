@@ -1,6 +1,7 @@
 # TextEdit card
 - The document is one text area ref. Whole new content: replace_all_text(ref, text). Add at the end: append_text.
-- Save: save_file. New name or folder: save_as(path="<folder>/<name.ext>"). CMD+SHIFT+S is Duplicate, not Save As.
+- Save: save_file. If the window title already is the goal's file name, save_file is all you need.
+- New name or folder: save_as(path="<complete folder>/<name.ext>"). CMD+SHIFT+S is Duplicate, not Save As.
 - Open a file: open_file(path="<complete path>"). Read it from the text area's readback value, then done answered.
 - Plain or rich text: menu_path(["Format", "Make Plain Text"]) or ["Format", "Make Rich Text"]. Converting renames
   the file to .txt; if the goal keeps the old name, save_as that name and untick the panel's ".txt" checkbox.

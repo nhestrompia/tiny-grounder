@@ -185,17 +185,32 @@ async def m_save_as(ctx: MacroContext, a: dict[str, Any]) -> None:
     if folder:
         # the macOS file-panel convention: CMD+SHIFT+G, then ref-less type of the folder with submit
         await ctx.act({"op": "key", "chord": "CMD+SHIFT+G"}, {"op": "type", "text": folder + "/", "replace": True, "submit": True})
+    focused = focus_node(ctx.last)  # after Go to, focus returns to the panel's name field
     els = await ctx.elements(refresh=True)
     fields = text_fields(els)
     field_ = (pick(fields, "Save As") or pick(fields, "Export As") or pick(fields, "Name")
-              or next(iter(fields), None))
+              or next((e for e in fields if focused and node_of(e["ref"]) == focused), None))
     steps: list[dict[str, Any]] = []
-    if name:
-        steps.append({"op": "type", "ref": field_["ref"], "text": name, "replace": True} if field_
-                     else {"op": "type", "text": name, "replace": True})
+    if name and field_ is None:
+        # never guess a field: the first text field can be the document itself
+        ctx.notes.append("the panel's name field was not found; type the file name into it, then click Save")
+        raise MacroStop("not_found")
+    if name and norm_label(field_.get("value", "")) != norm_label(name):
+        steps.append({"op": "type", "ref": field_["ref"], "text": name, "replace": True})
     commit = pick(els, a.get("button") or "Save", ("button",)) or pick(els, "Export", ("button",))
     steps.append({"op": "click", "ref": commit["ref"]} if commit else {"op": "key", "chord": "RETURN"})
     await ctx.act(*steps)
+
+
+def node_of(ref: str) -> str:
+    """The node part of a desktop ref (ax-app:r4:ax127 -> ax127); it survives revision bumps."""
+    return ref.rsplit(":", 1)[-1] if isinstance(ref, str) else ""
+
+
+def focus_node(receipt: Receipt | None) -> str:
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    focus = data.get("focus") if isinstance(data.get("focus"), dict) else {}
+    return node_of(focus.get("ref", "")) if focus else ""
 
 
 async def m_open_file(ctx: MacroContext, a: dict[str, Any]) -> None:
