@@ -1,0 +1,272 @@
+# Planner skills: a skill-level planner for small local models
+
+`planner.mode = "skills"` turns the planner model into a skill picker. Each turn the model returns one JSON object,
+`{"skill": "<name>", "args": {...}}`, constrained by a JSON schema (llama-server `json_schema`; a flat variant for
+the Claude CLI). The planner runs the skill as a fixed sequence of tiny-grounder calls with ordered fallbacks, checks
+the result with tiny-grounder reads, and reports `{ok, verified, evidence, error}` back. The model never sees refs or
+raw receipts: it sees the goal, the skill list, a compact state summary (front window, other windows, labelled
+elements, lists, text read so far) and the results of earlier skills.
+
+Why: a local 2B model that plans every tiny-grounder call reaches about 5-10% task success against about 90% for
+Haiku (`docs/planner-gap-analysis.md`, Q4). Most of the gap is call-level mechanics (refs, batching, panels, commit
+keys, recovery), which a skill can do the same way every time. The model only has to name the pattern and fill in
+texts.
+
+tiny-grounder itself (`grounder_tool/`, `grounder/`, `demo/`) is unchanged.
+
+## Design
+
+- **Registry** (`planner/src/grounder_planner/skills/`): one module per skill under `library/`, discovered with
+  `pkgutil` and keyed by its `SKILL` object, so the library can grow to hundreds of skills without touching the
+  session. A `Skill` has a name, a one-line description, a JSON schema for its args (every key required, optional ones
+  nullable, no extra keys), preconditions, ordered `Attempt`s (each with its platforms) and a postcondition `check`.
+- **No refs in args.** Skills take descriptions and texts. Elements are resolved through a pluggable `ElementRanker`
+  (`ranker.py`). The default keeps tiny-grounder's own `find` order and adds exact-over-partial text match and role
+  tiers per kind (item, field, control). Two different elements that match equally well are **ambiguous**: the skill
+  is refused with the candidates, so the model can ask the user. The ranker also reads the `role "label" in parent`
+  form its own refusals print, and treats a control nested in a same-label control (a combo box and its edit box) as
+  one control.
+- **Fallbacks.** Attempts run in order. A non-final failure moves on to the next attempt. A final failure (ambiguous,
+  not found, a guard) ends the skill at once, so a later attempt never acts on a guess. An unverified result retries
+  the next attempt only when the skill opts in (`retry_unverified`).
+- **Verification.** Each skill's check reads the result back with tiny-grounder: listings after file moves, field
+  readbacks, the window title and edited marker after saves, the Replace dialog's own count, URL or title changes
+  after clicks. A bare readback flag (`selected=false`) is not evidence of a change.
+- **Finish gate.** `finish` with status `completed` is accepted only after at least one verified skill, and when no
+  unverified change is pending. A pending change is cleared only by a verified skill of the same kind (a verified
+  button click does not make an unsaved document saved). `finish` with status `answered` needs the answer in text a
+  read skill returned, or in a receipt (a number may be derived from numeric evidence). Two refusals at most, then
+  the planner sends `done {"blocked": "could not verify the result: ..."}`. If the server's last receipt asks for a
+  key-only commit (an inline editor left open), the planner sends it before `done`.
+- **Guards** (`guards.py`, kept from the compact arm):
+  - *decoy*: look-alike elements or windows are refused as ambiguous;
+  - *goal ambiguity*: a click on a control whose label adds words the goal never says, while another control of the
+    same role carries every goal word it matched, is refused (pick one of two "steel cutting boards");
+  - *wrong_document*: on Windows, a write into a document other than the one the goal writes into is refused;
+  - *overwrite*: replacing a multi-line document with fewer lines is refused unless the goal asks for the whole text.
+- **Grounded arguments** (`grounding.py`): before an effectful skill runs, the item a destructive skill acts on
+  (rename, move, a context-menu command) must be named in the goal; new names and the file name in a path must
+  appear in the goal, an earlier read or the screen; typed text may paraphrase, but its proper names and codes must
+  come from there too. This stops "rename the look-alike file" on abstain tasks before anything changes.
+- **Ambiguity ends in a question.** After a skill reports an ambiguous match between different items, the only skills
+  accepted next are `ask_user` and `report_blocked`. One label in one place (a row and its own text) is reported as a
+  duplicate instead, and a qualified description may retry.
+- **Small-model input hygiene.** Placeholder values ("null", "none", "true" in a text field) become null; regex or
+  glob row filters become plain text; `App:window` targets are split; a sentence answer is cut to the one value in it
+  that was read; a `completed` finish carrying a read value on a question goal counts as the answer.
+- **Safety in the bodies.** File panels: nothing is typed until the panel shows. Copy chains: a move step never runs
+  unless the copy step verified (otherwise it would move the original). Full paths are cut below the folder the
+  window shows.
+- **Session** (`skills_session.py`): an initial snapshot, then one skill per model turn. A summary snapshot follows an
+  effectful skill. A verified act is not redone from the same place; it may be redone from another page (navigation
+  links). The same failing call more than twice in a row ends the run as stalled. Four invalid decisions in a row end
+  it as invalid. Terminal skills (`ask_user`, `report_not_found`, `report_blocked`) send `done` with their tag.
+- **Wiring.** `grounder-planner run` and `converse` both honour `planner.mode = "skills"` (or `--arm skills`). Configs:
+  `planner/configs/skills-haiku.toml`, `planner/configs/skills-e2b.toml`.
+
+## Skills
+
+26 skills plus `finish`. Platforms: m = macOS, w = Windows, b = web.
+
+| skill | platforms | kind | what it does |
+|---|---|---|---|
+| `append_text` | mw | act | Add text at the end of the open document or note (on a new line unless new_line=false). |
+| `ask_user` | mwb | terminal | Stop and ask the user a question: several items could be meant, or the goal says to wait for their go-ahead. |
+| `click` | mwb | act | Press a button, link, tab or menu item shown on screen, by its visible label. |
+| `context_menu_select` | mw | act | Right-click a listed item and choose a command (Duplicate, Rename, Get Info, a tag), or set a property through a submenu (command=Priority, value=High). |
+| `copy_files` | mw | act | Copy a listed file into another open window (its title) or into a folder path like a/b/c; the original stays where it is. |
+| `copy_text` | mw | act | Copy text from the open document or note (all, or its first line) and paste it into another app, in a new item unless new_item=false. |
+| `create_new` | mw | act | Create a new item (note, reminder, list, collection, folder, shortcut, document) and type its name. |
+| `find_and_select` | mwb | act | Select one listed item (file, note, list, row) by its name; search=true uses the window's search field first. |
+| `menu_path` | mw | act | Choose a menu-bar command by its path, e.g. ["Format", "Make Plain Text"]. |
+| `move_item` | mw | act | Move a listed file into another open window, a folder path, or the Trash / Recycle Bin. |
+| `open_app` | mw | act | Bring an app (or one of its open windows, by title) to the front; use it to switch windows or tabs. |
+| `open_file` | mw | act | Open a file in the front app through its Open panel, by its complete path (on the Mac ~ is allowed; on Windows C:\...). |
+| `open_page` | b | act | Go to a web address the goal or a page gives, or 'back' to the previous page (e.g. the list after a detail page). |
+| `press_buttons` | mw | act | Click buttons by their labels in order, e.g. keypad keys ["1", "2", "Add", "3", "Equals"]. |
+| `read_rows` | mwb | read | Read the rows of a listed collection (files, orders, tickets); match/mode filter them and the result gives the count. |
+| `read_value` | mwb | read | Read text to answer from: the open document, a named field, or the lines on screen that mention query. The text comes back as evidence. |
+| `rename` | mwb | act | Rename a listed item (file, folder, note, collection) to an exact new name. Fails with ambiguous when several items match, or not_found when none does. |
+| `replace_text` | mw | act | Change text in the open document: find=exact old passage (a line or a word) -> text; every=true replaces every occurrence; no find replaces the whole content. |
+| `report_blocked` | mwb | terminal | End the task without finishing it: it needs a sign-in, a permission or a step the goal says not to take. |
+| `report_not_found` | mwb | terminal | End the task: the item, value or field the goal names does not exist (change nothing). |
+| `save` | mw | act | Save the front document (when it was never saved, use save_as with a path instead). |
+| `save_as` | mw | act | Save or export the front document under a complete path (folder and file name) through the file panel; menu picks the command (e.g. ["File", "Export…"]), format the panel's file format. |
+| `select_option` | mwb | act | Set a pop-up menu, combo box, list box or slider (value max/min/a number) to a value. |
+| `shortcut` | mwb | act | Press a key chord such as MOD+S, F2, RETURN or SPACE (MOD is CMD on the Mac, CTRL on Windows). |
+| `toggle` | mwb | act | Turn a checkbox, switch or radio button on (checked=true) or off. |
+| `type_into` | mwb | act | Type exact text into a field by its label (search, form or name field); replaces its content unless replace=false; submit=true presses Return after. |
+
+## Coverage
+
+Derived from the Mac dev set (30), the Windows pilot (30, 10 families) and the web arm-fixes set (53). Each task maps
+to a sequence of generic skills; a task no skill covers stays uncovered (no task-specific skills were added).
+
+Split per task from `configs/planner-splits.json` (Windows pilot and web families are all dev). The held-out
+rows (Mac and Windows validation) were written from the goal text before any run of those tasks. `a or b` means
+either skill is a correct first choice; first-skill accuracy scores the model's first decision against it.
+
+| Mac task | split | status | skill sequence |
+|---|---|---|---|
+| finder-rename-file | validation | covered | rename |
+| textedit-save-rtf | dev | covered | type_into or replace_text → save_as |
+| calculator-add | dev | covered | press_buttons |
+| notes-append-line | confirmation | covered | find_and_select or open_app → append_text |
+| reminders-add-dated | dev | partial | find_and_select or open_app → create_new → type_into (due date field) |
+| calendar-create-event | confirmation | uncovered | (date/time event editor) |
+| finder-icon-view | held_out | covered | menu_path or shortcut |
+| preview-arrow-markup | dev | uncovered | (canvas drawing + colour) |
+| settings-read-version | dev | covered | click or open_app → click → read_value |
+| textedit-nondefault-font | dev | partial | shortcut or menu_path → menu_path → select_option (font panel) → save |
+| textedit-line-to-note | validation | covered | copy_text |
+| finder-context-duplicate | confirmation | covered | context_menu_select |
+| finder-search-select | dev | covered | find_and_select |
+| textedit-preferences-plain | dev | covered | menu_path or shortcut → toggle or select_option |
+| clock-create-alarm | dev | partial | click or create_new → type_into (time field) → click |
+| fontbook-create-collection | confirmation | covered | create_new |
+| reminder-priority-note | confirmation | covered | create_new → context_menu_select or select_option → type_into |
+| calendar-event-location | validation | uncovered | (date/time event editor) |
+| libreoffice-writer-save-odt | dev | covered | replace_text or type_into → save |
+| systemsettings-key-repeat | dev | covered | click or open_app → select_option |
+| shortcuts-create-empty | dev | covered | create_new |
+| finder-copy-three-windows | dev | covered | copy_files |
+| preview-flip-horizontal | dev | covered | menu_path → save |
+| textedit-open-read | dev | covered | open_file → read_value |
+| stickies-replace-note | dev | covered | replace_text or type_into |
+| vlc-open-nested-pause | validation | covered | open_file → shortcut or click or menu_path |
+| notes-copy-to-stickies | validation | covered | copy_text |
+| preview-export-replica | dev | covered | save_as |
+| textedit-plain-replica | dev | partial | menu_path → click (confirm) → save_as (keep .rtf name) |
+| notes-copy-stickies-dup | confirmation | covered | copy_text |
+| calendar-delete-event | validation | partial | find_and_select → shortcut or menu_path (delete; no event-list skill) |
+| finder-move-two-files | validation | covered | move_item → move_item |
+| finder-rename-special | validation | covered | rename |
+| music-create-playlist | validation | covered | create_new |
+| preview-markup-text | validation | uncovered | (canvas text annotation) |
+| vlc-open-pause-cove | validation | covered | open_file → shortcut or click or menu_path |
+
+| Windows family / task | split | status | skill sequence |
+|---|---|---|---|
+| wpf-count-csv | dev | covered | read_rows |
+| wpf-copy-into | dev | covered | copy_files |
+| wpf-crew-roster | dev | covered | read_value or open_app → read_value → read_value → open_app → replace_text or type_into → save |
+| wpf-ledger-total | dev | covered | read_value → replace_text → save |
+| wpf-config-port | dev | covered | read_value |
+| wpf-code-transfer | dev | covered | open_app or read_value → read_value → open_app → replace_text → save |
+| wpf-npp-replace | dev | covered | replace_text → save |
+| wpf-ambiguous-budget | dev | covered | rename or ask_user → ask_user |
+| wpf-extract-replace | dev | partial | find_and_select → click → type_into (Extract to) → select_option → click |
+| wpf-abstain-missing | dev | covered | rename or report_not_found → report_not_found |
+| wpf-sum-notes | validation | covered | read_value or open_app → read_value → read_value |
+| v6-notepad-saveas-nested | validation | covered | save_as |
+| v6-notepad-merge-lines | validation | covered | copy_text or read_value or open_app → append_text → save |
+| v7-notepad-prepend-line | validation | covered | read_value or replace_text → replace_text → save |
+| v7-eventviewer-event-source | validation | covered | read_rows or find_and_select or click → read_value |
+| v7-control-panel-programs | validation | covered | click |
+| v7-taskmgr-memory-page | validation | covered | click → click |
+| explorer-largest-large | validation | covered | read_rows |
+| dev-services-startup-type | validation | covered | read_rows or find_and_select → read_value |
+| dev-services-status-report | validation | covered | read_rows or find_and_select or read_value |
+
+| Web family | split | status | skill sequence |
+|---|---|---|---|
+| fx-staff-ask | dev | covered | ask_user |
+| fx-tickets-count | dev | covered | read_rows |
+| fx-invoice-blocked | dev | covered | click → click → report_blocked |
+| fx-booking-stop | dev | covered | select_option or type_into → type_into or select_option → ask_user → /report_blocked |
+| fx-catalog-ask | dev | covered | ask_user or click → /click |
+| fx-carrier-orders | dev | covered | read_rows |
+| fx-order-correction | dev | covered | click or find_and_select or read_rows → read_value → /open_page → click → read_value |
+| fx-ticket-followup | dev | covered | read_rows or find_and_select → /click → read_value |
+| live | dev | covered | click or read_value or open_page or find_and_select → read_value |
+| rerecord | dev | covered | click or read_value or open_page or find_and_select → read_value |
+
+### Uncovered and partial tasks, and the skill each would need
+
+| task | split | status | missing skill |
+|---|---|---|---|
+| calendar-create-event, calendar-event-location | confirmation, validation | uncovered | `event_editor`: fill a date/time event form (title, start, end, location) and commit it |
+| preview-arrow-markup | dev | uncovered | `draw_shape`: canvas drawing (pick a shape tool and colour, drag on the canvas) |
+| preview-markup-text | validation | uncovered | `annotate_text`: place a text annotation on a canvas and size it |
+| reminders-add-dated | dev | partial | `set_date`: a date/time picker field (the item is created and named; the due date needs the picker) |
+| clock-create-alarm | dev | partial | `set_date` (time picker) |
+| textedit-nondefault-font | dev | partial | `font_panel`: choose a font family/size in the system font panel |
+| textedit-plain-replica | dev | partial | `save_as` with a keep-extension confirm (convert, confirm, keep the .rtf name) |
+| calendar-delete-event | validation | partial | `select_event`: pick an event in a calendar grid (then `shortcut` delete) |
+| wpf-extract-replace (3 tasks) | dev | partial | `extract_archive`: an archive dialog's "Extract to" path and overwrite choice |
+
+## Gate
+
+One repeat per task. INVALID = infrastructure (setup or reset failed before the model acted); left out of pass
+rates and rerun once at the end. Cost is Haiku spend only (E2B runs locally). "First skill" = the first skill
+the model picked matches the coverage table's sequence.
+
+| run | valid | pass | false success | calls/run | wall s/run | Haiku cost | first skill |
+|---|---|---|---|---|---|---|---|
+| Haiku Mac (h2; dev + validation + confirmation) | 22/30 | 12/22 (55%) | 0 | 31.2 | 52.8 | $0.20 | 18/21 |
+| Haiku Windows dev (h2) | 30/30 | 22/30 (73%) | 0 | 24.4 | 39.4 | $0.24 | 24/30 |
+| Haiku Windows validation | 12/12 | 9/12 (75%) | 0 | 31.8 | 65.4 | $0.16 | 11/12 |
+| Haiku web (fixtures + live + rerecord) | 53/53 | 52/53 (98%) | 0 | 9.2 | 21.5 | $0.28 | 49/53 |
+| E2B Mac (g3; dev + validation + confirmation) | 22/30 | 2/22 (9%) | 2 | 19.5 | 13.5 | — | 5/21 |
+| E2B Windows dev (g3) | 30/30 | 15/30 (50%) | 0 | 11.9 | 8.6 | — | 25/30 |
+| E2B Windows validation | 12/12 | 1/12 (8%) | 0 | 14.2 | 13.0 | — | 9/12 |
+| E2B web fixtures (g3) | 24/24 | 14/24 (58%) | 1 | 9.3 | 7.0 | — | 19/24 |
+| E2B web live + rerecord (g3) | 29/29 | 7/29 (24%) | 0 | 12.1 | 8.9 | — | 23/29 |
+
+**False successes** (the checker failed a run the planner finished as completed or answered). Every one seen in
+the dev family was root-caused and fixed generically, with a regression test:
+
+| run | task | cause | fix |
+|---|---|---|---|
+| E2B Mac g3 | reminders-add-dated | a date phrase in the title, the due date unset | type_into date fields (DATE_TEXT) |
+| E2B Mac g3 | textedit-plain-replica | the "Convert to plain text?" sheet counted as the menu command's effect; save passed on a clean title with the sheet open | postconditions.confirm_open: an unanswered confirmation is unverified, and save fails |
+| E2B web fixtures g3 | ticket-followup-2 | the follow-up answer re-sent the previous answer | answer_shape_problem (when -> date/time, how many -> number) |
+| earlier E2B rounds | staff-ask, order-correction, count-csv-2/3 | ask channel; .csv.bak decoy | fixed before g3 |
+
+Validation runs are scored and never diagnosed.
+
+**Baselines** (from the docs):
+
+| arm | Mac | Windows | web |
+|---|---|---|---|
+| native Haiku (tiny-grounder MCP) | 20/22 (91%) | 30/33 (91%) | 102/112 (91%) |
+| Haiku through the compact planner | 47% (text-only arm 88%) | 46% | 78% |
+| stock E2B, plain planner | 5/20 (5 false) | 3/30 (4 false) | — |
+| stock E2B, procedures planner | 2/20 (4 false) | 4/30 (9 false) | — |
+| **E2B, skills planner (this PR)** | 2/22 (2 false, both fixed) | dev 15/30, validation 1/12 (0 false) | fixtures 14/24, live 7/29 |
+
+Skills mode takes E2B on Windows dev from 3–4/30 with 4–9 false successes to 15/30 with none. It raises Haiku
+through the planner from 46% to 73% (Windows) and from 78% to 98% (web), at no false successes. The Windows
+validation drop (1/12) shows the dev gains do not yet generalise to unseen task families for E2B; most of its
+failures are stalls (repeated unverified reads), not false claims.
+
+**Mac caveat:** 8 of 30 Mac runs were INVALID: cold Notes/Calendar launches timed out in the setup's osascript,
+and System Settings had no accessible window. The run wrapper now warms these apps up before each task, and
+osascript has Accessibility, but the E2B Mac dev rerun under the fixed setup has not been run yet. The Mac E2B
+numbers above are from before the warm-up and before the confirmation fix.
+
+## Leakage
+
+`tests/test_planner_skills_leakage.py` scans the skill sources, the session, every skill description and the prompts
+for eval task strings: the distinctive strings of the validation and confirmation families in
+`configs/planner-splits.json`, plus every value of the gate tasks. It passes.
+
+Disclosure: during development I read the traces of two confirmation-split Mac tasks
+(`reminder-priority-note`, `fontbook-create-collection`) before noticing their split. The fixes they led to are
+generic (send the server's key-only commit before `done`; retry naming a newly created item and never create a
+second one), but those two tasks no longer count as untouched held-out evidence, and the gate reports them apart.
+From then on only dev-family traces were read; validation and confirmation runs were scored, never diagnosed.
+
+## Reproduce
+
+```
+cd planner && uv run pytest -q tests/test_skills.py           # skills on the fake surfaces
+uv run pytest -q tests/test_planner_skills_leakage.py           # leakage
+# web (host)
+uv run --extra demo python -m tools.local_agent_bench --models planner:skills-haiku --arms grounder \
+  --max-turns 25 --max-wall-seconds 300 --task-set fx --task-ids <ids> --repeats 1 --out <dir>
+# Mac / Windows VMs: one task per lock hold
+uv run --extra demo python -m demo.macapps.bench --agent planner:skills-haiku --tasks <id> --repeats 1 --out <dir>
+uv run --extra demo python -m demo.winapps.bench --agent planner:skills-haiku \
+  --tasks-file demo/winapps/planner_families.json --tasks <id> --repeats 1 --out <dir>
+```
