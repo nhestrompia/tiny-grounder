@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline public-grounding study: stock E2B and LoRA arms at public shares SHARES (default 0% and 30%), equal steps.
+# Offline public-grounding study: stock E2B and LoRA arms at public shares SHARES (default 0%, 30%, and 30% without
+# the research_only Mind2Web rows), equal steps.
 #
 #   MLX_PY=<venv with mlx_lm>/bin/python TRAINER=<planner/finetune/train_mlx.py> tools/public_grounding_run.sh
 #
@@ -51,7 +52,7 @@ config() {  # share-tag
  "learning_rate": 0.0001, "weight_decay": 0.0, "warmup": 40, "epochs": 1, "batch_size": 1, "grad_accumulation_steps": 4,
  "max_seq_length": $MAX_SEQ, "grad_checkpoint": true, "steps_per_report": 40, "steps_per_eval": 240, "steps_per_save": 240,
  "val_batches": 24, "cache_limit_gb": 2,
- "format": "native-v1 train + public grounding at share 0.$1 (tools/public_grounding_convert.py mix)"}
+ "format": "native-v1 train + public grounding, arm $1 (tools/public_grounding_convert.py mix; c = no Mind2Web)"}
 EOF
   echo "$cfg"
 }
@@ -67,14 +68,19 @@ train() {  # share-tag
 
 evaluate stock "" "$EVAL/native-valid-act-ref.jsonl" native-act-ref
 evaluate stock "" "$EVAL/public-eval.jsonl" public
-for share in ${SHARES:-00 30}; do
-  [ -s "$OUT/mix-$share/train.jsonl" ] || uv run python -m tools.public_grounding_convert mix --share "0.$share" --out "$OUT/mix-$share"
+# arm tags: NN = NN% public from all sources; NNc = NN% from the licence-clean (train_ok) sources only, no Mind2Web
+for share in ${SHARES:-00 30 30c}; do
+  if [ ! -s "$OUT/mix-$share/train.jsonl" ]; then
+    pct=${share%c}; extra=()
+    [ "$share" != "$pct" ] && extra=(--exclude-sources mind2web)
+    uv run python -m tools.public_grounding_convert mix --share "0.$pct" "${extra[@]}" --out "$OUT/mix-$share"
+  fi
   train "$share"
   evaluate "pg$share" "$OUT/train/e2b-pg$share" "$EVAL/native-valid-act-ref.jsonl" native-act-ref
   evaluate "pg$share" "$OUT/train/e2b-pg$share" "$EVAL/public-eval.jsonl" public
 done
 if [ "${FULL_NATIVE:-0}" = 1 ]; then
-  for arm in stock $(for s in ${SHARES:-00 30}; do echo pg$s; done); do
+  for arm in stock $(for s in ${SHARES:-00 30 30c}; do echo pg$s; done); do
     adapter=""
     [ "$arm" != stock ] && adapter=$OUT/train/e2b-$arm
     evaluate "$arm" "$adapter" runs/planner-sft/native-v1/valid.jsonl native-full

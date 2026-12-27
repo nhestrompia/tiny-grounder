@@ -18,7 +18,7 @@ full table, with the source of the screens and any terms on training, is in
 
 | Dataset | Licence | Decision |
 |---|---|---|
-| Mind2Web (train split) | CC-BY-4.0 (code MIT) | **used** (web) |
+| Mind2Web (train split) | CC-BY-4.0 (code MIT) | **research_only**: used in this offline study, never in a promoted model (web) |
 | Screen2AX-Tree + our Gemma 4 teacher queries | Apache-2.0 (code MIT) | **used** (macOS) |
 | DeskForge-1M (train split) | MIT | **used** (rendered as Windows UIA) |
 | Screen2AX-Task | Apache-2.0 | cleared, not convertible: no tree |
@@ -28,17 +28,19 @@ full table, with the source of the screens and any terms on training, is in
 | OS-Atlas data | card Apache-2.0, upstream sources under their own terms | unclear, excluded |
 | GUIrilla-Task | CC-BY-NC-4.0 | evaluation only, excluded |
 
-No share-alike, non-commercial or no-derivatives clause applies to the three sets used. Two points for the
-reviewer:
+No share-alike, non-commercial or no-derivatives clause applies to the three sets used. Two decisions:
 
-* **Mind2Web and the freeze's host rule.** `tools/planner_data_freeze.py rights_of` clears open-web hosts one by one
-  for our own crawls; none of Mind2Web's 137 sites is on its list, so by that rule alone every Mind2Web example
-  would be `unclear`. The converter treats the dataset licence (CC-BY-4.0, attribution only) as the clearance for
-  Mind2Web, as `docs/data-licenses.md` already does for the grounder's goal-mode training, and still applies the
-  host rule's `eval_only` list (Wikipedia, MDN, GitHub, Data.gov, OpenStreetMap) per example (no Mind2Web train
-  example hit it). The card's disclaimer says the data was "released solely for research purposes"; it is a
-  statement of intent, not a licence term. If that reading is not accepted, drop Mind2Web
-  (`--sources screen2ax deskforge`): the mix code balances whatever sources remain.
+* **Mind2Web is `research_only`.** CC-BY-4.0 allows commercial use, but the card says the data was "released
+  solely for research purposes", and the page text belongs to the sites. Under the rule that anything unclear stays
+  out of shipped weights, Mind2Web may be used in this offline study but never in a promoted or shipped model.
+  * `tools/planner_data_freeze.py` now has the rights value `research_only`: `RIGHTS_VALUES`, `PROMOTABLE_RIGHTS` =
+    {ours, train_ok}, `PUBLIC_DATASET_RIGHTS` and `promotable()`. The ledger reason is `data_rights_research_only`.
+  * `--check-promotable TRAIN_JSONL` exits 1 when a training file holds research_only, eval_only or unclear rows.
+  * The converter tags every row with its rights and the mix card states `promotable`. The study therefore reports
+    the 30% arm both with Mind2Web and without it (`--exclude-sources mind2web`: Screen2AX + DeskForge, the
+    licence-clean subset).
+  * The freeze's per-host `eval_only` list (Wikipedia, MDN, GitHub, Data.gov, OpenStreetMap) still applies per
+    example; no Mind2Web train example hit it.
 * **DeskForge on Windows.** DeskForge's 19 applications are Linux (GTK and Electron) programs captured through the
   accessibility tree. They are rendered as Windows UIA windows because UIA is how the planner sees Windows, the
   platform with most native decisions. Their labels and roles are close to UIA's; their look is not Windows.
@@ -148,11 +150,11 @@ No VMs and no paid calls. All MLX work ran under the shared host lock.
 **Training.** MLX QLoRA, run by the round-2 trainer (`planner/finetune/train_mlx.py` on `t3/planner-finetune`)
 through `tools/public_grounding_run.sh`. The only change from `e2b-n1` (rank 16, all attention and MLP projections,
 LR 1e-4, batch 1 x 4 accumulation) is the step budget, the same for every arm: 480 iterations, 6,144-token cap,
-chunks of 240. The mixes keep all 1,550 native-v1 train rows and add public rows at 30% of the total (664), balanced across the three sources. With equal steps, a share is the fraction of public examples the arm
+chunks of 240. The mixes keep all 1,550 native-v1 train rows and add public rows at 30% of the total (664: 221 or 222 per source, or 332 each for Screen2AX and DeskForge in the arm without Mind2Web), balanced across the three sources. With equal steps, a share is the fraction of public examples the arm
 sees. Each arm is scored with its final adapter, not the checkpoint with the lowest native validation loss, so that
 the selection does not favour the native-only arm.
 
-Results: pending (stock E2B, and arms at 0% and 30% public; 40% only if 30% clearly helps).
+Results: pending. Arms: stock E2B; 0% public; 30% public from all three sources (not promotable: it holds research_only Mind2Web rows); and 30% from Screen2AX and DeskForge only (promotable). A 40% arm is run only if 30% clearly helps.
 
 ## Reproduce
 

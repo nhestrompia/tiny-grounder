@@ -58,7 +58,7 @@ class Source:
     name: str
     platform: str  # how tiny-grounder presents it: web, mac (ax) or windows (uia)
     license: str
-    rights: str  # train_ok | eval_only | unclear (docs/data-licenses.md)
+    rights: str  # tools.planner_data_freeze.PUBLIC_DATASET_RIGHTS: train_ok, or research_only (offline experiments only)
     pages: str  # under --data-root
     examples: str
     kinds: tuple[str, ...]
@@ -66,7 +66,7 @@ class Source:
 
 
 SOURCES: dict[str, Source] = {
-    "mind2web": Source("mind2web", "web", "CC-BY-4.0", "train_ok", "mind2web/pages/train", "mind2web/train.jsonl",
+    "mind2web": Source("mind2web", "web", "CC-BY-4.0", "research_only", "mind2web/pages/train", "mind2web/train.jsonl",
                        ("goal",), "Deng et al. 2023, Mind2Web (NeurIPS); train split only"),
     "screen2ax": Source("screen2ax", "mac", "Apache-2.0", "train_ok", "pages_s2ax/train",
                         "teacher/google_gemma-4-26b-a4b-it-pages_s2ax-train.jsonl", ("goal", "paraphrase"),
@@ -610,13 +610,13 @@ def build_tasks(source: str, data_root: Path, stats: collections.Counter, max_ta
 def public_rights(source: str, platform: str, scope: str) -> str:
     """The dataset's own clearance, narrowed by the data-freeze rule for the example's site: a public example on a
     host the freeze marks evaluation only (Wikipedia, GitHub, ...) stays out even when the dataset is cleared."""
-    from tools.planner_data_freeze import rights_of
+    from tools.planner_data_freeze import PUBLIC_DATASET_RIGHTS, rights_of
 
-    rights = SOURCES[source].rights
-    if rights != "train_ok":
+    rights = PUBLIC_DATASET_RIGHTS.get(source, "unclear")
+    if rights not in ("train_ok", "research_only"):
         return rights
     host_rule = rights_of(platform, scope) if platform == "web" else "ours"
-    return "eval_only" if host_rule == "eval_only" else "train_ok"
+    return "eval_only" if host_rule == "eval_only" else rights
 
 
 def blocked_scopes(native_valid: Path | None) -> set[str]:
@@ -678,6 +678,8 @@ def _alarm(_signum: int, _frame: Any) -> None:
 def build(args: argparse.Namespace) -> dict[str, Any]:
     from jsonschema import Draft202012Validator
 
+    from tools.planner_data_freeze import EXPERIMENT_RIGHTS
+
     signal.signal(signal.SIGALRM, _alarm)
     stats: collections.Counter = collections.Counter()
     schemas = json.loads(Path(args.schemas).read_text())
@@ -696,7 +698,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                 stats[f"drop:blocked_scope:{name}"] += 1
                 continue
             rights = public_rights(name, src.platform, task.scope)
-            if rights != "train_ok":
+            if rights not in EXPERIMENT_RIGHTS:
                 stats[f"drop:rights_{rights}:{name}"] += 1
                 continue
             key = (norm_label(task.goal), task.scope)
@@ -799,7 +801,8 @@ def mix(args: argparse.Namespace) -> dict[str, Any]:
     is the native valid set, used only for the trainer's loss-based checkpoint choice."""
     rng = random.Random(args.seed)
     native = load_examples(Path(args.native) / "train.jsonl")
-    public = load_examples(Path(args.public) / "train.jsonl")
+    public = [r for r in load_examples(Path(args.public) / "train.jsonl")
+              if r["source"].removeprefix("public:") not in set(args.exclude_sources or [])]
     rng.shuffle(public)
     n_pub = round(args.share / (1 - args.share) * len(native)) if args.share < 1 else len(public)
     if n_pub > len(public):
@@ -818,7 +821,7 @@ def mix(args: argparse.Namespace) -> dict[str, Any]:
     rng.shuffle(train)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    keys = ("messages", "tools", "platform", "task_id", "family", "step", "tool", "op", "source")
+    keys = ("messages", "tools", "platform", "task_id", "family", "step", "tool", "op", "source", "rights")
     with (out / "train.jsonl").open("w", encoding="utf-8") as fh:
         for row in train:
             fh.write(json.dumps({k: row[k] for k in keys if k in row}, ensure_ascii=False) + "\n")
@@ -827,7 +830,12 @@ def mix(args: argparse.Namespace) -> dict[str, Any]:
     with (out / "valid.jsonl").open("w", encoding="utf-8") as fh:
         for row in valid[: args.valid_rows]:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    from tools.planner_data_freeze import promotion_problems
+
+    blocking = promotion_problems(picked)
     card = {"share": args.share, "native_train": len(native), "public_train": len(picked),
+            "excluded_sources": sorted(args.exclude_sources or []),
+            "promotable": not blocking, "blocking_rows": blocking,
             "public_by_source": dict(collections.Counter(r["source"] for r in picked)), "valid_rows": min(len(valid), args.valid_rows),
             "seed": args.seed}
     (out / "card.json").write_text(json.dumps(card, indent=1))
@@ -876,6 +884,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--native", default="runs/planner-sft/native-v1")
     m.add_argument("--public", default=str(OUT))
     m.add_argument("--share", type=float, required=True)
+    m.add_argument("--exclude-sources", nargs="*", default=[], choices=list(SOURCES),
+                   help="leave these public sources out (e.g. mind2web, research_only: the licence-clean subset)")
     m.add_argument("--valid-rows", type=int, default=120)
     m.add_argument("--seed", type=int, default=17)
     m.add_argument("--out", required=True)

@@ -191,9 +191,13 @@ def test_find_fallback_when_the_goal_names_the_target():
 
 def test_public_rights_follow_the_dataset_and_the_freeze_host_rule():
     assert pg.public_rights("screen2ax", "mac", "Pages") == "train_ok"
-    assert pg.public_rights("mind2web", "web", "shop") == "train_ok"
+    assert pg.public_rights("deskforge", "windows", "zim") == "train_ok"
+    # Mind2Web: research_only (offline experiments, never a promoted model); an eval-only host still wins
+    assert pg.public_rights("mind2web", "web", "shop") == "research_only"
     assert pg.public_rights("mind2web", "web", "en.wikipedia.org") == "eval_only"
-    assert all(s.rights == "train_ok" for s in pg.SOURCES.values())
+    assert pg.public_rights("groundcua", "windows", "x") == "unclear"
+    from tools.planner_data_freeze import PUBLIC_DATASET_RIGHTS
+    assert {n: s.rights for n, s in pg.SOURCES.items()} == PUBLIC_DATASET_RIGHTS
     assert "groundcua" in pg.EXCLUDED and "guirilla-task" in pg.EXCLUDED
 
 
@@ -231,12 +235,15 @@ def test_mix_hits_the_public_share(tmp_path):
     (public / "train.jsonl").write_text("".join(json.dumps(row(i, f"public:{'ab'[i % 2]}")) + "\n" for i in range(100)))
     import argparse
 
-    card = pg.mix(argparse.Namespace(native=str(native), public=str(public), share=0.4, valid_rows=3, seed=1, out=str(tmp_path / "m")))
+    card = pg.mix(argparse.Namespace(native=str(native), public=str(public), share=0.4, valid_rows=3, seed=1, out=str(tmp_path / "m"),
+                                     exclude_sources=[]))
     assert card["native_train"] == 60 and card["public_train"] == 40
     assert card["public_by_source"] == {"public:a": 20, "public:b": 20}
     lines = (tmp_path / "m" / "train.jsonl").read_text().splitlines()
     assert len(lines) == 100 and sum('"native"' in l for l in lines) == 60
-    zero = pg.mix(argparse.Namespace(native=str(native), public=str(public), share=0.0, valid_rows=3, seed=1, out=str(tmp_path / "z")))
+    assert card["promotable"] is False and card["blocking_rows"] == {"unclear": 40}  # public rows without rights
+    zero = pg.mix(argparse.Namespace(native=str(native), public=str(public), share=0.0, valid_rows=3, seed=1, out=str(tmp_path / "z"),
+                                     exclude_sources=[]))
     assert zero["public_train"] == 0
 
 
@@ -268,3 +275,25 @@ def test_a_target_the_server_refuses_is_not_kept():
     assert (rows == [] and refused) or (rows and not refused)
     if rows:
         pytest.skip("the safety policy did not refuse this label on this host")
+
+
+def test_mix_carries_rights_and_can_leave_research_only_sources_out(tmp_path):
+    import argparse
+
+    native, public = tmp_path / "native", tmp_path / "public"
+    native.mkdir()
+    public.mkdir()
+    def row(i, src, rights=None):
+        r = {"messages": [], "tools": [], "platform": "web", "task_id": f"t{i}", "family": "f", "step": 1, "tool": "act",
+             "op": "act", "source": src}
+        return {**r, "rights": rights} if rights else r
+    (native / "train.jsonl").write_text("".join(json.dumps(row(i, "native")) + "\n" for i in range(70)))
+    (native / "valid.jsonl").write_text(json.dumps(row(0, "native")) + "\n")
+    pub = [row(i, "public:mind2web", "research_only") for i in range(40)] + [row(i, "public:screen2ax", "train_ok") for i in range(40)]
+    (public / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in pub))
+    ns = dict(native=str(native), public=str(public), share=0.3, valid_rows=1, seed=1)
+    allm = pg.mix(argparse.Namespace(**ns, out=str(tmp_path / "a"), exclude_sources=[]))
+    assert allm["promotable"] is False and allm["blocking_rows"] == {"research_only": 15}
+    assert '"rights": "research_only"' in (tmp_path / "a" / "train.jsonl").read_text()
+    clean = pg.mix(argparse.Namespace(**ns, out=str(tmp_path / "c"), exclude_sources=["mind2web"]))
+    assert clean["promotable"] is True and clean["public_by_source"] == {"public:screen2ax": 30}
