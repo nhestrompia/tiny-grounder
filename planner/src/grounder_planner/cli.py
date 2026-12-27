@@ -91,8 +91,16 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            arm = args.arm or cfg.planner.arm
-            if arm == "compact":
+            arm = args.arm or ("cascade" if cfg.planner.mode == "cascade" else cfg.planner.arm)
+            if arm == "cascade":
+                from .cascade import CascadeSession, CascadeSettings, build_scorers
+
+                verifier, router = build_scorers(cfg)
+                session = CascadeSession(client, provider, args.goal, platform, limits, trace,
+                                         include_instructions=cfg.planner.include_server_instructions, verifier=verifier,
+                                         router=router, settings=CascadeSettings(verifier_threshold=cfg.planner.verifier_threshold),
+                                         desktop_os=desktop_os)
+            elif arm == "compact":
                 session = CompactSession(client, provider, args.goal, platform, limits, trace,
                                          include_instructions=cfg.planner.include_server_instructions,
                                          max_elements=cfg.planner.max_elements, corrections=parse_corrections(args.correction),
@@ -110,7 +118,7 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                 raise ValueError(f"unknown planner arm {arm!r}")
             result = await session.run()
             handback = await report_handback(client, result, trace)
-    record = {"config_name": cfg.name, "arm": args.arm or cfg.planner.arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record(),
+    record = {"config_name": cfg.name, "arm": arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record(),
               "handback_done": handback}
     trace.write("result", **{k: v for k, v in record.items() if k != "steps"})
     return record
@@ -321,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
-    run.add_argument("--arm", choices=("plain", "compact"), default="", help="override planner.arm")
+    run.add_argument("--arm", choices=("plain", "compact", "cascade"), default="", help="override planner.arm / planner.mode")
     run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     conv = sub.add_parser("converse", help="run a multi-turn session spec (utterances and timing hooks)")
