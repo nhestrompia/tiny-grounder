@@ -9,11 +9,17 @@ from ...procedures.macros import _menu, elem_label, elements_of, norm_label
 from ...procedures.postconditions import EDITED_RE, fresh, title_of
 from ..base import DESKTOP, Attempt, Skill, SkillContext, mod_key
 
+SAVE_ERROR = re.compile(r"(?:could\s*n[o'\u2019]?t|can[\u2019']?t|cannot)\s+be\s+saved|\bsave failed\b|don[\u2019']?t have permission", re.I)
 KEEP = re.compile(r"^(?:keep|use)\b.*\bformat\b|^keep current", re.I)
 
 
 def buttons(receipt: Any) -> dict[str, dict[str, Any]]:
     return {norm_label(elem_label(e)): e for e in elements_of(receipt) if "button" in str(e.get("role", "")).casefold()}
+
+
+def save_error(receipt: Any) -> str:
+    """The text of an error alert the save raised ("The document ... could not be saved."), else ""."""
+    return next((elem_label(e) for e in elements_of(receipt) if SAVE_ERROR.search(elem_label(e))), "") if receipt else ""
 
 
 def prompt_open(receipt: Any) -> str:
@@ -54,6 +60,9 @@ async def by_menu(ctx: SkillContext, a: dict[str, Any]) -> None:
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     receipt = await fresh(ctx)
     title, doc = title_of(receipt)
+    err = save_error(receipt)
+    if err:
+        return False, f"saving failed: {err!r} (dismiss the alert; the document is not saved)"
     why = prompt_open(receipt)
     if why:
         return False, f"{why} (window {title!r}); the document is not saved yet"

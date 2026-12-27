@@ -96,6 +96,12 @@ async def windows_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    from ...procedures.postconditions import fresh
+    from .save import save_error
+
+    err = save_error(await fresh(ctx))
+    if err:
+        return False, f"saving failed: {err!r} (dismiss the alert; nothing was saved)"
     return await named_file_check(ctx, a["path"])
 
 

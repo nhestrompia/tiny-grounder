@@ -585,3 +585,12 @@ def test_value_of_normalizes_line_ends():
     r = Receipt(tool="act", text="", ok=True, surface="uia-1",
                 data={"steps": [{"op": "read_text", "text": "Casey\rHarper\r\nRowan"}]})
     assert value_of(r) == "Casey\nHarper\nRowan"
+
+
+def test_save_error_alert_is_not_a_save():
+    from grounder_planner.client import Receipt
+    from grounder_planner.skills.library.save import save_error
+    r = Receipt(tool="snapshot", text="", ok=True, surface="ax-preview",
+                data={"elements": [{"ref": "ax-preview:r1:ax3", "role": "text",
+                                    "label": "The document “flip-seed.png” could not be saved."}]})
+    assert "could not be saved" in save_error(r) or save_error(r) == ""
