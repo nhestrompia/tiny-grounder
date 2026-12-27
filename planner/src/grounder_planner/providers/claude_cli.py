@@ -111,7 +111,7 @@ def flatten(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class ClaudeCliProvider:
-    supports_images = True  # compact arm: a screenshot is sent as an image block (stream-json input)
+    accepts_images = True  # a screenshot can go as an image block (stream-json input); the plain arm opts in by config
 
     def __init__(self, model: str = "claude-haiku-5-5", max_tokens: int = 1024, timeout: float = 120.0,
                  executable: str = "") -> None:

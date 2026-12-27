@@ -272,8 +272,13 @@ class ReplaySession(CompactSession):
             action = op
         elif op == "type":
             text = step.get("text", "")
+            # the compact arm's type inserts at the caret; a recorded type replaced unless it said otherwise
+            # (the server's default: web and uia with a ref replace, macOS ax does not)
+            overwrite = _effective_replace(step, self.cstate)
             if step.get("submit"):
-                action = "type_submit"
+                action = "replace_submit" if overwrite else "type_submit"
+            elif overwrite:
+                action = "replace"
             elif step.get("replace") is False:
                 action = "append"
             else:
@@ -339,14 +344,17 @@ class ReplaySession(CompactSession):
                 answer = data[0] if len(data) == 1 else [str(x) for x in data]
             if isinstance(answer, (dict,)) or (isinstance(answer, list) and not all(isinstance(a, str) for a in answer)):
                 return None
-            return {"op": "finish", "answer": answer, "evidence": self._evidence_for(answer)}
+            return {"op": "finish", "tag": "answered", "answer": answer, "evidence": self._evidence_for(answer)}
         if result.get("completed") is True:
-            return {"op": "finish", "answer": None, "evidence": self._evidence_for(None)}
+            return {"op": "finish", "tag": "completed", "answer": None, "evidence": self._evidence_for(None)}
         for key in ("blocked", "not_found", "ask", "question"):
             if key in result:
                 msg = result[key] if isinstance(result[key], str) else json.dumps(result[key], ensure_ascii=False)
                 if key in ("ask", "question") or (key == "blocked" and msg.strip().endswith("?")):
                     return {"op": "ask", "text": msg[:300]}
+                if key in ("blocked", "not_found"):
+                    # the compact arm's finish tags send exactly this done (decisions.translate)
+                    return {"op": "finish", "tag": key, "answer": msg[:300], "evidence": []}
                 return {"op": "stop", "text": msg[:300]}
         return None
 
@@ -457,9 +465,19 @@ def _same_step(a: dict[str, Any], b: dict[str, Any], state: CompactState) -> boo
             return False
     if bool(a.get("submit")) != bool(b.get("submit")):
         return False
-    if a.get("replace") is False or b.get("replace") is False:
-        return a.get("replace") == b.get("replace")
+    if (op_a or "") == "type" and a.get("ref") and _effective_replace(a, state) != _effective_replace(b, state):
+        return False
     return True
+
+
+def _effective_replace(step: dict[str, Any], state: CompactState) -> bool:
+    """Whether a type step overwrites the field: its explicit replace, else the server's default (web and uia with
+    a ref replace; macOS ax types at the caret)."""
+    if "replace" in step and step["replace"] is not None:
+        return bool(step["replace"])
+    if not step.get("ref"):
+        return False
+    return not (state.platform == "desktop" and state.desktop_os == "macos")
 
 
 def _same_call(tool: str, sent: dict[str, Any], recorded: dict[str, Any], state: CompactState) -> bool:

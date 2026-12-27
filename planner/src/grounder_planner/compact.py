@@ -282,7 +282,7 @@ class CompactSession(PlannerSession):
         desktop_os = self.resolve_desktop_os()
         state.desktop_os = desktop_os
         state.read_tools = {t for t in READ_ACTIONS if t in self.client.tools}
-        state.images = bool(getattr(self.provider, "supports_images", False))
+        state.images = bool(getattr(self.provider, "accepts_images", False))
         system = compact_system_prompt(self.platform, instructions, desktop_os,
                                        documents=desktop_os != "windows" and state.reads_documents(),
                                        read_steps=tuple(state.read_actions()), click_at="click_at" in state.server_ops)
