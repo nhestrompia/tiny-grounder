@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ...procedures.macros import elem_label, elements_of, norm_label
+from ...procedures.macros import elem_label, norm_label
 from ...procedures.postconditions import readback_value
 from ..base import ALL, Attempt, Skill, SkillContext, SkillStop, arg
-from ..common import data_of, found_exact
+from ..common import search_field, data_of, found_exact
 from ..ranker import INPUT_ROLES, has, role_of
 
 
@@ -33,14 +33,7 @@ async def _select(ctx: SkillContext, el: dict[str, Any]) -> None:
 
 async def search(ctx: SkillContext, a: dict[str, Any]) -> None:
     """The window's search field: type the name with submit, then select the matching result."""
-    field_ = None
-    try:
-        field_ = await ctx.resolve("Search", "field")
-    except SkillStop:
-        button = await ctx.resolve("Search", "control")
-        opened = await ctx.act({"op": "click", "ref": button["ref"]})
-        inputs = [e for e in elements_of(opened) if has(role_of(e), INPUT_ROLES)]
-        field_ = inputs[0] if inputs else None
+    field_ = await search_field(ctx)
     step: dict[str, Any] = {"op": "type", "text": a["item"], "replace": True, "submit": True}
     if field_ is not None:
         step["ref"] = field_["ref"]

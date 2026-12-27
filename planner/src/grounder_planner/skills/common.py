@@ -307,3 +307,18 @@ async def named_file_check(ctx: SkillContext, path: str) -> tuple[bool | None, s
     return False, f"{where} does not name {name}"
 
 
+
+
+SEARCH_TARGET = re.compile(r"^\s*(?:the\s+)?(?:window'?s?\s+)?search(?:\s+(?:field|box|bar))?\s*$", re.I)
+
+
+async def search_field(ctx: SkillContext) -> dict[str, Any] | None:
+    """The window's search field; a toolbar Search button that reveals it is clicked first (Finder). None: the
+    revealed field has focus and takes ref-less typing."""
+    try:
+        return await ctx.resolve("Search", "field")
+    except SkillStop:
+        button = await ctx.resolve("Search", "control")
+        opened = await ctx.act({"op": "click", "ref": button["ref"]})
+        inputs = [e for e in elements_of(opened) if has(role_of(e), INPUT_ROLES)]
+        return inputs[0] if inputs else None

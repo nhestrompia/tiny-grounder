@@ -6,7 +6,7 @@ from typing import Any
 
 from ...procedures.macros import elem_label
 from ..base import ALL, Attempt, Skill, SkillContext, arg
-from ..common import contains_text, editor, field_value, read_text, same_text
+from ..common import SEARCH_TARGET, search_field, contains_text, editor, field_value, read_text, same_text
 from ..guards import check_overwrite, wrong_document
 
 
@@ -19,11 +19,16 @@ def date_field(el: dict[str, Any] | None) -> bool:
     if el is None:
         return False
     role = str(el.get("role") or "").casefold()
-    return "date" in role or "time" in role or bool(DATE_FIELD.search(f"{el.get('label') or ''} {el.get('value') or ''}"))
+    if any(r in role for r in ("text_area", "textarea", "document", "editor")):
+        return False
+    value = str(el.get("value") or "")
+    value = value if len(value) <= 24 and "\n" not in value else ""  # a date picker shows a short value; a document is no date field
+    return "date" in role or "time" in role or bool(DATE_FIELD.search(f"{el.get('label') or ''} {value}"))
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
-    el = await editor(ctx, a.get("target")) if a.get("target") else None
+    target = a.get("target")
+    el = await search_field(ctx) if target and SEARCH_TARGET.match(target) else (await editor(ctx, target) if target else None)
     if date_field(el) and not DATE_TEXT.search(a["text"].strip()):
         ctx.fail("not_a_date", f"{elem_label(el)!r} is a date/time field; type a date (e.g. 12/29/2026 or "
                  "December 29, 2026), computed from the goal's dates, not a phrase", final=True)

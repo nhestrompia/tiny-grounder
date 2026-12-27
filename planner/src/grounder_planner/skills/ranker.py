@@ -115,6 +115,14 @@ def nested_pick(top: list[dict[str, Any]], kind: str) -> dict[str, Any] | None:
     if label != norm_label(elem_label(b)):
         return None
     inner = [e for e in top if label and norm_label(str(e.get("parent") or "")).endswith(label)]
+    if len(inner) != 1 and norm_label(str(a.get("parent") or "")) == norm_label(str(b.get("parent") or "")):
+        # siblings under one parent: a combo box and the text box that edits it (LibreOffice's Replace: field)
+        inner = [e for e in top if "combo" not in str(e.get("role") or "").casefold()
+                 and any(r in str(e.get("role") or "").casefold() for r in ("text", "edit"))]
+        if len(inner) == 1 and any("combo" in str(e.get("role") or "").casefold() for e in top):
+            outer = b if inner[0] is a else a
+            return inner[0] if kind == "field" else outer
+        return None
     if len(inner) != 1:
         return None
     outer = b if inner[0] is a else a
