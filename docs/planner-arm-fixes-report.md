@@ -37,6 +37,26 @@ to its planner step.
 
 Spend: $5.4 of the $10 Haiku budget ($2.7 web, $2.7 VMs).
 
+## Caveat: the gate gave Haiku real images; the local models are text-only
+
+The compact arm sends a screenshot to the Claude CLI provider as an image block (`accepts_images`), but the local
+models get no image. These counts come from the gate logs, with no reruns. A run counts as having sent an image when
+a model turn's state reports "screenshot attached for your next turn".
+
+| platform | valid runs | runs that sent ≥1 image | of those, passed | passing runs with no image |
+|---|---|---|---|---|
+| macOS | 21 | 5 | 5 (clock-create-alarm, finder-copy-three-windows, libreoffice-writer-save-odt, preview-arrow-markup, textedit-open-read) | 16 of 21 passes |
+| Windows | 30 | 3 | 1 (wpf-code-transfer-2; both wpf-extract-replace runs failed) | 26 of 27 passes |
+| web | 53 | 0 | — | 52 of 52 passes |
+
+The 16 macOS passes made without an image are the floor we know for a text-only model on this arm, and they are
+below the native rate (20/22). The other 5 passes may or may not have needed the image. Before the Mac result is
+read as a text-only gauge, rerun those 5 with images turned off (they would get OCR text, as the plain arm does).
+Windows (26 of 30 with no image) and web (52 of 53, none used an image) are not affected in practice.
+
+The plain arm stays screenshot → OCR whatever the provider. It sends images only when `planner.plain_images = true`
+(default false), so its recorded training data is unchanged.
+
 ## Changes
 
 These are the ranked changes from the gap analysis, plus the losses the gate found.
