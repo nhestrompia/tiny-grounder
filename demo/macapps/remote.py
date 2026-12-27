@@ -2344,7 +2344,12 @@ def ui_ready(task: dict) -> tuple[bool, str]:
         name = task_app_name(raw_name)
         inspection_name = ax_app_name(name)
         error: Exception | None = None
-        for _attempt in range(6):
+        # System Settings can take ~30s to expose its first AX window on a cold VM.
+        # This is fixture setup, before the agent launches or its timer starts.
+        deadline = time.monotonic() + 40 if name == "System Settings" else None
+        attempts = 0
+        while attempts < 6 or (deadline is not None and time.monotonic() < deadline):
+            attempts += 1
             try:
                 osascript(f'tell application {quote_script(name)} to activate', timeout=2)
             except (subprocess.TimeoutExpired, RuntimeError):
