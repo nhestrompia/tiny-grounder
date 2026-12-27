@@ -463,6 +463,19 @@ async def m_tag_item(ctx: MacroContext, a: dict[str, Any]) -> None:
     await m_context_menu(ctx, {"ref": a["ref"], "item": a["tag"]})
 
 
+PALETTE_HINTS = ("similar commands", "recently used", "other commands", "commonly used")
+
+
+def matches_command(label: str, command: str) -> bool:
+    """A palette entry names the command: equal, or the command followed by the entry's extra hint text."""
+    have, want = norm_label(label), norm_label(command)
+    for hint in PALETTE_HINTS:  # VS Code glues a group hint to the entry label with no space
+        if have.endswith(hint):
+            have = have[: -len(hint)].rstrip()
+            break
+    return bool(want) and (have == want or (have.startswith(want) and not have[len(want):len(want) + 1].isalnum()))
+
+
 def palette_field(receipt: Receipt | None) -> dict[str, Any] | None:
     if receipt is None:
         return None
@@ -485,8 +498,21 @@ async def m_command_palette(ctx: MacroContext, a: dict[str, Any]) -> None:
     if field_ is None:
         ctx.notes.append("the command palette field did not open; snapshot and type on its ref")
         raise MacroStop("not_found")
-    await ctx.act({"op": "type", "ref": field_["ref"], "text": ">" + a["command"].lstrip(">"), "replace": True},
-                  {"op": "key", "chord": "RETURN"})
+    command = a["command"].lstrip(">").strip()
+    typed = await ctx.act({"op": "type", "ref": field_["ref"], "text": ">" + command, "replace": True})
+    # RETURN runs the highlighted entry, which is the closest match and not always the command asked for
+    focus = ((typed.data or {}) if isinstance(typed.data, dict) else {}).get("focus") or {}
+    if matches_command(elem_label(focus), command):
+        await ctx.act({"op": "key", "chord": "RETURN"})
+        return
+    items = [e for e in elements_of(typed) if e.get("ref") != field_["ref"] and "tab" not in str(e.get("role", ""))]
+    hit = next((e for e in items if matches_command(elem_label(e), command)), None)
+    if hit is None:
+        shown = [elem_label(focus)] if focus else []
+        ctx.notes.append(f"the palette shows no command named {command!r}; top entry: {shown[0]!r}" if shown else
+                         f"the palette shows no command named {command!r}; use the command's exact name")
+        raise MacroStop("not_found")
+    await ctx.act({"op": "click", "ref": hit["ref"]})
 
 
 S = {"type": "string"}
