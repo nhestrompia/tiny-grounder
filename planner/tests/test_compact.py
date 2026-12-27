@@ -30,10 +30,11 @@ def ids(state):
 
 def test_legal_actions_follow_role_and_server_operations():
     assert legal_actions("button", (), "web") == ["click"]
-    assert set(legal_actions("textbox", (), "web")) >= {"type", "append", "type_submit"}
+    assert set(legal_actions("textbox", (), "web")) >= {"type", "replace", "append", "replace_submit"}
     assert legal_actions("radio", (), "web", ["click", "set_checked"]) == ["set_checked", "click"]
     assert "select_option" in legal_actions("popupbutton", (), "desktop")
-    assert legal_actions("image", ("type", "click", "context_menu"), "desktop") == ["type", "append", "type_submit", "click",
+    assert legal_actions("image", ("type", "click", "context_menu"), "desktop") == ["type", "replace", "append",
+                                                                                      "replace_submit", "click",
                                                                                       "context_menu"]
     assert legal_actions("text", (), "web", fact=True) == []
 
@@ -41,7 +42,7 @@ def test_legal_actions_follow_role_and_server_operations():
 def test_state_render_has_short_ids_legal_actions_and_constraints():
     state = form_state()
     text = state.render()
-    assert 'e1 textbox "Email address" [type,append,type_submit,click]' in text
+    assert 'e1 textbox "Email address" [type,replace,append,replace_submit,click]' in text
     assert '"ada@example.com"' in text and "Unresolved constraints" in text
     assert "C1" in text and "traverse" in text and "Legal ops:" in text
     assert all(el.ref.startswith("web-1:r1:") for el in state.visible)  # refs stay outside the prompt
@@ -101,8 +102,13 @@ def test_repeat_of_a_deterministic_failure_is_rejected(code, blocked):
 def test_translate_one_mcp_call_per_op():
     state = form_state()
     e = ids(state)
+    # never an implicit overwrite: type inserts, replace overwrites, an empty type clears
     assert translate(Decision("act", e["Email address"], "type", "a@b.c"), state).arguments == {
+        "action": {"op": "type", "ref": "web-1:r1:n1", "text": "a@b.c", "replace": False}}
+    assert translate(Decision("act", e["Email address"], "replace", "a@b.c"), state).arguments == {
         "action": {"op": "type", "ref": "web-1:r1:n1", "text": "a@b.c", "replace": True}}
+    assert translate(Decision("act", e["Email address"], "type", ""), state).arguments == {
+        "action": {"op": "type", "ref": "web-1:r1:n1", "text": "", "replace": True}}
     assert translate(Decision("act", e["Express"], "set_checked", "true"), state).arguments["action"]["checked"] is True
     assert translate(Decision("act", None, "key", "CMD+S"), state).arguments == {"action": {"op": "key", "chord": "CMD+S"}}
     assert translate(Decision("query", query={"collection": "C1", "scope": "traverse"}), state).tool == "read_rows"
@@ -129,10 +135,13 @@ def test_parse_decision_and_schema():
     schema = decision_schema(["e1", "e2"], ["e1", "e2", "e3"], ["click"], ["act", "finish"])
     act, finish = schema["anyOf"]
     assert act["properties"]["op"] == {"const": "act"} and finish["properties"]["op"] == {"const": "finish"}
-    assert act["properties"]["target"]["anyOf"][0] == {"enum": ["e1", "e2"]}
-    assert set(act["required"]) == set(act["properties"]) == {"op", "target", "action", "text", "reason"}
+    assert set(act["required"]) == set(act["properties"]) == {"op", "steps", "reason"}
+    step = act["properties"]["steps"]["items"]
+    assert step["properties"]["target"]["anyOf"][0] == {"enum": ["e1", "e2"]} and act["properties"]["steps"]["maxItems"] == 16
+    assert set(step["required"]) == {"target", "action", "text"}
+    assert finish["properties"]["tag"] == {"enum": ["answered", "completed", "not_found", "blocked"]}
     assert finish["properties"]["evidence"]["items"] == {"enum": ["e1", "e2", "e3"]}
-    assert decision_schema([])["anyOf"][0]["properties"]["target"] == {"type": "null"}
+    assert decision_schema([])["anyOf"][0]["properties"]["steps"]["items"]["properties"]["target"] == {"type": "null"}
 
 
 class RecordingClient(GrounderClient):
@@ -192,7 +201,7 @@ async def test_initial_observation_prefix_and_schema(fake_server_cmd, tmp_path):
     for prompt in provider.prompts[1:]:
         assert prompt[0] == sys0 and prompt[1]["content"].startswith("Task: which row is second? Answer with it.")
     fmt = provider.formats[0]["json_schema"]["schema"]
-    assert fmt["anyOf"][0]["properties"]["target"]["anyOf"][0]["enum"] == ["e1"]
+    assert fmt["anyOf"][0]["properties"]["steps"]["items"]["properties"]["target"]["anyOf"][0]["enum"] == ["e1"]
     assert all(s["state_chars"] > 0 for s in result.steps)
 
 

@@ -38,12 +38,12 @@ from .sources import read_claude, read_compact
 PLATFORM_OF = {"web": "web", "mac": "desktop", "windows": "desktop"}
 DESKTOP_OS = {"mac": "macos", "windows": "windows", "web": ""}
 BRANCH_KEYS = {
-    "act": ("target", "action", "text"),
+    "act": (),  # steps, built above
     "query": ("query",),
     "inspect": ("target", "text"),
     "read": ("text",),
     "ask": ("text",),
-    "finish": ("answer", "evidence"),
+    "finish": ("tag", "answer", "evidence"),
     "stop": ("text",),
 }
 QUERY_ORDER = ("find", "collection", "scope", "sort", "limit")
@@ -63,6 +63,25 @@ def canonical(decision: dict[str, Any]) -> str:
     if op not in BRANCH_KEYS:
         raise Reject("bad_op")
     out: dict[str, Any] = {"op": op}
+    if op == "act":
+        # the act branch is a list of 1-16 steps; a single-step decision with top-level target/action/text is one
+        raw = decision.get("steps") or [{k: decision.get(k) for k in ("target", "action", "text", "amount", "find")}]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 16:
+            raise Reject("bad_steps")
+        steps = []
+        for st in raw:
+            if not isinstance(st, dict) or not st.get("action"):
+                raise Reject("bad_step")
+            item = {"target": st.get("target"), "action": st["action"], "text": st.get("text")}
+            if item["text"] is not None and not isinstance(item["text"], str):
+                item["text"] = str(item["text"])
+            if item["text"] is not None and len(item["text"]) > 400:
+                raise Reject("long_text")
+            for opt in ("amount", "find"):
+                if st.get(opt) not in (None, ""):
+                    item[opt] = st[opt]
+            steps.append(item)
+        out["steps"] = steps
     for key in BRANCH_KEYS[op]:
         value = decision.get(key)
         if key == "query":
@@ -77,6 +96,11 @@ def canonical(decision: dict[str, Any]) -> str:
                     value["limit"] = max(1, min(50, int(value["limit"])))
                 except (TypeError, ValueError):
                     raise Reject("bad_limit") from None
+        elif key == "tag":
+            # the finish tag (answered | completed | not_found | blocked); an untagged finish with a value answers
+            value = value or ("answered" if decision.get("answer") not in (None, "") else "completed")
+            if value not in ("answered", "completed", "not_found", "blocked"):
+                raise Reject("bad_tag")
         elif key == "evidence":
             value = [str(v) for v in (value or [])][:3]
         elif key == "text":
