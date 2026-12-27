@@ -280,9 +280,10 @@ async def test_copy_into_folder_opens_each_level():
 
 
 async def test_read_rows_answer_counts_and_reminds_to_finish():
-    calls, ctx, _ = await run_macro("read_rows_answer", {"collection": "list-2", "where": "name ends with .csv", "count": True},
+    calls, ctx, _ = await run_macro("read_rows_answer", {"collection": "list-2", "count": True},
                                     lambda t, a: env("read_rows", {"rows": []}), platform="windows")
-    assert calls == [("read_rows", {"collection": "list-2", "where": "name ends with .csv", "measures": "count"})]
+    assert calls == [("read_rows", {"collection": "list-2", "measures": "count"})]
+    assert "no argument" in BY_NAME["read_rows_answer"].check({"collection": "c", "where": "x"})
     assert "done" in ctx.notes[0]
 
 

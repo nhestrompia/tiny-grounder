@@ -347,8 +347,6 @@ async def m_click_labels(ctx: MacroContext, a: dict[str, Any]) -> None:
 
 async def m_read_rows_answer(ctx: MacroContext, a: dict[str, Any]) -> None:
     args: dict[str, Any] = {"collection": a["collection"]}
-    if a.get("where"):
-        args["where"] = a["where"]
     if a.get("count"):
         args["measures"] = "count"
     await ctx.run("read_rows", args)
@@ -443,9 +441,9 @@ MACROS: tuple[Macro, ...] = (
     Macro("click_labels", "Click buttons by their labels, in order, in one batch (keypads, toolbars).",
           {"labels": _p("button labels in click order, e.g. [\"1\", \"Add\", \"2\", \"Equals\"]", L)}, ("labels",),
           DESKTOP, m_click_labels),
-    Macro("read_rows_answer", "Read a listed collection's rows (optionally filtered or counted) to answer the goal.",
+    Macro("read_rows_answer", "Read a listed collection's rows (or just count them) to answer the goal; filter with read_rows where.",
           {"collection": _p("collection name or id from the receipt", S),
-           "where": _p("optional filter text", S), "count": _p("return the row count instead of rows", B)},
+           "count": _p("return the row count instead of rows", B)},
           ("collection",), frozenset({MAC, WINDOWS, WEB}), m_read_rows_answer),
     Macro("find_replace_all", "Replace every occurrence of a word in the open editor through its Replace dialog, then save.",
           {"find": _p("text to find", S), "replace": _p("replacement text", S), "save": _p("save afterwards (default true)", B)},
