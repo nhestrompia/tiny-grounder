@@ -51,6 +51,7 @@ class MacroContext:
     notes: list[str] = field(default_factory=list)
     memo: dict[str, Any] = field(default_factory=dict)  # what a run saw before acting, for its postcondition check
     cover_wait: float = 5.0  # seconds to let a covering notification banner go before one retry
+    settle_wait: float = 0.0  # seconds a check waits before re-reading a listing that may lag (session: 2 s)
 
     @property
     def mod(self) -> str:
@@ -470,14 +471,19 @@ def palette_field(receipt: Receipt | None) -> dict[str, Any] | None:
 
 async def m_command_palette(ctx: MacroContext, a: dict[str, Any]) -> None:
     """Editors with a command palette (VS Code and other Electron apps): open it, type the command on the palette's
-    own field (the receipt focus, e.g. "Type the name of a command to run"), then RETURN."""
-    await ctx.act({"op": "key", "chord": f"{ctx.mod}+SHIFT+P"})
-    field_ = palette_field(ctx.last)
-    if field_ is None:  # the first chord can be swallowed by a welcome or sign-in view; press it once more
-        await ctx.act({"op": "key", "chord": f"{ctx.mod}+SHIFT+P"})
+    own field (e.g. "Type the name of a command to run"), then RETURN. ESCAPE first drops a sign-in or welcome view
+    that holds the focus; if the field is not the focus, find it by "command"."""
+    field_ = None
+    for _ in range(2):
+        await ctx.act({"op": "key", "chord": "ESCAPE"}, {"op": "key", "chord": f"{ctx.mod}+SHIFT+P"})
         field_ = palette_field(ctx.last)
+        if field_ is None:
+            hits = await ctx.run("find", {"text": "command"}, stop_on_error=False)
+            field_ = palette_field(hits) if hits.ok else None
+        if field_ is not None:
+            break
     if field_ is None:
-        ctx.notes.append("the command palette field did not take focus; snapshot and type on its ref")
+        ctx.notes.append("the command palette field did not open; snapshot and type on its ref")
         raise MacroStop("not_found")
     await ctx.act({"op": "type", "ref": field_["ref"], "text": ">" + a["command"].lstrip(">"), "replace": True},
                   {"op": "key", "chord": "RETURN"})

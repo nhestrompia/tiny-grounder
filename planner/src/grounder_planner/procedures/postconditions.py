@@ -27,6 +27,7 @@ Every check uses existing tiny-grounder calls only, and reads what the app shows
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import posixpath
 import re
@@ -139,7 +140,10 @@ async def v_named_file(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | Non
 
 async def v_rename(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     new, old = a["name"], ctx.memo.get("old", "")
+    typed = readback_value(ctx.last)  # a name field (Shortcuts, an editor title) reads back but is not a find hit
     if not await found(ctx, new):
+        if typed is not None and flat(typed) == flat(new) and not (old and await found(ctx, old)):
+            return True, f"the name field reads back {new!r}" + (f" and {old!r} is gone" if old else "")
         return False, f"find({new!r}) found no item with exactly that name"
     if old and norm_label(old) != norm_label(new) and await found(ctx, old):
         return False, f"{new!r} is present but {old!r} is still listed"
@@ -241,7 +245,10 @@ async def v_move(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str
         return False, f"find({name!r}) found nothing in {a['target_window']}"
     src = ctx.memo.get("source_surface", "")
     if src and await found_on(ctx, name, src):
-        return False, f"{name!r} is in {a['target_window']} but still in the source window: it was copied, not moved"
+        await asyncio.sleep(ctx.settle_wait)  # an unfocused Finder window can list a moved file for a moment
+        if await found_on(ctx, name, src):
+            return False, (f"{name!r} is in {a['target_window']} and still listed in the source window, so it may "
+                           "have been copied; re-check the source window before changing anything")
     return True, f"{name!r} is in {a['target_window']} and gone from the source"
 
 
@@ -250,7 +257,9 @@ async def v_trash(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, st
     if not name:
         return False, "the file's name was not known; check the folder listing"
     if await found(ctx, name):
-        return False, f"{name!r} is still listed in this folder"
+        await asyncio.sleep(ctx.settle_wait)
+        if await found(ctx, name):
+            return False, f"{name!r} is still listed in this folder"
     return True, f"{name!r} is no longer listed in this folder"
 
 

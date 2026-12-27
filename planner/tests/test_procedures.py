@@ -513,7 +513,7 @@ async def test_move_that_only_copied_is_caught():
     answer = lambda t, a: finder_rows(a.get("surface", ""), *rows.get(a.get("surface", ""), []))  # noqa: E731
     (ok_, ev), _ = await check("move_item", {"ref": "x", "target_window": "Finder::dst"}, answer,
                                memo={"file": "doc.txt", "source_surface": "ax-finder-src", "target_surface": "ax-finder-dst"})
-    assert ok_ is False and "copied, not moved" in ev
+    assert ok_ is False and "still listed in the source window" in ev
     rows["ax-finder-src"] = []
     (ok_, _), _ = await check("move_item", {"ref": "x", "target_window": "Finder::dst"}, answer,
                               memo={"file": "doc.txt", "source_surface": "ax-finder-src", "target_surface": "ax-finder-dst"})
@@ -680,7 +680,7 @@ async def test_command_palette_types_on_the_focused_palette_field_then_returns()
     keys = {"n": 0}
 
     def answer(tool, args):
-        if tool == "act" and args["actions"][0].get("chord") == "CMD+SHIFT+P":
+        if tool == "act" and any(s.get("chord") == "CMD+SHIFT+P" for s in args["actions"]):
             keys["n"] += 1
             return swallowed if keys["n"] == 1 else opened
         if tool == "find":  # the palette echo is a textbox; the opened editor tab is not
@@ -698,3 +698,30 @@ async def test_command_palette_types_on_the_focused_palette_field_then_returns()
     verified, evidence = await verify("command_palette", ctx, {"command": "Preferences: Open Keyboard Shortcuts",
                                                                 "expect": "Keyboard Shortcuts"})
     assert verified is True and "tab" in evidence
+
+
+async def test_rename_in_a_name_field_verifies_from_its_readback():
+    # recorded (Shortcuts): the editor's name field read back the new name; find lists no such item
+    typed = env("act", {"status": "completed", "readback": {"value": "Ledger Two"}})
+    near = env("find", {"status": "near_matches", "query": "q", "matches": [{"type": "navigation", "text": "Books",
+                                                                             "ref": "ax-app:r4:ax26"}]})
+    (verified, evidence), _ = await check("rename_item", {"ref": "r", "name": "Ledger Two"},
+                                          lambda tool, args: near if tool == "find" else ok(tool, args), last=typed)
+    assert verified is True and "reads back" in evidence
+
+
+async def test_move_rechecks_a_lagging_source_window():
+    # recorded: right after CMD+OPTION+V the unfocused source window still listed the file; it was gone a moment later
+    seen = {"src": 0}
+
+    def answer(tool, args):
+        if tool == "find" and args.get("surface") == "ax-finder-a":
+            seen["src"] += 1
+            return find_hits(("f.txt", "row", "ax-finder-a:r3:ax37")) if seen["src"] == 1 else env("find", {"matches": []})
+        if tool == "find":
+            return find_hits(("f.txt", "row", "ax-finder-b:r2:ax37"), surface="ax-finder-b")
+        return ok(tool, args)
+
+    (verified, _), _ = await check("move_item", {"ref": "r", "target_window": "Finder::b"}, answer,
+                                   memo={"file": "f.txt", "source_surface": "ax-finder-a", "target_surface": "ax-finder-b"})
+    assert verified is True and seen["src"] == 2

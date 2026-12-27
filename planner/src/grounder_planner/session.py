@@ -560,7 +560,7 @@ class PlannerSession:
             ran.append((tool, args, receipt))
             return receipt
 
-        ctx = MacroContext(platform_key(self.platform, self.resolve_desktop_os()), run_one, last=self.last_listing)
+        ctx = MacroContext(platform_key(self.platform, self.resolve_desktop_os()), run_one, last=self.last_listing, settle_wait=2.0)
         error = ""
         verified: bool | None = None
         evidence = ""
