@@ -243,7 +243,8 @@ async def execute(skill: Skill, ctx: SkillContext, args: dict[str, Any]) -> Skil
         try:
             await attempt.run(ctx, dict(args))
         except SkillStop as exc:
-            last_error = str(exc)
+            if exc.code != "skipped" or not last_error:  # an attempt that does not apply keeps the real error
+                last_error = str(exc)
             out.attempts.append(f"{attempt.name}: {exc}")
             if exc.final or exc.code in ("transport", "stopped"):
                 break

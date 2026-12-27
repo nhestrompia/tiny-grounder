@@ -39,8 +39,11 @@ async def wait_panel(ctx: SkillContext, tries: int = 4) -> list[dict[str, Any]]:
 
 async def open_panel(ctx: SkillContext, menu: list[str] | None) -> None:
     if menu:
-        await _menu(ctx, menu)
-        return
+        try:
+            await _menu(ctx, menu)
+            return
+        except MacroStop:
+            ctx.notes.append(f"no menu item {' > '.join(menu)}; used File > Save As")  # a guessed menu is no reason to stop
     # TextEdit-style apps bind CMD+SHIFT+S to Duplicate; File > Save As… is the panel, CMD+S for an untitled one
     try:
         await _menu(ctx, ["File", "Save As…"])
@@ -54,6 +57,8 @@ async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
     if ctx.platform != MAC:
         ctx.fail("skipped", "not macOS")
     folder, name = posixpath.split(a["path"].strip().rstrip("/"))
+    if folder and not folder.startswith(("/", "~")):
+        ctx.fail("not_absolute", f"{a['path']!r} is not a complete path: give /... or ~/... with the file name", final=True)
     await open_panel(ctx, a.get("menu"))
     await wait_panel(ctx)
     if folder:
