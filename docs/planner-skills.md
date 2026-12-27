@@ -265,11 +265,12 @@ Honest reading:
 
 **Mac caveat:** 8 of 30 Mac runs were INVALID: cold Notes/Calendar launches timed out in the setup's osascript,
 and System Settings had no accessible window. The run wrapper now warms these apps up before each task, and
-osascript has Accessibility, but the E2B Mac dev rerun under the fixed setup has not been run yet. The Mac E2B
-numbers above are from before the warm-up and before the confirmation fix. g4 ran after the warm-up but before
+osascript has Accessibility. g3 ran before the warm-up and before the confirmation fix. g4 ran after the warm-up but before
 the harness fix for setup timeouts (cold Notes reset, System Settings startup), which came in as the remote.py
 hunks of two harness commits (97328ed4, bcd202af); 8 of 30 g4 runs and 3 of 6 gv4 runs were INVALID for that
-reason. **The Mac numbers are limited by setup failures.**
+reason. g6 ran with the warm-up and both harness fixes except the Calendar timeout: 4 of 30 INVALID
+(calculator-add seed state, textedit-open-read verification, the 2 Calendar setups). **The Mac numbers are
+limited by setup failures.**
 
 Code versions: g6 (E2B Mac, all 30) and g7 (E2B Windows dev) both ran at 4a8150fe; the planner was frozen
 for their duration (the planner loads per task, so an edit mid-run would mix versions, as it did in g5).
