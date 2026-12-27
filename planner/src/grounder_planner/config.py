@@ -70,6 +70,11 @@ class PlannerConfig:
     include_server_instructions: bool = True
     arm: str = "plain"  # plain: model picks MCP tool calls; compact: validated JSON decisions over a compact state
     max_elements: int = 40  # compact arm: salient elements shown per step
+    # plain arm: send screenshots as images to a provider that accepts them. Off by default: the plain arm's recorded
+    # training data reads screenshots as OCR text, and the local models are text-only.
+    plain_images: bool = False
+    # compact arm: show screenshots to a provider that accepts images (false = text-only, as the local models are)
+    compact_images: bool = True
     conventions: bool = True  # plain arm prompt v2: tiny-grounder's platform conventions verbatim (False = prompt v1)
     history_window: int = 0  # plain arm: latest receipts kept in full; older ones cut to stub_chars (0 = all)
     stub_chars: int = 120

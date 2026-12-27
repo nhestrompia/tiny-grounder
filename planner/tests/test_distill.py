@@ -49,7 +49,8 @@ def test_replay_maps_each_recorded_call_to_a_compact_decision():
     ops = [json.loads(json.dumps(e.decision))["op"] for e in s.examples]
     assert ops == ["act", "act", "finish"]
     first = s.examples[0]
-    assert first.decision["target"] == "e1" and first.decision["action"] == "type" and first.decision["text"] == "Ada"
+    assert first.decision["target"] == "e1" and first.decision["action"] == "replace" and first.decision["text"] == "Ada"
+    # a recorded web type without replace overwrote the field: the compact arm says so with replace
     assert first.decision["reason"] == "Type the name into the Name field."
     assert "--- Current state (step 1) ---" in first.user and 'e1 textbox "Name"' in first.user
     assert s.examples[2].decision["evidence"]  # evidence ids come from the state, never invented
@@ -97,7 +98,7 @@ def test_replay_drops_a_decision_whose_call_failed_and_keeps_the_recovery():
 def test_canonical_matches_the_grammar_branch_and_caps_the_reason():
     text = canonical({"text": None, "op": "act", "action": "click", "target": "e3", "reason": "word " * 30, "answer": None})
     obj = json.loads(text)
-    assert list(obj) == ["op", "target", "action", "text", "reason"]
+    assert list(obj) == ["op", "steps", "reason"] and obj["steps"] == [{"target": "e3", "action": "click", "text": None}]
     assert len(obj["reason"].split()) == 20 and len(obj["reason"]) <= 120
     assert ", " not in text  # compact separators
     finish = json.loads(canonical({"op": "finish", "answer": "42", "evidence": ["e1", "e2", "e3", "e4"]}))

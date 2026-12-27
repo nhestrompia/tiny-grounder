@@ -63,6 +63,37 @@ OLD_SURFACE_TOOLS = {"click", "type", "go_back", "observe", "query", "surfaces",
 CURRENT_TOOLS = {"act", "context", "done", "find", "ocr", "open", "read_rows", "run", "screenshot", "snapshot"}
 
 
+# Rights values. Only PROMOTABLE_RIGHTS may reach a promoted or shipped model; ``research_only`` data (a permissive
+# licence with a research-purpose statement, or third-party page text) may be used in offline experiments only.
+RIGHTS_VALUES = ("ours", "train_ok", "research_only", "eval_only", "unclear")
+PROMOTABLE_RIGHTS = frozenset({"ours", "train_ok"})
+EXPERIMENT_RIGHTS = PROMOTABLE_RIGHTS | {"research_only"}
+# Public datasets converted for planner training (tools/public_grounding_convert.py; docs/data-licenses.md).
+PUBLIC_DATASET_RIGHTS = {
+    "mind2web": "research_only",  # CC-BY-4.0, but "released solely for research purposes"; page text is the sites'
+    "screen2ax": "train_ok",  # Apache-2.0
+    "deskforge": "train_ok",  # MIT
+}
+
+
+def promotable(rights: str | None) -> bool:
+    """Whether data with these rights may train a promoted or shipped model (missing rights count as unclear)."""
+    return (rights or "unclear") in PROMOTABLE_RIGHTS
+
+
+def promotion_problems(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """Rows that bar promotion of a model trained on them, counted by rights value. Native rows without a
+    ``rights`` field count by their source: native-v1 holds only ours/train_ok pool rows (the builder's filter)."""
+    bad: collections.Counter = collections.Counter()
+    for row in rows:
+        rights = row.get("rights")
+        if rights is None and not str(row.get("source") or "").startswith("public:"):
+            continue
+        if not promotable(rights):
+            bad[rights or "unclear"] += 1
+    return dict(bad)
+
+
 def rights_of(platform: str, scope: str) -> str:
     """``ours`` | ``train_ok`` | ``eval_only`` | ``unclear``, per docs/data-licenses.md."""
     if platform in {"mac", "windows"}:
@@ -392,6 +423,8 @@ def ledger_reasons(
         reasons.append("data_rights_unclear")
     elif rights == "eval_only":
         reasons.append("data_rights_eval_only")
+    elif rights == "research_only":
+        reasons.append("data_rights_research_only")
     return list(dict.fromkeys(reasons))
 
 
@@ -551,7 +584,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-split", action="store_true", help="create the frozen split file (refuses to overwrite)")
     parser.add_argument("--append-new", default="", metavar="SOURCE",
                         help="register families the frozen split does not list (append only), noting SOURCE")
+    parser.add_argument("--check-promotable", type=Path, default=None, metavar="TRAIN_JSONL",
+                        help="exit 1 if any row of this training file has rights that bar promotion (research_only, ...)")
     args = parser.parse_args(argv)
+    if args.check_promotable is not None:
+        with args.check_promotable.open(encoding="utf-8") as fh:
+            bad = promotion_problems(json.loads(line) for line in fh if line.strip())
+        print(json.dumps({"promotable": not bad, "blocking_rows": bad}))
+        return 1 if bad else 0
     summary = freeze(args.inventory, args.out, args.split, args.write_split, args.append_new)
     print(json.dumps({k: summary[k] for k in ("split_counts", "ledger_primary", "pool_clear", "pool_pending_rights")}, indent=1))
     return 0

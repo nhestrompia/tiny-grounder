@@ -117,12 +117,22 @@ def audit_compact_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif kind == "decision":
             decisions += 1
             pending = e if e.get("tool") else None
-            if e.get("tool") == "act" and e.get("decision", {}).get("target") is not None:
-                if e["decision"]["target"] not in (e.get("visible") or []):
-                    violations.append(f"turn {e.get('turn')}: act target {e['decision']['target']} not in the visible map")
-                action = (e.get("arguments") or {}).get("action") or {}
-                if action.get("ref") != e.get("target_ref"):
-                    violations.append(f"turn {e.get('turn')}: dispatched ref differs from the decided target")
+            if e.get("tool") == "act":
+                decision = e.get("decision") or {}
+                # a batched act decides several steps; every step's target must be in the visible map, and every
+                # dispatched ref must be one of the decided targets' refs
+                steps = decision.get("steps") or [decision]
+                targets = [s.get("target") for s in steps if isinstance(s, dict) and s.get("target") is not None]
+                for target in targets:
+                    if target not in (e.get("visible") or []):
+                        violations.append(f"turn {e.get('turn')}: act target {target} not in the visible map")
+                args = e.get("arguments") or {}
+                sent = [args.get("action")] if isinstance(args.get("action"), dict) else list(args.get("actions") or [])
+                decided = set(e.get("target_refs") or [e.get("target_ref")]) - {None}
+                for step in sent:
+                    ref = step.get("ref") if isinstance(step, dict) else None
+                    if ref and ref not in decided:
+                        violations.append(f"turn {e.get('turn')}: dispatched ref differs from the decided target")
         elif kind == "call" and not e.get("auto"):
             if pending is None or pending.get("tool") != e.get("name") or pending.get("arguments") != e.get("args"):
                 violations.append(f"turn {e.get('turn')}: {e.get('name')} dispatched without an accepted decision")

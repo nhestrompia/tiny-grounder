@@ -221,7 +221,9 @@ class PlannerSession:
 
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
-                 gate: Any = None, cancel: threading.Event | None = None, desktop_os: str = "") -> None:
+                 gate: Any = None, cancel: threading.Event | None = None, desktop_os: str = "",
+                 images: bool = False) -> None:
+        self.images = images  # planner.plain_images: screenshots as images, if the provider accepts them
         self.desktop_os = desktop_os  # "" = detect from the server (see resolve_desktop_os)
         self.gate = gate
         self.cancel = cancel
@@ -433,7 +435,7 @@ class PlannerSession:
         if call.name == "act" and self.unverified:
             self.unverified = ""  # the model acted again: the last effect is no longer the unverified macro
         send = call
-        if call.name == "screenshot" and not getattr(self.provider, "accepts_images", False):
+        if call.name == "screenshot" and not (self.images and getattr(self.provider, "accepts_images", False)):
             # A text-only model gets nothing from an image: read the same surface's text with ocr instead.
             if "ocr" not in self.client.tools:
                 self.trace.write("screenshot_unavailable", turn=result.turns, args=call.arguments)
