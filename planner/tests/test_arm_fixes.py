@@ -517,3 +517,17 @@ async def test_a_repeated_ocr_does_not_take_act_away_from_the_next_turn(tmp_path
     assert result.rejections_by_code.get("repeat_call") == 1
     ops = [b["properties"]["op"]["const"] for b in provider.formats[2]["json_schema"]["schema"]["anyOf"]]
     assert "act" in ops
+
+
+async def test_a_macos_window_title_that_is_no_app_opens_as_a_window_of_the_app_in_front(tmp_path):
+    turns = [{"op": "inspect", "text": "harbor-source", "reason": "the source window"},
+             {"op": "stop", "text": "x", "reason": "r"}]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_macwin.py")]) as client:
+        session = CompactSession(client, provider, "Task: copy file.txt from harbor-source.", "desktop",
+                                 Limits(max_turns=4), Trace(tmp_path / "t.jsonl"), desktop_os="macos")
+        await session.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["calls"] == [{"app": "harbor-source"}, {"window": "Finder::harbor-source"}]
+    assert session.cstate.surface == "ax-finder-harbor-source"
+    assert "harbor-source file.txt" in provider.prompts[1][1]["content"]

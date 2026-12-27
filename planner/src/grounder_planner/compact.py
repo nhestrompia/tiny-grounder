@@ -757,6 +757,18 @@ class CompactSession(PlannerSession):
                     result.auto_calls += 1
             if retry is not None:
                 receipt = retry
+        if not receipt.ok and call.tool == "open" and state.desktop_os == "macos" and receipt.error_code == "open_failed" \
+                and "unable to find application" in norm(receipt.error_detail or "") \
+                and isinstance(call.arguments.get("destination"), dict) and call.arguments["destination"].get("app") \
+                and re.fullmatch(r"ax-[a-z0-9]+(?:-.*)?", state.surface or ""):
+            # no app has that name: it is a window of the app in front (Finder's "harbor-source"); macOS opens a
+            # window as "App::title" (finder-copy-three-windows looped on open {"app": "harbor-source"})
+            app = state.surface[3:].split("-", 1)[0].capitalize()
+            retry = await self._send("open", {"destination": {"window": f"{app}::{call.arguments['destination']['app']}"}},
+                                     result, started, auto="no such app: open it as a window of the app in front")
+            result.auto_calls += 1
+            if retry is not None:
+                receipt = retry
         if not receipt.ok:
             err = receipt.payload.get("error") if isinstance(receipt.payload, dict) else None
             recovery = err.get("recovery") if isinstance(err, dict) else None
