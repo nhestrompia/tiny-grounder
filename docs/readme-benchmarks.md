@@ -29,6 +29,10 @@ done
 
 The driver archives stale reports and invalid attempts. Check for `COMPARE_ALL_DONE` in each comparison log. Before the official evaluator finishes, a successful harness completion alone does not establish task success. New score rows carry the launch ID. Older unbound score files remain readable by the report generator but cannot pass the candidate checker.
 
+## Resume after an agent usage limit
+
+Keep the output directory and repeat the same command after the limit resets. The drivers can replace a refused launch only when its usage record shows zero input tokens, output tokens and tool calls and no charge. They archive those refusals outside the active set. If the agent already did work, the driver stops the sweep and preserves the attempt and its cost on resume. The official evaluator still scores a retained web attempt. On desktop, an interruption after work counts as a failure. A legacy invalid record with evidence of work stays invalid and blocks acceptance.
+
 ## Desktop guests
 
 After the web run, stop its fixtures. Reserve each guest only while idle. The VM helpers deploy the current source, so keep the checkout unchanged during all runs.

@@ -314,6 +314,52 @@ def test_parse_claude_stream() -> None:
     assert cli_bench.parse_claude("garbage")["agent_error"]
 
 
+@pytest.mark.parametrize("changes", [
+    {}, {"usage": None}, {"usage": {}}, {"usage": {"input_tokens": 0, "output_tokens": 0}},
+    {"usage": {"input_tokens": 0, "output_tokens": None, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}},
+])
+def test_missing_claude_usage_cannot_authorize_replacement(changes, tmp_path):
+    from demo.benchmark_attempts import mark_quota_stop, resume_attempt
+
+    raw = dict(type="result", is_error=True, result="You've hit your 5-hour limit", total_cost_usd=0, **changes)
+    record = dict(cli_bench.parse_claude(json.dumps(raw)), launch_id="attempt", tool_calls=0, valid=True)
+    mark_quota_stop(record)
+    assert record["quota_stop"] and record["valid"] and not record["success"]
+    path = tmp_path / "attempt.json"
+    path.write_text(json.dumps(record))
+    assert resume_attempt(path)["resumed"]
+    assert path.exists()
+
+
+def test_zero_final_claude_usage_does_not_erase_earlier_work():
+    from demo.benchmark_attempts import zero_usage_launch
+
+    usage = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    refusal = json.dumps(dict(type="result", is_error=True, result="rate limit", total_cost_usd=0, usage=usage))
+    assert zero_usage_launch(dict(cli_bench.parse_claude(refusal), launch_id="zero", tool_calls=0))
+    earlier = json.dumps(dict(type="assistant", message={"usage": dict(usage, cache_read_input_tokens=25)}))
+    parsed = cli_bench.parse_claude(earlier + "\n" + refusal)
+    assert not zero_usage_launch(dict(parsed, launch_id="mixed", tool_calls=0))
+    assert parsed["input_tokens"] == 25 and parsed["usage_incomplete"]
+    assert parsed["cost_usd"] is None
+
+
+def test_truncated_claude_rate_limit_preserves_observed_work_once():
+    usage = dict(input_tokens=4, output_tokens=10, cache_read_input_tokens=20, cache_creation_input_tokens=3)
+    assistant = dict(type="assistant", message={"id": "m1", "usage": usage})
+    error = dict(type="assistant", error="rate_limit", is_api_error_message=True, api_error_status=429)
+    events = [assistant, assistant, dict(type="assistant", message={"id": "m2", "usage": usage}), error]
+    parsed = cli_bench.parse_claude("\n".join(map(json.dumps, events)))
+    assert parsed["input_tokens"] == 54 and parsed["output_tokens"] == 20
+    assert parsed["usage_incomplete"] and parsed["cost_usd"] is None
+    assert "rate limit" in parsed["agent_error"] and not parsed["zero_usage_confirmed"]
+    # A complete result after recovery already includes every preceding turn.
+    events.append(dict(type="result", total_cost_usd=0.01, usage={k: 2 * v for k, v in usage.items()}))
+    recovered = cli_bench.parse_claude("\n".join(map(json.dumps, events)))
+    assert recovered["input_tokens"] == 54 and recovered["output_tokens"] == 20
+    assert not recovered["agent_error"] and not recovered.get("usage_incomplete")
+
+
 def test_parse_claude_separates_host_rejected_tool_names() -> None:
     events = [
         {"type": "system", "subtype": "init", "tools": ["mcp__ui__open"]},

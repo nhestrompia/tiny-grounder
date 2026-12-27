@@ -40,7 +40,7 @@ def test_frozen_schedules(suite, size):
     {"cost_usd": None}, {"input_tokens": -1}, {"wall_seconds": float("nan")}, {"tool_calls": True},
     {"input_tokens": 1.5}, {"tool_calls": 0.1}, {"launch_id": " "}, {"launch_id": True},
     {"foreign_tools": ["shell"]}, {"policy_violations": ["blocked"]}, {"timed_out": True},
-    {"agent_error": "invalid response"},
+    {"agent_error": "invalid response"}, {"usage_incomplete": True},
 ])
 def test_bad_attempt_cannot_pass(invalid):
     rows = attempts("win")

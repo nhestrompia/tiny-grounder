@@ -101,7 +101,7 @@ def measure(suite: str, rows: list[dict]) -> Metrics:
         if not isinstance(row.get("launch_id"), str) or not row["launch_id"].strip() or row["launch_id"] in launches:
             raise ValueError("missing or reused launch id")
         launches.add(row["launch_id"])
-        if (row.get("mcp_ready") is not True or row.get("valid", suite == "web") is not True
+        if (row.get("mcp_ready") is not True or row.get("valid", suite == "web") is not True or row.get("usage_incomplete")
                 or type(row.get("success")) is not bool or type(row.get("repeat")) is not int
                 or row.get("model") != AGENT.split(":")[1]):
             raise ValueError(f"invalid attempt {row['launch_id']}")

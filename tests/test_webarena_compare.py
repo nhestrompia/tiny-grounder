@@ -41,7 +41,16 @@ if module == "demo.cli_bench":
     rid = f"{agent.replace(':', '-')}__{arm}__{task}__0"
     record = dict(task_id=task, agent=agent, arm=arm, repeat=0, success=True, done_called=True,
                   wall_seconds=1, tool_calls=1, tool_errors=0, tool_chars=10, image_bytes=0,
-                  mcp_ready=True, answer='{"answer":"test"}', agent_error="rate limit" if mode == "retry" else "")
+                  mcp_ready=True, answer='{"answer":"test"}', agent_error="rate limit" if mode in ("retry", "interrupted") else "")
+    if mode == "retry":
+        record.update(launch_id=rid + "__refused", input_tokens=0, output_tokens=0, tool_calls=0,
+                      zero_usage_confirmed=True, cost_usd=0)
+    if mode == "interrupted":
+        record.update(input_tokens=5000, output_tokens=100, tool_calls=3)
+    if mode == "truncated":
+        event = dict(type="assistant", error="rate_limit", is_api_error_message=True, api_error_status=429)
+        (out / "logs" / (rid + "__launch.agent.jsonl")).write_text(json.dumps(event))
+        record.update(agent_error="no result event", mcp_ready=False)
     (out / "logs" / (rid + ".json")).write_text(json.dumps(record))
     (out / "logs" / (rid + ".har")).write_text("{}")
     from demo.cli_report import write_results
@@ -125,12 +134,28 @@ def test_compare_exits_after_all_rate_limit_retries(tmp_path):
     assert result.returncode != 0
     log = (out / "compare.log").read_text()
     assert log.count("LIMIT_HIT") == 12
+    assert len(list((out / "limited").glob("attempt.*/*.json"))) == 12
     assert "RETRIES_EXHAUSTED" in log
     assert "COMPARE_ALL_DONE" not in log
     assert not (out / "scores.jsonl").exists()
 
 
-@pytest.mark.parametrize("failure", [{"mcp_ready": False}, {"agent_error": "rate limit"}])
+@pytest.mark.parametrize("mode", ["interrupted", "truncated"])
+def test_limit_after_work_preserves_usage_across_resume(tmp_path, mode):
+    result, out = run_compare(tmp_path, mode, tasks="wa-1", arms="grounder")
+    assert result.returncode == 2, result.stderr
+    log, = (out / "logs").glob("*.json")
+    original = log.read_bytes()
+    resumed, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
+    assert resumed.returncode == 0, resumed.stderr
+    assert log.read_bytes() == original
+    assert (out / "events.jsonl").read_text().count("demo.cli_bench") == 1
+
+
+@pytest.mark.parametrize("failure", [{"mcp_ready": False}, {
+    "agent_error": "rate limit", "launch_id": "refused", "input_tokens": 0, "output_tokens": 0, "tool_calls": 0,
+    "zero_usage_confirmed": True, "cost_usd": 0,
+}])
 def test_resume_replaces_infrastructure_failures(tmp_path, failure):
     result, out = run_compare(tmp_path, tasks="wa-1", arms="grounder")
     assert result.returncode == 0
@@ -138,7 +163,7 @@ def test_resume_replaces_infrastructure_failures(tmp_path, failure):
     record.write_text(json.dumps({**json.loads(record.read_text()), **failure}))
     resumed, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
     assert resumed.returncode == 0
-    assert (out / "limited" / record.name).exists()
+    assert len(list((out / "limited").glob(f"attempt.*/{record.name}"))) == 1
     fresh = json.loads(record.read_text())
     assert fresh["mcp_ready"] and not fresh["agent_error"]
 
@@ -161,5 +186,6 @@ def test_corrupt_resume_cannot_leave_official_results_visible(tmp_path):
     record.write_text("{")
     resumed, _ = run_compare(tmp_path, "reset-failure", tasks="wa-1", arms="grounder")
     assert resumed.returncode != 0
-    assert (out / "limited" / record.name).read_text() == "{"
+    archived, = (out / "limited").glob(f"attempt.*/{record.name}")
+    assert archived.read_text() == "{"
     assert not any((out / name).exists() for name in ("results.md", "scores.jsonl", "runs.jsonl"))

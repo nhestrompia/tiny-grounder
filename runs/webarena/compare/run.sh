@@ -30,16 +30,22 @@ if [ "${#TASK_IDS[@]}" -eq 0 ] || [ "${#ARMS[@]}" -eq 0 ]; then
 fi
 rid_for() { printf '%s__%s__%s__0' "${AGENT//:/-}" "$2" "$1"; }
 
-rate_limited() {
+attempt_state() {
   RECORD="$OUT/logs/$1" uv run python - <<'PY'
 import glob, json, os, re
+from demo.benchmark_attempts import zero_usage_launch
+
 base = os.environ["RECORD"]
-parts = []  # only the agent's own error/result events; page text in tool results must never count
 try:
-    parts.append(json.load(open(base + ".json")).get("agent_error") or "")
-except (OSError, ValueError):
-    pass
+    record = json.load(open(base + ".json"))
+except (FileNotFoundError, ValueError):
+    print("unready")
+    raise SystemExit
+parts = [record.get("agent_error") or ""]  # never inspect tool results for rate limits
 for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
+    if record.get("launch_id") and os.path.basename(path) != record["launch_id"] + ".agent.jsonl":
+        continue
+    api_limit = False
     for line in open(path, errors="ignore"):
         try:
             event = json.loads(line)
@@ -47,26 +53,33 @@ for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
             continue
         if not isinstance(event, dict):
             continue
+        if event.get("type") == "assistant" and event.get("is_api_error_message"):
+            api_limit |= event.get("error") == "rate_limit" or event.get("api_error_status") == 429
+        if event.get("type") == "result" and not event.get("is_error"):
+            api_limit = False
         # only events the CLI itself marks as failures; a successful result's usage counters (e.g. 42953 tokens)
         # once matched the "usage ... 429" pattern
         failed = event.get("type") in {"error", "turn.failed"} or (event.get("type") == "result" and event.get("is_error"))
         if failed:
             parts.append(json.dumps(event))
+    if api_limit:
+        parts.append("rate_limit")
 text = "\n".join(parts).lower()
 hit = any(n in text for n in ("usage limit", "rate limit", "rate_limit", "too many requests")) or (
     "hit your" in text and "limit" in text) or bool(re.search(r"(?:rate|usage|quota|limit).{0,80}429", text))
-raise SystemExit(0 if hit else 1)
+if hit:
+    print("refused" if zero_usage_launch(record) else "interrupted")
+else:
+    print("ready" if record.get("mcp_ready") is True else "unready")
 PY
-}
-
-mcp_was_ready() {
-  RECORD="$OUT/logs/$1.json" uv run python -c 'import json, os, sys; sys.exit(0 if json.load(open(os.environ["RECORD"])).get("mcp_ready") else 1)'
 }
 
 remove_attempt() {  # archive, not delete, so a flagged attempt can be inspected; launch logs carry __<launch-id>
   mkdir -p "$OUT/limited"
+  local archive
+  archive=$(mktemp -d "$OUT/limited/attempt.XXXXXXXX")
   for f in "$OUT/logs/$1".json "$OUT/logs/$1".har "$OUT/logs/$1"__*.jsonl; do
-    if [ -e "$f" ]; then mv "$f" "$OUT/limited/"; fi
+    if [ -e "$f" ]; then mv "$f" "$archive/"; fi
   done
 }
 
@@ -92,7 +105,8 @@ for task in "${TASK_IDS[@]}"; do
     spec=$(arm_spec "$arm")
     rid=$(rid_for "$task" "$arm")
     if [ -f "$OUT/logs/$rid.json" ]; then
-      if mcp_was_ready "$rid" && ! rate_limited "$rid"; then
+      state=$(attempt_state "$rid")
+      if [ "$state" = ready ] || [ "$state" = interrupted ]; then
         echo "SKIP_EXISTING $rid" >> "$LOG"
         continue
       fi
@@ -106,12 +120,17 @@ for task in "${TASK_IDS[@]}"; do
         --agents "$AGENT" --arms "$spec" --grounder-profile full \
         --grounder-binder "$BINDER" --grounder-context "$GOAL_CONTEXT" --parallel 1 --live \
         --repeats 1 --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
-      if ! mcp_was_ready "$rid"; then  # infrastructure failure, not an agent result: archive and stop loudly
+      state=$(attempt_state "$rid")
+      if [ "$state" = unready ]; then
         remove_attempt "$rid"
         echo "MCP_NOT_READY $rid archived; aborting $(date)" >> "$LOG"
         exit 1
       fi
-      if rate_limited "$rid"; then
+      if [ "$state" = interrupted ]; then
+        echo "LIMIT_AFTER_WORK $rid retained; resume after reset $(date)" >> "$LOG"
+        exit 2
+      fi
+      if [ "$state" = refused ]; then
         remove_attempt "$rid"
         echo "LIMIT_HIT $rid retry in 30 min $(date)" >> "$LOG"
         if [ "$retry" -lt 12 ]; then sleep 1800; fi

@@ -1129,15 +1129,20 @@ def test_quota_exhausted_detection() -> None:
     assert not quota_exhausted({"agent_error": "some other crash", "input_tokens": 0, "output_tokens": 0}, 2, "")
 
 
-def test_quota_original_suffix_preserves_provenance(tmp_path) -> None:
-    target = tmp_path / "run.json"
-    target.write_text("{}")
-    original = target.with_suffix(".json.quota-original")
-    assert original.name == "run.json.quota-original"
-    target.rename(original)
-    assert original.exists() and not target.exists()
-    # results glob must not pick provenance files back up
-    assert [p.name for p in tmp_path.glob("*.json")] == []
+@pytest.mark.parametrize("evidence", [
+    {"input_tokens": 5000, "tool_calls": 3}, {"output_tokens": 1}, {"cost_usd": 0.0001},
+    {"tool_calls": 1}, {"input_tokens": None}, {"launch_id": ""}, {"zero_usage_confirmed": False}, {"cost_usd": None},
+])
+def test_legacy_quota_flag_cannot_discard_work_or_unknown_usage(tmp_path, evidence):
+    from demo.benchmark_attempts import resume_attempt
+
+    path = tmp_path / "run.json"
+    record = dict(launch_id="attempt", input_tokens=0, output_tokens=0, tool_calls=0,
+                  valid=False, success=False, invalid_reason="quota_exhausted", zero_usage_confirmed=True, cost_usd=0)
+    record.update(evidence)
+    path.write_text(json.dumps(record))
+    assert resume_attempt(path) == dict(record, resumed=True)
+    assert json.loads(path.read_text()) == record
 
 
 def test_macosworld_suite_loads_as_held_out_shell_grade_tasks() -> None:
