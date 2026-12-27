@@ -208,3 +208,22 @@ def test_transcript_features_codex_and_outdated_surface(tmp_path):
     assert transcript_features(write_lines(tmp_path / "o.jsonl", old))["surface"] == "outdated"
     assert transcript_features(write_lines(tmp_path / "e.jsonl", [{"type": "rate_limit_event"}]))["surface"] == "unknown"
     assert transcript_features(str(tmp_path / "missing.jsonl")) == {"readable": False}
+
+
+def test_research_only_rights_block_promotion(tmp_path, capsys):
+    from tools import planner_data_freeze as fz
+
+    assert "research_only" in fz.RIGHTS_VALUES and fz.PUBLIC_DATASET_RIGHTS["mind2web"] == "research_only"
+    assert fz.promotable("ours") and fz.promotable("train_ok")
+    for rights in ("research_only", "eval_only", "unclear", None):
+        assert not fz.promotable(rights)
+    assert "research_only" in fz.EXPERIMENT_RIGHTS and "eval_only" not in fz.EXPERIMENT_RIGHTS
+    rows = [{"source": "native"}, {"source": "public:screen2ax", "rights": "train_ok"},
+            {"source": "public:mind2web", "rights": "research_only"}, {"source": "public:x"}]
+    assert fz.promotion_problems(rows) == {"research_only": 1, "unclear": 1}
+    path = tmp_path / "train.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert fz.main(["--check-promotable", str(path)]) == 1
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows[:2]))
+    assert fz.main(["--check-promotable", str(path)]) == 0
+    capsys.readouterr()

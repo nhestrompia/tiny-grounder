@@ -63,3 +63,22 @@ redistribute the records. The run report lists the sources that passed collectio
 | GitHub issue, pull request, and release lists | [GitHub policies](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service). Reuse rights can differ by contributor. No repository license is assumed for user-submitted text. | Evaluation only |
 | Data.gov and OpenStreetMap | [Data.gov reuse](https://data.gov/privacy-policy/), and [OpenStreetMap ODbL and attribution](https://www.openstreetmap.org/copyright). | Evaluation only |
 | Saved repo AX and UIA fixtures | The repository license covers fixture code and original fixture text. Application labels retain their owners' rights. The run does not open live apps or include the secure-field fixture. | By app |
+
+## Planner public-grounding study
+
+Checked on 2026-12-27 against the primary sources (the Hugging Face card and API licence tag, the paper, the code
+repository). Only `train_ok` sets may reach a promoted planner model; `research_only` sets may be used in offline experiments only; the converter (`tools/public_grounding_convert.py`)
+reads them from the converted pages listed above, renders them through tiny-grounder and writes nothing to git.
+Details and results: [planner-public-grounding.md](planner-public-grounding.md).
+
+| Dataset | Licence (card / repo) | Where the screens come from | Terms on training | SA / NC / ND | Decision |
+|---|---|---|---|---|---|
+| Screen2AX-Tree (`macpaw-research/Screen2AX-Tree`) | Apache-2.0 (card and HF tag); code repo `MacPaw/Screen2AX` MIT (with BLIP's BSD-3) | 1,127 macOS windows captured by MacPaw; the dataset names no apps | none | none | **train_ok**, converted (trees + our Gemma 4 teacher queries) |
+| Screen2AX-Task (`macpaw-research/Screen2AX-Task`) | Apache-2.0 | macOS screenshots with a box and a command | none | none | train_ok, **not converted**: no accessibility tree |
+| UiPad (`macpaw-research/UiPad`) | MIT (card, HF tag and `LICENSE`, MacPaw Way Ltd. 2024) | 352 screens of 63 macOS apps, ~68% with AX trees; built for the IASA Champ 2024 challenge | none | none | train_ok, **not converted** this round: 122 coordinate questions only |
+| GroundCUA (`ServiceNow/GroundCUA`) | MIT (card, HF tag) | screenshots of 87 desktop applications with human-drawn element boxes | none ("broad academic and open source use"; MIT itself allows commercial use) | none | train_ok, **not converted**: boxes and labels, no tree, no state |
+| AgentNet (`xlangai/AgentNet`) | MIT; README: "research, educational, and commercial purposes" | human computer-use trajectories (Windows, macOS, Ubuntu screenshots) | none; asks for an acknowledgement and no use of the name or logo as endorsement | none | train_ok, **not converted**: screenshots only, no tree |
+| Mind2Web (`osunlp/Mind2Web`) | CC-BY-4.0 (card, HF tag); code `OSU-NLP-Group/Mind2Web` MIT | HTML snapshots of 137 real websites, crowdsourced tasks | none in the licence; the card's disclaimer says it was released "solely for research purposes" and the authors oppose harmful use; test splits must not be redistributed | BY only | **research_only**: allowed in offline planner experiments, never in a promoted or shipped planner model (`tools/planner_data_freeze.py` `PUBLIC_DATASET_RIGHTS`, `--check-promotable`). The page text belongs to the sites |
+| DeskForge-1M (`docling-project/DeskForge-1M`) | MIT (card, HF tag) | 19 open-source Linux desktop applications in a synthetic desktop; instructions synthesized with Qwen3.6-27B | none | none | **train_ok** (`train` only; `test_app` stays an evaluation set), converted |
+| OS-Atlas data (`OS-Copilot/OS-Atlas-data`) | card Apache-2.0, but the corpus aggregates Rico, SeeClick (Common Crawl pages), widget captioning and other sets under their own terms | mixed | upstream terms vary | upstream varies | **unclear, excluded** (and screenshots + boxes only) |
+| GUIrilla-Task | CC-BY-NC-4.0 | macOS | non-commercial | NC | eval only (unchanged) |
