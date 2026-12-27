@@ -111,6 +111,29 @@ def score(pred: tuple[str, dict[str, Any]] | None, gold: tuple[str, dict[str, An
     return {"call": True, "tool": tool, "refs": refs, "exact": tool and norm(pred[1]) == norm(gold[1])}
 
 
+FORCE_ACT_PREFIX = "<|tool_call>call:act{"
+
+
+def act_steps(args: dict[str, Any]) -> list[dict[str, Any]]:
+    steps = args.get("actions") if isinstance(args.get("actions"), list) else [args.get("action")] if isinstance(args.get("action"), dict) else []
+    return [s for s in steps if isinstance(s, dict)]
+
+
+def act_scores(rows: list[dict[str, Any]], preds: list[tuple[Any, str]]) -> dict[str, Any]:
+    """Act-argument quality: op sequence equal, and for each gold `type` step the typed text equal (position-matched)."""
+    n = ops = types = types_ok = 0
+    for r, (pred, _) in zip(rows, preds, strict=True):
+        gold = act_steps(json.loads(r["messages"][-1]["tool_calls"][0]["function"]["arguments"]))
+        got = act_steps(pred[1]) if pred and pred[0] == "act" else []
+        n += 1
+        ops += [g.get("op") for g in gold] == [g.get("op") for g in got]
+        for i, g in enumerate(gold):
+            if g.get("op") == "type":
+                types += 1
+                types_ok += i < len(got) and got[i].get("op") == "type" and norm(got[i].get("text")) == norm(g.get("text"))
+    return {"n": n, "op_sequence": ops, "type_steps": types, "type_text": types_ok}
+
+
 def aggregate(rows: list[dict[str, Any]], preds: list[tuple[Any, str]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     totals = {"n": 0, "call": 0, "tool": 0, "refs": 0, "exact": 0}
     by_tool: dict[str, dict[str, int]] = {}
@@ -151,6 +174,9 @@ def main() -> int:
     ap.add_argument("--max-tokens", type=int, default=400)
     ap.add_argument("--out", default="")
     ap.add_argument("--rescore", nargs="*", default=[], help="saved MLX result files to re-score in place")
+    ap.add_argument("--force-act", action="store_true",
+                    help="gold-act cases only: prefill the Gemma tool-call prefix up to `call:act{` and score the arguments "
+                         "(refs, exact, op sequence, type text) -- the cascade's act-filler role (MLX only)")
     args = ap.parse_args()
     rows = [json.loads(l) for l in Path(args.data).open(encoding="utf-8")]
     if args.limit:
@@ -160,6 +186,8 @@ def main() -> int:
             r = rescore(path, rows)
             print(path, json.dumps({k: r[k] for k in ("n", "call", "tool", "refs", "exact")}))
         return 0
+    if args.force_act:
+        rows = [r for r in rows if r["messages"][-1]["tool_calls"][0]["function"]["name"] == "act"]
     if args.mlx:
         from mlx_lm import generate, load
         from mlx_lm.sample_utils import make_sampler
@@ -171,8 +199,11 @@ def main() -> int:
             from train_mlx import template_messages  # needs mlx; only the --mlx path uses it
             prompt = tok.apply_chat_template(template_messages(messages), tools=tools, tokenize=False,
                                              add_generation_prompt=True, enable_thinking=False)
-            text = generate(model, tok, prompt, max_tokens=args.max_tokens, sampler=sampler)
+            prefix = FORCE_ACT_PREFIX if args.force_act else ""
+            text = prefix + generate(model, tok, prompt + prefix, max_tokens=args.max_tokens, sampler=sampler)
             return parse_text_call(text), text
+    elif args.server and args.force_act:
+        raise SystemExit("--force-act needs --mlx")
     elif args.server:
         def predict(messages, tools):
             body = {"messages": messages, "tools": tools, "temperature": 0, "top_k": 0, "top_p": 1, "seed": 0,
@@ -196,6 +227,8 @@ def main() -> int:
     started = time.time()
     preds = [predict(r["messages"][:-1], r["tools"]) for r in rows]
     result, per = aggregate(rows, preds)
+    if args.force_act:
+        result["act"] = act_scores(rows, preds)
     result = {"artifact": (args.mlx + (f" + {args.adapter}" if args.adapter else "")) or args.server, "data": args.data,
               **result, "wall_seconds": round(time.time() - started, 1)}
     print(json.dumps(result, indent=1))

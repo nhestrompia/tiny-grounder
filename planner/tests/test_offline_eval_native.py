@@ -32,3 +32,16 @@ def test_gemma_parse_and_rescore_shape():
         {"function": {"name": "act", "arguments": '{"action": {"op": "click", "ref": "u04:04s"}}'}}]}]}]
     result, per = ev.aggregate(rows, [(pred, "raw")])
     assert result["tool"] == 1 and result["refs"] == 0 and result["by_tool"]["act"]["refs"] == 0
+
+
+def test_act_scores_ops_and_type_text():
+    def row(args):
+        import json
+        return {"messages": [{"role": "assistant", "tool_calls": [{"function": {"name": "act", "arguments": json.dumps(args)}}]}]}
+    gold = {"actions": [{"op": "type", "ref": "u01:002", "text": "Hello  world"}, {"op": "key", "chord": "CTRL+S"}]}
+    same = ("act", {"actions": [{"op": "type", "ref": "u01:009", "text": "Hello world"}, {"op": "key", "chord": "CTRL+S"}]})
+    wrong = ("act", {"action": {"op": "click", "ref": "u01:002"}})
+    s = ev.act_scores([row(gold), row(gold)], [(same, ""), (wrong, "")])
+    assert s == {"n": 2, "op_sequence": 1, "type_steps": 2, "type_text": 1}
+    full = ev.parse_text_call(ev.FORCE_ACT_PREFIX + 'action:{op:<|"|>click<|"|>,ref:<|"|>u00:005<|"|>}}<tool_call|>')
+    assert full == act("u00:005")
