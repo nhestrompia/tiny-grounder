@@ -27,7 +27,7 @@ max_tokens = 1024
 
 [planner]
 thinking = false
-max_turns = 30
+max_turns = 25
 max_wall_seconds = 300.0
 result_chars = 12000
 include_server_instructions = true

@@ -7,7 +7,7 @@ from typing import Any
 from ...procedures.macros import elem_label, elements_of, pick, text_fields
 from ...procedures.postconditions import flat
 from ..base import DESKTOP, WINDOWS, Attempt, Skill, SkillContext, SkillStop, arg
-from ..common import editor, read_text, value_of
+from ..common import data_of, editor, read_text, value_of
 from ..guards import check_overwrite, wrong_document
 
 
@@ -59,6 +59,14 @@ async def server_replace(ctx: SkillContext, a: dict[str, Any]) -> None:
 REPLACED = re.compile(r"(\d+)\s+occurrences?\s+(?:were\s+|was\s+)?replaced|replaced\s+(\d+)", re.I)
 
 
+def mentions(receipt: Any, text: str) -> bool:
+    """A find receipt shows the text itself (in a label, value or the line a control sits in), not a near match."""
+    want = text.casefold()
+    return bool(receipt is not None and receipt.ok and any(
+        want in " ".join(str(e.get(k) or "") for k in ("label", "name", "text", "value", "parent")).casefold()
+        for e in elements_of(receipt)))
+
+
 def field_for(fields: list[dict[str, Any]], label: str) -> dict[str, Any] | None:
     """The dialog's edit box for a label: the inner text box before the combo box around it."""
     boxes = [e for e in fields if "combo" not in str(e.get("role", "")).casefold()]
@@ -71,9 +79,15 @@ async def dialog(ctx: SkillContext, a: dict[str, Any]) -> None:
     if not a.get("find"):
         ctx.fail("skipped", "no find text")
     before = await ctx.run("find", {"text": a["find"], "k": 4}, stop_on_error=False)
-    ctx.memo["seen_before"] = bool(before.ok and elements_of(before))
-    await ctx.act({"op": "key", "chord": "CTRL+H"})
-    els = await ctx.elements(refresh=True)
+    ctx.memo["seen_before"] = mentions(before, a["find"])
+    opened = await ctx.act({"op": "key", "chord": "CTRL+H"})
+    dialog_surface = next((str(w.get("surface")) for w in (data_of(opened).get("windows_opened") or [])
+                           if isinstance(w, dict) and w.get("surface")), "")
+    if dialog_surface:  # the dialog is a window of its own: read its controls there
+        snap = await ctx.run("snapshot", {"surface": dialog_surface}, stop_on_error=False)
+        els = elements_of(snap) if snap.ok else await ctx.elements(refresh=True)
+    else:
+        els = await ctx.elements(refresh=True)
     fields = text_fields(els)
     find_f = field_for(fields, "Find what") or field_for(fields, "Find")
     repl_f = field_for(fields, "Replace with") or field_for(fields, "Replace")
@@ -83,7 +97,8 @@ async def dialog(ctx: SkillContext, a: dict[str, Any]) -> None:
     await ctx.act({"op": "type", "ref": find_f["ref"], "text": a["find"], "replace": True},
                   {"op": "type", "ref": repl_f["ref"], "text": a["text"], "replace": True},
                   {"op": "click", "ref": button["ref"]})
-    snap = await ctx.run("snapshot", {"budget": 1500}, stop_on_error=False)
+    snap = await ctx.run("snapshot", {"budget": 1500, **({"surface": dialog_surface} if dialog_surface else {})},
+                         stop_on_error=False)
     said = [elem_label(e) for e in elements_of(snap) if REPLACED.search(elem_label(e))] if snap.ok else []
     said += [str(line) for line in (snap.payload.get("lines") or [] if isinstance(snap.payload, dict) else [])
              if REPLACED.search(str(line))]
@@ -114,7 +129,7 @@ async def dialog_check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | Non
         n = int(m.group(1) or m.group(2))
         return (n > 0), f"the Replace dialog says: {said!r}"
     after = await ctx.run("find", {"text": a["find"], "k": 4}, stop_on_error=False)
-    gone = after.ok and not elements_of(after)
+    gone = after.ok and not mentions(after, a["find"])
     if ctx.memo.get("seen_before") and gone:
         return True, f"{a['find']!r} was found before Replace All and is gone now"
     return False, "Replace All ran, but neither the dialog nor a search confirms the change"
