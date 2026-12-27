@@ -569,3 +569,11 @@ def test_change_kinds_pair_saves_and_text_edits():
     assert change_kind("save", {}) == change_kind("save_as", {"path": "x"}) == change_kind("shortcut", {"keys": "MOD+S"})
     assert change_kind("type_into", {"text": "a"}) == change_kind("replace_text", {"text": "b"})
     assert change_kind("press_buttons", {"labels": ["Save"]}) != change_kind("save", {})
+
+
+def test_pin_front_only_refless_batches():
+    from grounder_planner.skills_session import pin_front
+    args = {"actions": [{"op": "key", "chord": "CTRL+O"}, {"op": "type", "text": "x"}]}
+    assert all(a["surface"] == "uia-9" for a in pin_front(args, "uia-9")["actions"])
+    mixed = {"actions": [{"op": "click", "ref": "u01:002"}, {"op": "key", "chord": "RETURN"}]}
+    assert pin_front(mixed, "uia-9") == mixed

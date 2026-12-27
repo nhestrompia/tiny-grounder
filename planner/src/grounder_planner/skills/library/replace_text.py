@@ -83,8 +83,12 @@ async def dialog(ctx: SkillContext, a: dict[str, Any]) -> None:
     opened = await ctx.act({"op": "key", "chord": "CTRL+H"})
     dialog_surface = next((str(w.get("surface")) for w in (data_of(opened).get("windows_opened") or [])
                            if isinstance(w, dict) and w.get("surface")), "")
-    if dialog_surface:  # the dialog is a window of its own: read its controls there
-        snap = await ctx.run("snapshot", {"surface": dialog_surface}, stop_on_error=False)
+    if not dialog_surface:  # already open from an earlier try: the active window titled Replace
+        dialog_surface = next((str(w.get("surface")) for w in (data_of(opened).get("windows") or [])
+                               if isinstance(w, dict) and w.get("active") and w.get("surface")
+                               and "replace" in str(w.get("title") or "").lower()), "")
+    if dialog_surface:  # the dialog is a window of its own: read all its controls there (buttons come last)
+        snap = await ctx.run("snapshot", {"surface": dialog_surface, "budget": 1500}, stop_on_error=False)
         els = elements_of(snap) if snap.ok else await ctx.elements(refresh=True)
     else:
         els = await ctx.elements(refresh=True)

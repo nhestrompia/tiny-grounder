@@ -146,6 +146,15 @@ def change_kind(name: str, args: dict[str, Any]) -> str:
     return CHANGE_KINDS.get(name, name + ":" + json.dumps({k: v for k, v in args.items() if v is not None}, sort_keys=True))
 
 
+def pin_front(args: dict[str, Any], surface: str) -> dict[str, Any]:
+    """Ref-less actions of an act call aimed at ``surface`` (the window open() just brought forward)."""
+    acts = args.get("actions")
+    if not isinstance(acts, list) or any(isinstance(a, dict) and (a.get("ref") or a.get("surface")) for a in acts):
+        return args  # a ref names its own surface, and one batch cannot mix surfaces
+    return {**args, "actions": [{**a, "surface": surface} if isinstance(a, dict) and not a.get("ref")
+                                and not a.get("surface") else a for a in acts]}
+
+
 def decision_key(name: str, args: dict[str, Any]) -> str:
     return json.dumps([name, {k: v for k, v in args.items() if v is not None}], sort_keys=True)
 
@@ -415,12 +424,21 @@ class SkillsSession(PlannerSession):
 
     def context(self) -> SkillContext:
         async def run_one(tool: str, args: dict[str, Any]) -> Receipt:
-            return await self.call(tool, args, skill=self._skill_name)
+            if tool == "act" and self._front:
+                args = pin_front(args, self._front)
+                self._front = ""
+            receipt = await self.call(tool, args, skill=self._skill_name)
+            if tool == "open" and receipt.ok and receipt.surface and self.platform != "web":
+                # the server routes ref-less input to the surface the last act used; after a window switch that is
+                # the old window, so the next act names the window open() just brought forward
+                self._front = receipt.surface
+            return receipt
 
         return SkillContext(self.platform_key(), run_one, last=self._last_receipt, settle_wait=2.0, goal=self.goal,
                             ranker=self.ranker, state=self.cstate, window_targets=dict(self.window_targets))
 
     _skill_name = ""
+    _front = ""
     _last_receipt: Receipt | None = None
 
     def place(self) -> tuple[str, str, str]:

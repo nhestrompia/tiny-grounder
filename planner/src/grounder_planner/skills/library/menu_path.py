@@ -12,6 +12,10 @@ from ..common import data_of, window_title
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     ctx.memo["title"] = window_title(ctx.last)
     await _menu(ctx, [p.strip() for p in a["path"] if p.strip()])
+    bad = [st for st in data_of(ctx.last).get("steps") or [] if isinstance(st, dict) and st.get("status") == "failed"]
+    if bad:  # the receipt is ok, but the menu step itself failed (e.g. a dialog in front has no such menu)
+        err = bad[0].get("error") or {}
+        ctx.fail(str(err.get("code") or "menu_failed"), str(err.get("detail") or "the menu command was not chosen"))
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
