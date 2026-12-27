@@ -23,9 +23,24 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
-from train_mlx import template_messages  # noqa: E402
 
-REF = re.compile(r"\b[\w-]+:r\d+:[\w.-]+\b")
+REF = re.compile(r"\b[\w-]+:r\d+:[\w.-]+\b")  # surface refs inside free text (ax-app:r3:n5, web-1:r2:n5)
+
+
+def refs_of(args: Any, key: str = "") -> list[str]:
+    """Every ref an argument set points at, in order: values of ref-valued keys (ref, refs, *_ref, *_refs) whatever
+    their shape (short UIA refs like u00:00s have no :r<revision>: part), plus surface refs found in other strings."""
+    out: list[str] = []
+    refkey = key == "ref" or key == "refs" or key.endswith(("_ref", "_refs"))
+    if isinstance(args, dict):
+        for k in sorted(args):
+            out += refs_of(args[k], k)
+    elif isinstance(args, list):
+        for v in args:
+            out += refs_of(v, key)
+    elif isinstance(args, str):
+        out += [args] if refkey else REF.findall(args)
+    return out
 
 
 def norm(v: Any) -> Any:
@@ -92,8 +107,38 @@ def score(pred: tuple[str, dict[str, Any]] | None, gold: tuple[str, dict[str, An
     if pred is None:
         return {"call": False, "tool": False, "refs": False, "exact": False}
     tool = pred[0] == gold[0]
-    refs = tool and REF.findall(json.dumps(pred[1])) == REF.findall(json.dumps(gold[1]))
+    refs = tool and refs_of(pred[1]) == refs_of(gold[1])
     return {"call": True, "tool": tool, "refs": refs, "exact": tool and norm(pred[1]) == norm(gold[1])}
+
+
+def aggregate(rows: list[dict[str, Any]], preds: list[tuple[Any, str]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    totals = {"n": 0, "call": 0, "tool": 0, "refs": 0, "exact": 0}
+    by_tool: dict[str, dict[str, int]] = {}
+    per = []
+    for r, (pred, raw) in zip(rows, preds, strict=True):
+        fn = r["messages"][-1]["tool_calls"][0]["function"]
+        gold = (fn["name"], json.loads(fn["arguments"]))
+        s = score(pred, gold)
+        totals["n"] += 1
+        for k, v in s.items():
+            totals[k] += int(v)
+        b = by_tool.setdefault(gold[0], {"n": 0, "tool": 0, "refs": 0, "exact": 0})
+        b["n"] += 1
+        for k in ("tool", "refs", "exact"):
+            b[k] += int(s[k])
+        per.append({"family": r.get("family"), "platform": r.get("platform"), "gold": gold[0], **s, "pred": raw})
+    return {**totals, "rates": {k: round(totals[k] / max(1, totals["n"]), 3) for k in ("call", "tool", "refs", "exact")},
+            "by_tool": by_tool}, per
+
+
+def rescore(path: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Re-score a saved MLX result from its stored raw replies (after a scoring fix); the model is not rerun."""
+    old = json.loads(Path(path).read_text())
+    preds = [(parse_text_call(p["pred"]), p["pred"]) for p in old["per"]]
+    result, per = aggregate(rows, preds)
+    new = {**old, **result, "per": per, "rescored": time.strftime("%Y-%m-%d %H:%M")}
+    Path(path).write_text(json.dumps(new, indent=1, ensure_ascii=False))
+    return new
 
 
 def main() -> int:
@@ -105,10 +150,16 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--max-tokens", type=int, default=400)
     ap.add_argument("--out", default="")
+    ap.add_argument("--rescore", nargs="*", default=[], help="saved MLX result files to re-score in place")
     args = ap.parse_args()
     rows = [json.loads(l) for l in Path(args.data).open(encoding="utf-8")]
     if args.limit:
         rows = rows[: args.limit]
+    if args.rescore:
+        for path in args.rescore:
+            r = rescore(path, rows)
+            print(path, json.dumps({k: r[k] for k in ("n", "call", "tool", "refs", "exact")}))
+        return 0
     if args.mlx:
         from mlx_lm import generate, load
         from mlx_lm.sample_utils import make_sampler
@@ -117,6 +168,7 @@ def main() -> int:
         sampler = make_sampler(temp=0.0)
 
         def predict(messages, tools):
+            from train_mlx import template_messages  # needs mlx; only the --mlx path uses it
             prompt = tok.apply_chat_template(template_messages(messages), tools=tools, tokenize=False,
                                              add_generation_prompt=True, enable_thinking=False)
             text = generate(model, tok, prompt, max_tokens=args.max_tokens, sampler=sampler)
@@ -136,31 +188,16 @@ def main() -> int:
                     a = json.loads(fn.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     a = {}
-                return (fn["name"], a if isinstance(a, dict) else {}), json.dumps(calls)[:300]
+                return (fn["name"], a if isinstance(a, dict) else {}), json.dumps(calls)
             text = msg.get("content") or ""
-            return parse_text_call(text), text[:300]
+            return parse_text_call(text), text
     else:
         raise SystemExit("--mlx or --server")
-    totals = {"n": 0, "call": 0, "tool": 0, "refs": 0, "exact": 0}
-    by_tool: dict[str, dict[str, int]] = {}
-    per = []
     started = time.time()
-    for r in rows:
-        fn = r["messages"][-1]["tool_calls"][0]["function"]
-        gold = (fn["name"], json.loads(fn["arguments"]))
-        pred, raw = predict(r["messages"][:-1], r["tools"])
-        s = score(pred, gold)
-        totals["n"] += 1
-        for k, v in s.items():
-            totals[k] += int(v)
-        b = by_tool.setdefault(gold[0], {"n": 0, "tool": 0, "exact": 0})
-        b["n"] += 1
-        b["tool"] += int(s["tool"])
-        b["exact"] += int(s["exact"])
-        per.append({"family": r.get("family"), "platform": r.get("platform"), "gold": gold[0], **s, "pred": raw})
+    preds = [predict(r["messages"][:-1], r["tools"]) for r in rows]
+    result, per = aggregate(rows, preds)
     result = {"artifact": (args.mlx + (f" + {args.adapter}" if args.adapter else "")) or args.server, "data": args.data,
-              **totals, "rates": {k: round(totals[k] / max(1, totals["n"]), 3) for k in ("call", "tool", "refs", "exact")},
-              "by_tool": by_tool, "wall_seconds": round(time.time() - started, 1)}
+              **result, "wall_seconds": round(time.time() - started, 1)}
     print(json.dumps(result, indent=1))
     if args.out:
         Path(args.out).write_text(json.dumps({**result, "per": per}, indent=1, ensure_ascii=False))
