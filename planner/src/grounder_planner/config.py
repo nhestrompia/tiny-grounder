@@ -75,6 +75,7 @@ class PlannerConfig:
     stub_chars: int = 120
     procedures: bool = False  # plain arm: app procedure cards in the prompt plus the planner-run macro tools
     postconditions: bool = True  # with procedures: macro postcondition checks and the done gate
+    text_calls: bool = False  # plain arm: dispatch the first tool call the model wrote as text
 
 
 @dataclass(frozen=True)

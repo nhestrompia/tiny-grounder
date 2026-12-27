@@ -20,6 +20,7 @@ from typing import Any
 from .client import GrounderClient, GrounderError, Receipt
 from .conventions import PROMPT_VERSION, conventions_for
 from .history import window_messages
+from .textcalls import parse_text_call
 from .platforms import detect_desktop_os, surface_label
 from .procedures import cards as proc_cards
 from .procedures.postconditions import verify as verify_macro
@@ -147,6 +148,7 @@ class Limits:
     history_window: int = 0  # plain arm: keep this many latest receipts in full, stub older ones (0 = full history)
     stub_chars: int = 120
     procedures: bool = False  # plain arm: per-app procedure cards in the prompt plus the planner-run macro tools
+    text_calls: bool = False  # plain arm: dispatch the first tool call a model wrote as text (see textcalls.py)
     postconditions: bool = True  # with procedures: check each macro's effect and refuse done completed while unverified
 
 
@@ -185,6 +187,7 @@ class SessionResult:
     macros_unverified: int = 0  # ... whose check failed or found no evidence
     done_refused: int = 0  # done completed refused because the last macro was unverified
     done_unverified: int = 0  # done completed let through after the refusal cap, still unverified
+    text_calls: int = 0  # tool calls recovered from the model's text (limits.text_calls)
 
     @property
     def cache_hit_rate(self) -> float:
@@ -308,6 +311,8 @@ class PlannerSession:
                     break
                 if result.first_step_ms is None:
                     result.first_step_ms = round((time.monotonic() - started) * 1000, 1)
+                if not turn.tool_calls and self.limits.text_calls:
+                    turn = self._recover_text_call(turn, tools, result)
                 if not turn.tool_calls:
                     no_call_streak += 1
                     if no_call_streak >= 2:
@@ -389,6 +394,19 @@ class PlannerSession:
             ]
         self.messages.append(message)
         return replace(turn, tool_calls=calls)
+
+    def _recover_text_call(self, turn: ProviderTurn, tools: list[dict[str, Any]], result: SessionResult) -> ProviderTurn:
+        schemas = {t["function"]["name"]: t["function"].get("parameters") or {} for t in tools}
+        call = parse_text_call(turn.content, schemas, call_id=f"call_{result.turns}_text")
+        if call is None:
+            return turn
+        result.text_calls += 1
+        self.trace.write("text_call", turn=result.turns, name=call.name, args=call.arguments, content=turn.content)
+        # the transcript shows the structured call in place of the text, so the model sees the format it should use
+        self.messages[-1] = {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call.id, "type": "function",
+             "function": {"name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False)}}]}
+        return replace(turn, tool_calls=[call])
 
     def _reply(self, call: ToolCall, index_id: str, content: str) -> None:
         self.messages.append({"role": "tool", "tool_call_id": index_id, "name": call.name, "content": content})

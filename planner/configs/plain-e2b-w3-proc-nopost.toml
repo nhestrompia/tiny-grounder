@@ -34,6 +34,7 @@ include_server_instructions = true
 arm = "plain"
 history_window = 3
 stub_chars = 120
+text_calls = true  # stock E2B often writes its calls as text; both arms recover the first one
 procedures = true
 postconditions = false
 
