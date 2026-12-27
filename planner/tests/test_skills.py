@@ -596,3 +596,12 @@ def test_save_error_alert_is_not_a_save():
     ok = Receipt(tool="snapshot", text="", ok=True, surface="ax-preview",
                  payload={"data": {"elements": [{"ref": "ax-preview:r1:ax4", "role": "button", "label": "Save"}]}})
     assert save_error(ok) == ""
+
+
+def test_focus_refused_detects_foreground_refusal():
+    from grounder_planner.client import Receipt
+    from grounder_planner.skills.base import focus_refused
+    bad = Receipt(tool="act", text="", ok=True, surface="uia-1", data={"steps": [{"op": None, "status": "failed", "error": {
+        "code": "unavailable", "detail": "the target window did not receive foreground focus; key input is refused"}}]})
+    good = Receipt(tool="act", text="", ok=True, surface="uia-1", data={"steps": [{"op": "key"}]})
+    assert focus_refused(bad) and not focus_refused(good)

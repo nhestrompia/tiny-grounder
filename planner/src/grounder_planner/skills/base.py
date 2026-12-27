@@ -42,6 +42,14 @@ class SkillStop(MacroStop):
         return f"{self.code}: {self.detail}" if self.detail else self.code
 
 
+def focus_refused(receipt: Any) -> bool:
+    data = getattr(receipt, "data", None)
+    steps = data.get("steps") if isinstance(data, dict) else None
+    return any(isinstance(st, dict) and st.get("status") == "failed" and isinstance(st.get("error"), dict)
+               and st["error"].get("code") == "unavailable" and "focus" in str(st["error"].get("detail", ""))
+               for st in steps or [])
+
+
 @dataclass
 class SkillContext(MacroContext):
     """A macro context plus what skills need: the goal, element resolution, a log of read evidence."""
@@ -63,6 +71,19 @@ class SkillContext(MacroContext):
 
     def fail(self, code: str, detail: str = "", final: bool = False) -> None:
         raise SkillStop(code, detail, final)
+
+    async def act(self, *steps: dict[str, Any], stop_on_error: bool = True) -> Any:
+        """An act; input the window refused (no foreground focus) raises that window again and retries once, and a
+        second refusal stops the skill (nothing more is typed into whatever has focus)."""
+        receipt = await super().act(*steps, stop_on_error=stop_on_error)
+        if not focus_refused(receipt):
+            return receipt
+        if receipt.surface:
+            await self.run("open", {"destination": receipt.surface}, stop_on_error=False)
+        receipt = await super().act(*steps, stop_on_error=stop_on_error)
+        if focus_refused(receipt) and stop_on_error:
+            self.fail("no_focus", "the window did not take keyboard focus, so the input was refused")
+        return receipt
 
     async def resolve(self, description: str, kind: str = "any", surface: str = "") -> dict[str, Any]:
         """The one element ``description`` names, or a final SkillStop (not_found / ambiguous, with candidates)."""
