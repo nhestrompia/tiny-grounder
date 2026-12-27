@@ -591,6 +591,11 @@ def reminder_create_list(list_name: str) -> None:
     reminders_osascript(f'tell application "Reminders" to make new list with properties {{name:{quote_script(list_name)}}}', timeout=8, check=True)
 
 
+# The first Calendar Apple events wait for the calendar store on a cold guest.
+# Only setup gets the longer wait. Agent and checker timeouts stay unchanged.
+CALENDAR_SETUP_TIMEOUT = 40
+
+
 def calendar_delete_events(calendar_name: str) -> None:
     osascript(f'''
 tell application "Calendar"
@@ -604,7 +609,7 @@ tell application "Calendar"
   end tell
   save
  end if
-end tell''', timeout=10)
+end tell''', timeout=CALENDAR_SETUP_TIMEOUT)
 
 
 def calendar_clear_ui_selection() -> None:
@@ -638,7 +643,7 @@ def calendar_ensure(calendar_name: str) -> None:
     osascript(f'''
 tell application "Calendar"
  if not (exists calendar {quote_script(calendar_name)}) then make new calendar with properties {{name:{quote_script(calendar_name)}}}
-end tell''', timeout=8, check=True)
+end tell''', timeout=CALENDAR_SETUP_TIMEOUT, check=True)
 
 
 def calendar_db() -> Path:

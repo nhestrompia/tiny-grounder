@@ -253,6 +253,9 @@ reason. **The Mac numbers are limited by setup failures.**
 
 Code versions: g6 (E2B Mac, all 30) and g7 (E2B Windows dev) both ran at 4a8150fe; the planner was frozen
 for their duration (the planner loads per task, so an edit mid-run would mix versions, as it did in g5).
+The bench's Calendar setup timeout (CALENDAR_SETUP_TIMEOUT = 40 in demo/macapps/remote.py, setup only)
+landed at 01:00 on Dec 28, while g6 was running. Both g6 Calendar tasks had already run (calendar-create-event
+at 00:34, calendar-event-location at 00:47), so neither had it; a Calendar INVALID in g6 is the old 8 s timeout.
 
 ### Dev diagnosis rounds after g3
 
