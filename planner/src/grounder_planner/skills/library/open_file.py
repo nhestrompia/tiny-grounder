@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
-from ...procedures.macros import MacroStop, _open_panel, m_open_file, pick
+from ...procedures.macros import MacroStop, _open_panel, elem_label, elements_of, m_open_file, pick
 from ..base import DESKTOP, MAC, Attempt, Skill, SkillContext, arg
 from ..common import named_file_check
 
@@ -29,16 +30,36 @@ async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
     await ctx.act({"op": "click", "ref": commit["ref"]} if commit else {"op": "key", "chord": "RETURN"})
 
 
+WIN_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+REFUSED = re.compile(r"not valid|cannot find|can't find|check the file name|does not exist", re.I)
+
+
+async def windows_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
+    """CTRL+O, the complete path, ENTER; a path the dialog refuses closes the dialog again (nothing left open)."""
+    path = a["path"].strip()
+    if not WIN_ABSOLUTE.match(path):
+        ctx.fail("not_absolute", f"{path!r} is not a complete Windows path: give C:\\...\\name, or select the file "
+                 "in File Explorer and press RETURN", final=True)
+    await m_open_file(ctx, {"path": path})
+    await asyncio.sleep(ctx.settle_wait or 0)
+    snap = await ctx.run("snapshot", {}, stop_on_error=False)
+    said = next((elem_label(e) for e in elements_of(snap) if REFUSED.search(elem_label(e))), "") if snap.ok else ""
+    if said:
+        await ctx.act({"op": "key", "chord": "ESCAPE"}, stop_on_error=False)
+        await ctx.act({"op": "key", "chord": "ESCAPE"}, stop_on_error=False)
+        ctx.fail("path_refused", f"the Open dialog refused the path: {said!r}", final=True)
+
+
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     if ctx.platform == MAC:
         await mac_panel(ctx, a)
     else:
-        await m_open_file(ctx, {"path": a["path"]})
+        await windows_panel(ctx, a)
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     return await named_file_check(ctx, a["path"])
 
 
-SKILL = Skill("open_file", "Open a file in the front app through its Open panel, by its complete path (~ allowed).",
+SKILL = Skill("open_file", "Open a file in the front app through its Open panel, by its complete path (on the Mac ~ is allowed; on Windows C:\\...).",
               {"path": arg("the file's complete path")}, ("path",), (Attempt("open_panel", run),), check, platforms=DESKTOP)

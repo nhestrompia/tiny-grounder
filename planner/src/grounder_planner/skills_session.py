@@ -33,6 +33,7 @@ from .state import CompactState, goal_core, norm
 
 DONE_REFUSAL_CAP = 2
 MAX_CONSECUTIVE_INVALID = 4
+SWITCHES = ("open_app", "open_page")  # going back to a window or page is never a wasted repeat
 REPEAT_CAP = 2  # the same skill with the same args, failing the same way, this many times in a row = stalled
 EFFECT_OPS = {"act", "open"}
 
@@ -352,7 +353,7 @@ class SkillsSession(PlannerSession):
                 key = decision_key(name, args)
                 prior = next((r for r in reversed(self.history) if r.skill == name and r.args == {k: v for k, v in args.items() if v is not None}), None)
                 if (prior is not None and prior.ok and prior.verified is True and skill.kind == "act"
-                        and self.verified_at.get(key) == self.place()):
+                        and name not in SWITCHES and self.verified_at.get(key) == self.place()):
                     result.repeats += 1
                     self.rejected.append(f"{name} with these arguments already worked (verified); do the next step or finish.")
                     self.trace.write("repeat", turn=result.turns, skill=name, args=args)
