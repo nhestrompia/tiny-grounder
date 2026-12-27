@@ -153,11 +153,74 @@ all passed with procedures. In the postcondition run, macros were verified 8 tim
 done was refused. The 2 failures (finder-search-select, reminders-add-dated) stalled without calling done; the gate
 did not cause them. Haiku spend so far: $0.62 of the run budget.
 
-FALSEDONE_PLACEHOLDER
+### Haiku on the recorded false-done tasks (Mac)
+
+Haiku plain-haiku-w3-proc on the five Mac tasks of the recorded false dones, in three rounds. Code was fixed
+between rounds, and each fix has a regression test:
+
+| round | passed | false success | what the round showed |
+|---|---|---|---|
+| 1 | 4/5 (+1 on rerun) | 0 | trash: a notification banner covered the row (`invalid_bounds ... covered by UserNotificationCenter`), so `act` now waits and retries a batch once when nothing ran; macros started without the session's last listing, so file names were unknown (fixed) |
+| 2 (+ shortcuts-create-empty) | 5/6 | 0 | find matches carry `text`, not `label`, so the find-based checks could not see files (fixed); Finder tags are radio items `Add “Orange” label` (whole-word match, `set_checked`, verified from the checked readback); Shortcuts renames verify from the name field's readback; a lagging source window is re-read once before calling a move a copy |
+| 3 (move, palette, shortcuts) | 2/3 | 1 | move verified; palette: the gate refused done twice, then let it through as `done_unverified` (counted as a false success). RETURN ran the closest palette entry, not the command typed |
+
+None of the five recorded false dones repeated. The palette task stays open: the macro opens the palette and types
+the command, but the model passed a command name the palette does not have, and RETURN runs the highlighted near
+match. The fix (press RETURN only when the highlighted entry names the command, otherwise click the matching entry
+or stop with the top entry) is written but held back until the gate's last arm finishes, so all four arms run the
+same code (5d175152). Haiku spend for this branch: $0.87.
 
 ### Stock E2B, plain arm
 
-E2B_PLACEHOLDER
+Stock Gemma 4 E2B (ggml-org Q4_0, llama-server) on the plain arm, with history_window=3 and text_calls. Three arms,
+interleaved task by task in the same window (config order rotates each task), 1 run per task. 30 Mac dev tasks,
+30 Windows pilot runs (10 PILOT families x params 1-3). Tool commit 5d175152 for every run.
+
+| platform | arm | valid | passed | false success | calls/run | wall s/run |
+|---|---|---|---|---|---|---|
+| Mac (20 paired) | plain-e2b-w3 (no procedures) | 22 | 5/20 | 5 | 8.0 | 12.0 |
+| | plain-e2b-w3-proc (cards + macros + postconditions) | 21 | 2/20 | 4 | 7.0 | 10.0 |
+| | plain-e2b-w3-proc-nopost (cards + macros) | 21 | 3/20 | 5 | 6.7 | 9.4 |
+| Windows (30 paired) | plain-e2b-w3 | 30 | 3/30 | 4 | 15.6 | 25.3 |
+| | plain-e2b-w3-proc | 30 | 4/30 | 9 | 9.3 | 17.2 |
+| | plain-e2b-w3-proc-nopost | 30 | 3/30 | 11 | 7.3 | 13.1 |
+
+8 Mac tasks were invalid in every arm: the VM's task setup failed (osascript timeouts for Calendar, Notes and
+TextEdit seeds; System Settings not accessible in the GUI session; Calculator seed state). Those failures are the
+same in all arms and say nothing about the planner; the paired rows leave them out.
+
+**Result: procedures do not help stock E2B, and the false-success target is not met.** They do help Haiku (above).
+Postconditions remove some false successes (Windows 11 to 9, Mac 5 to 4) but cannot reach zero, because they
+check a macro's effect, not the goal. The 13 false successes in the postcondition arm break down as:
+
+| cause | runs | example |
+|---|---|---|
+| done with no macro at all, so the gate never applies | 7 | clock-create-alarm, fontbook-create-collection, reminder-priority-note, wpf-count-csv-3, wpf-extract-replace-1/2/3 (plain acts or reads, then done completed) |
+| wrong target: the macro did what it was asked and verified, but the goal wanted no change | 4 | wpf-abstain-missing-1/2, wpf-ambiguous-budget-1/2: `rename_item` renamed an existing file where the goal named a file that does not exist, or several match |
+| a failed macro, then plain acts cleared the flag before done | 1 | preview-flip-horizontal (save_as stopped at not_found, then key presses, then done) |
+| an unverified edit, then a verified save cleared the flag | 1 | wpf-ledger-total-3 (replace_in_text unverified twice, then save_file verified) |
+
+Two regressions trace to the procedures themselves:
+
+- **Mac: the card's window target notation.** E2B copies `Finder::<title>` from the Finder card as `open
+  {"destination": "Finder:bench scratch"}` (one colon). tiny-grounder reads that as a URL and refuses it
+  (`navigation_refused`). The run then loops on the same open and stalls before reaching Finder:
+  finder-rename-file, finder-context-duplicate. The no-procedures arm opens `{"app": "Finder"}` and passes both.
+- **Windows: making the act easy makes the wrong act easy.** Without macros E2B stalls on the abstain and
+  ambiguous tasks (a fail, not a false success). With `rename_item` it renames the wrong file in 3 calls and calls
+  done.
+
+Fixes for the next round, not in these runs:
+
+1. Cards lead with `open({"app": "<App>"})` and show a window target only as the receipt lists it; the planner
+   rewrites a one-colon `App:Window` destination that names a known app to the exact `App::Window` target.
+2. `rename_item` precondition: the goal must name the item (its name or stem, ignoring case, hyphens and the
+   extension). Otherwise the macro does not run, and its reply points to done `not_found` or `blocked`.
+3. The done gate: once a macro is unverified, a key press alone no longer clears the flag. Only a check of the same
+   effect clears it: the same macro verified, or a read (find, read_text, snapshot) after the model's own act. A
+   verified save does not clear an unverified edit.
+
+PG30C_PLACEHOLDER
 
 ## VM table
 
