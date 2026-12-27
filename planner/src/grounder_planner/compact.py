@@ -500,13 +500,18 @@ class CompactSession(PlannerSession):
             saves = [b for b in rest if b.get("op") == "key" and str(b.get("chord") or "").upper() == "CTRL+S"]
             if len(saves) != len(rest):  # other input after the type moved the caret: a blind delete could hit other text
                 return
-            keys: list[dict[str, Any]] = [{"op": "key", "chord": "BACKSPACE", "amount": min(n, 100)}
-                                          for n in range(len(text), 0, -100)]
+            # one BACKSPACE per character: uia's key op has no repeat amount (amount=23 deleted one character)
+            keys: list[dict[str, Any]] = [{"op": "key", "chord": "BACKSPACE"} for _ in range(len(text))]
             if saves:
                 keys.append({"op": "key", "chord": "CTRL+S"})
-            await self._auto_call("act", {"actions": keys}, result, started,
-                                  reason=f"the typed text went in twice: deleted the second {short(text, 40)!r}"
-                                         + (" and saved again" if saves else ""))
+            batches = [keys[k:k + 16] for k in range(0, len(keys), 16)]  # the server takes 16 steps per act
+            for n, batch in enumerate(batches):
+                fixed = await self._auto_call("act", {"actions": batch}, result, started,
+                                              reason=f"the typed text went in twice: deleted the second {short(text, 40)!r}"
+                                                     + (" and saved again" if saves else "")
+                                              if n == len(batches) - 1 else "delete the doubled text")
+                if fixed is None or not fixed.ok:
+                    return
             return
 
     async def _auto_call(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, reason: str) -> Receipt | None:

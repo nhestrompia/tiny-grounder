@@ -490,6 +490,7 @@ async def test_text_typed_twice_into_a_pane_loses_its_second_copy_and_is_saved_a
 
     async def auto(tool, args, result, started, reason):
         sent.append((tool, args, reason))
+        return SimpleNamespace(ok=True)
 
     me = SimpleNamespace(_auto_call=auto)
     text = "ACCESS CODE: S8-AY-5677"
@@ -499,9 +500,10 @@ async def test_text_typed_twice_into_a_pane_loses_its_second_copy_and_is_saved_a
     data = {"steps": [{"op": "click_at"}, pane("log\r\nACCESS CODE: ???"), pane("log\r\nACCESS CODE: ???"),
                       pane("log\r\n" + text + text), pane("log\r\n" + text + text)]}
     await CompactSession._undo_doubled_typing(me, Call("act", {"actions": acts}), data, None, 0.0)
-    assert sent == [("act", {"actions": [{"op": "key", "chord": "BACKSPACE", "amount": len(text)},
-                                         {"op": "key", "chord": "CTRL+S"}]},
-                     f"the typed text went in twice: deleted the second {text!r} and saved again")]
+    assert [len(args["actions"]) for _, args, _ in sent] == [16, 8]  # 23 BACKSPACEs and the save, 16 a batch
+    steps = [a for _, args, _ in sent for a in args["actions"]]
+    assert steps == [{"op": "key", "chord": "BACKSPACE"}] * len(text) + [{"op": "key", "chord": "CTRL+S"}]
+    assert sent[-1][2] == f"the typed text went in twice: deleted the second {text!r} and saved again"
     sent.clear()  # once typed, or other input after the type: nothing to undo
     once = {"steps": data["steps"][:3] + [pane("log\r\n" + text), pane("log\r\n" + text)]}
     await CompactSession._undo_doubled_typing(me, Call("act", {"actions": acts}), once, None, 0.0)
