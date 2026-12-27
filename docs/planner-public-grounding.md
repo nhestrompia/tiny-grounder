@@ -7,8 +7,9 @@ tiny-grounder's own receipt format, improve that element choice when mixed into 
 tiny-grounder (`grounder_tool/`, `grounder/`, `demo/`) is unchanged. The data is adapted to how tiny-grounder
 presents elements, by running tiny-grounder on it.
 
-**Status: accuracy pending.** The licences, converter, eval tools and tests are in this PR. The offline LoRA
-run waits for the shared host lock; its results will be added here.
+**Status: done (offline).** Mixing 30% public grounding rows into the E2B fine-tune lifts element choice on the 79
+held-out native act decisions from 38.0% (native-only LoRA) to 51.9% with the licence-clean sources (Screen2AX +
+DeskForge, p = 0.04) and to 57.0% with Mind2Web as well (p = 0.001). See [Results](#results).
 
 ## Licences
 
@@ -154,7 +155,80 @@ chunks of 240. The mixes keep all 1,550 native-v1 train rows and add public rows
 sees. Each arm is scored with its final adapter, not the checkpoint with the lowest native validation loss, so that
 the selection does not favour the native-only arm.
 
-Results: pending. Arms: stock E2B; 0% public; 30% public from all three sources (not promotable: it holds research_only Mind2Web rows); and 30% from Screen2AX and DeskForge only (promotable). A 40% arm is run only if 30% clearly helps.
+## Results
+
+Arms: stock E2B (no adapter); `pg00` = 0% public (native-v1 train only, the control); `pg30` = 30% public from all
+three sources (**not promotable**: holds research_only Mind2Web rows); `pg30c` = 30% from Screen2AX and DeskForge
+only (promotable). Peak training memory 14.3 GB, pressure normal throughout; about 48 min per 240-iteration chunk.
+
+**Headline: the 79 native act-with-ref decisions** (`ref_acc` = right element; `tool` = called `act` at all):
+
+| Arm | ref_acc | mac (15) | web (6) | windows (58) | tool | op | exact |
+|---|---|---|---|---|---|---|---|
+| stock | 39.2% (31) | 80.0% | 16.7% | 31.0% | 70.9% | 53.2% | 30.4% |
+| pg00 | 38.0% (30) | 46.7% | 0.0% | 39.7% | 65.8% | 44.3% | 34.2% |
+| pg30c | 51.9% (41) | 93.3% | 50.0% | 41.4% | 74.7% | 64.6% | 43.0% |
+| **pg30** | **57.0% (45)** | 100% | 66.7% | 44.8% | 97.5% | 83.5% | 46.8% |
+
+Paired (exact McNemar, per decision) on ref_acc:
+
+| Comparison | only first right | only second right | p |
+|---|---|---|---|
+| pg30c vs pg00 | 18 | 7 | 0.043 |
+| pg30c vs stock | 15 | 5 | 0.041 |
+| pg30 vs pg00 | 18 | 3 | 0.001 |
+| pg30 vs pg30c | 9 | 5 | 0.42 |
+| pg00 vs stock | 9 | 10 | 1.0 |
+
+**Public eval (178 rows from held-out apps and sites):**
+
+| Arm | all | Screen2AX (mac) | Mind2Web (web) | DeskForge (windows) | no call |
+|---|---|---|---|---|---|
+| stock | 43.8% | 26.7% | 33.3% | 72.4% | 23 |
+| pg00 | 53.9% | 46.7% | 23.3% | 93.1% | 1 |
+| pg30c | 55.1% | 68.3% | 8.3% | 89.7% | 0 |
+| pg30 | 69.7% | 61.7% | 65.0% | 82.8% | 0 |
+
+**No-regression check: all 323 native-v1 valid decisions** (every tool, not only acts; `op` over the 93 act
+decisions):
+
+| Arm | tool | exact | op (93 acts) | no call |
+|---|---|---|---|---|
+| stock | 46.7% | 14.6% | 45.2% | 9 |
+| pg00 | 44.0% | 20.1% | 37.6% | 0 |
+| pg30c | 48.3% | 21.4% | 54.8% | 0 |
+| pg30 | 46.1% | 21.1% | 71.0% | 0 |
+
+Neither public arm is worse than the native-only control on the full set; `pg30c` is slightly better on tool and
+exact. Full-set tool accuracy stays below 50% for every arm: the non-act decisions (when to snapshot, find, open or
+finish) are the larger remaining problem and public grounding data does not address them.
+
+What the numbers say:
+
+* **The native-only LoRA does not improve element choice** (38.0% vs 39.2% stock, 9 vs 10 discordant). Its
+  main failure is the wrong tool: on 20 of 58 Windows decisions it calls `snapshot` again instead of acting on a
+  ref that is already in the receipt. Stock instead calls `find` or `open`.
+* **Public grounding fixes most of that.** With Mind2Web the model calls `act` on 77 of 79 decisions (97.5%). The
+  licence-clean arm still re-snapshots on 14 Windows decisions (74.7% right tool), which is most of its gap to
+  `pg30`. The difference between the two 30% arms is not significant (p = 0.42).
+* **Given the right tool, Windows element choice is still the weak spot**: about 46% for `pg30`, against 100% on
+  mac (15 decisions) and 67% on web (6). The mac and web slices are small; treat their per-platform numbers as
+  direction only.
+* On public data each source mostly helps its own platform: `pg30c` (no Mind2Web) falls to 8% on Mind2Web web
+  rows. DeskForge in-domain accuracy dips slightly as the mix spreads across sources (93% → 83–90%).
+
+## Recommendation
+
+1. **Use public grounding data in the planner fine-tune, licence-clean only: Screen2AX + DeskForge at 30%**
+   (`pg30c`). It is the only promotable arm and beats both stock and the native-only LoRA on held-out native
+   element choice (+13.9 points vs `pg00`, p = 0.04).
+2. **Do not ship Mind2Web.** It is research_only; `pg30` is evidence, not a candidate. Its extra gain comes mainly
+   from tool choice (acting instead of re-snapshotting), and a train_ok source of multi-step web *act* examples
+   should close that gap: worth looking for (for example converted WebArena-style train-host traces we own, per
+   `TRAIN_OK_HOSTS`).
+3. **Next experiments, in order:** a 40% licence-clean arm (`SHARES=40c`); native examples that act on a ref
+   already in the receipt (to remove the re-snapshot habit directly); Windows-specific grounding volume. Confirm
+   any promoted mix in the live gate, since these are offline single-decision scores.
 
 ## Reproduce
 

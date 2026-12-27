@@ -36,7 +36,7 @@ evaluate() {  # name adapter-dir|"" data out
   local adapter=()
   [ -n "$2" ] && adapter=(--adapter "$2")
   echo "eval $1 on $4"
-  "$MLX_PY" -m tools.public_grounding_eval --data "$3" --mlx "$BASE" "${adapter[@]}" --out "$out.part"
+  "$MLX_PY" -m tools.public_grounding_eval --data "$3" --mlx "$BASE" ${adapter[@]+"${adapter[@]}"} --out "$out.part"
   mv "$out.part" "$out"
 }
 
@@ -73,7 +73,7 @@ for share in ${SHARES:-00 30 30c}; do
   if [ ! -s "$OUT/mix-$share/train.jsonl" ]; then
     pct=${share%c}; extra=()
     [ "$share" != "$pct" ] && extra=(--exclude-sources mind2web)
-    uv run python -m tools.public_grounding_convert mix --share "0.$pct" "${extra[@]}" --out "$OUT/mix-$share"
+    uv run python -m tools.public_grounding_convert mix --share "0.$pct" ${extra[@]+"${extra[@]}"} --out "$OUT/mix-$share"
   fi
   train "$share"
   evaluate "pg$share" "$OUT/train/e2b-pg$share" "$EVAL/native-valid-act-ref.jsonl" native-act-ref
