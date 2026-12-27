@@ -35,6 +35,7 @@ class MacroContext:
     call: Callable[[str, dict[str, Any]], Awaitable[Receipt]]
     last: Receipt | None = None
     notes: list[str] = field(default_factory=list)
+    memo: dict[str, Any] = field(default_factory=dict)  # what a run saw before acting, for its postcondition check
 
     @property
     def mod(self) -> str:
@@ -243,7 +244,18 @@ async def m_menu(ctx: MacroContext, a: dict[str, Any]) -> None:
     await _menu(ctx, a["path"])
 
 
+def label_of(ctx: MacroContext, ref: str) -> str:
+    """The label (or value) the latest receipt gives a ref, matched by node so a revision bump does not matter."""
+    if ctx.last is None:
+        return ""
+    for e in elements_of(ctx.last):
+        if e.get("ref") == ref or (node_of(e.get("ref", "")) == node_of(ref) and node_of(ref)):
+            return str(e.get("label") or e.get("value") or "")
+    return ""
+
+
 async def m_rename(ctx: MacroContext, a: dict[str, Any]) -> None:
+    ctx.memo["old"] = label_of(ctx, a["ref"])
     if ctx.platform == WINDOWS:
         await ctx.act({"op": "rename", "ref": a["ref"], "name": a["name"]})
     else:  # inline rename: type the item ref with submit; never click+Enter first
@@ -254,6 +266,10 @@ async def m_copy_paste(ctx: MacroContext, a: dict[str, Any]) -> None:
     whole = a.get("select_all", True)
     m = ctx.mod
     source = a.get("source_ref")
+    if source:
+        hit = next((e for e in (elements_of(ctx.last) if ctx.last else []) if node_of(e.get("ref", "")) == node_of(source)), None)
+        if hit:
+            ctx.memo["source_text"] = str(hit.get("value") or "") if whole else str(hit.get("label") or "")
     steps: list[dict[str, Any]] = []
     if source:
         steps.append({"op": "focus" if whole else "click", "ref": source})
@@ -279,7 +295,7 @@ async def m_copy_paste(ctx: MacroContext, a: dict[str, Any]) -> None:
 
 
 async def m_replace_text(ctx: MacroContext, a: dict[str, Any]) -> None:
-    await ctx.act({"op": "type", "ref": a["ref"], "text": a["text"], "replace": True})
+    ctx.memo["typed"] = await ctx.act({"op": "type", "ref": a["ref"], "text": a["text"], "replace": True})
     if a.get("save"):
         await m_save(ctx, {})
 
@@ -288,8 +304,8 @@ async def m_append_text(ctx: MacroContext, a: dict[str, Any]) -> None:
     text = ("\n" + a["text"]) if a.get("new_line") else a["text"]
     end = "CMD+DOWN" if ctx.platform == MAC else "CTRL+END"
     # move the caret to the end, then insert there: replace=false never wipes the existing text
-    await ctx.act({"op": "focus", "ref": a["ref"]}, {"op": "key", "chord": end},
-                  {"op": "type", "ref": a["ref"], "text": text, "replace": False})
+    ctx.memo["typed"] = await ctx.act({"op": "focus", "ref": a["ref"]}, {"op": "key", "chord": end},
+                                      {"op": "type", "ref": a["ref"], "text": text, "replace": False})
     if a.get("save"):
         await m_save(ctx, {})
 
@@ -374,6 +390,7 @@ async def m_replace_in_text(ctx: MacroContext, a: dict[str, Any]) -> None:
 
 async def m_copy_into_folder(ctx: MacroContext, a: dict[str, Any]) -> None:
     """Explorer: copy a file, open each folder of the destination in turn, paste. copy_files takes only one level."""
+    ctx.memo["file"] = label_of(ctx, a["ref"])
     await ctx.act({"op": "click", "ref": a["ref"]}, {"op": "key", "chord": "CTRL+C"})
     for folder in a["folders"]:
         hit = pick(await ctx.elements(), folder) or pick(await ctx.elements(refresh=True), folder)
@@ -458,7 +475,7 @@ def _brief(text: str, chars: int) -> str:
 
 
 def describe_result(name: str, receipts: list[tuple[str, dict[str, Any], Receipt]], notes: list[str], error: str,
-                    early_chars: int = 600) -> str:
+                    early_chars: int = 600, verified: bool | None = None, evidence: str = "") -> str:
     """The reply to the model: each expanded call with its real receipt (the last one in full, earlier ones cut to
     ``early_chars``: their refs are stale after the later steps anyway), then the planner's notes."""
     head = f"macro {name}: {len(receipts)} call(s)" + (f", stopped at an error ({error})" if error else ", all ok")
@@ -466,5 +483,7 @@ def describe_result(name: str, receipts: list[tuple[str, dict[str, Any], Receipt
     for i, (tool, args, receipt) in enumerate(receipts, 1):
         text = receipt.text if i == len(receipts) else _brief(receipt.text, early_chars)
         parts.append(f"[{i}] {tool} {json.dumps(args, ensure_ascii=False)}\n{text}")
+    if not error and evidence:
+        parts.append(f"verified: {'true' if verified else 'false'} - {evidence}")
     parts.extend(f"note: {n}" for n in notes)
     return "\n".join(parts)

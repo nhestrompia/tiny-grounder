@@ -1,0 +1,237 @@
+"""Postconditions for the planner macros: after a macro runs, the planner checks its effect in the app with
+tiny-grounder's own reads (receipt readback, find, snapshot, read_text) and reports ``verified`` with evidence.
+
+A small model cannot tell from the transcript whether a goal is met (docs/planner-cascade.md), so the session lets
+``done`` with ``completed`` through after a macro only when that macro was verified; an unverified result goes back
+to the model with the evidence. A check returns ``(True, evidence)``, ``(False, evidence)``, or ``(None, "")`` for a
+macro with nothing to check (read_rows_answer answers rather than changes).
+
+Every check uses existing tiny-grounder calls only, and reads what the app shows now:
+
+| macro | postcondition |
+|---|---|
+| save_file | the window title has no unsaved marker ("Edited", a leading "*") and no save panel is open |
+| save_as, open_file | the window title or document URL names the file |
+| rename_item | find(new name) has an exact match; find(old name) has none |
+| replace_all_text | the act's readback.value (or read_text on Windows) equals the text |
+| append_text | readback.value (or read_text) ends with the text |
+| menu_path, context_menu_pick, click_labels | the receipt reports a change (state_changes, record_diff, an opened window, a readback) |
+| copy_paste | the paste target's readback contains the copied text (or, for files, find(file) in the target) |
+| find_replace_all | read_text no longer holds the old word and holds the new one |
+| replace_in_text | read_text holds the new text |
+| copy_into_folder | find(file name) in the destination folder has an exact match |
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+from typing import Any, Awaitable, Callable
+
+from ..client import Receipt
+from .macros import WINDOWS, MacroContext, elements_of, norm_label
+
+Check = Callable[[MacroContext, dict[str, Any]], Awaitable[tuple[bool | None, str]]]
+EDITED_RE = re.compile(r"(^\*|\bEdited\b|\bunsaved\b|•)", re.IGNORECASE)
+
+
+def flat(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text or "").replace("\r", "")).strip()
+
+
+def readback_value(receipt: Receipt | None) -> str | None:
+    if receipt is None:
+        return None
+    values = [r.get("value") for r in receipt.readback if isinstance(r.get("value"), str)]
+    if values:
+        return values[-1]
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    for key in ("text", "content", "value"):
+        if isinstance(data.get(key), str):
+            return data[key]
+    return None
+
+
+def changed(receipt: Receipt | None) -> str:
+    """Evidence that an act changed something, or '' when the receipt reports nothing."""
+    if receipt is None or not receipt.ok:
+        return ""
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    if data.get("state_changes"):
+        kinds = [str(c.get("type", "change")) for c in data["state_changes"] if isinstance(c, dict)]
+        return "state_changes: " + ", ".join(kinds[:3] or ["change"])
+    diff = data.get("record_diff")
+    if isinstance(diff, dict) and diff.get("changed"):
+        return "record_diff changed"
+    for step in data.get("steps") or []:
+        if isinstance(step, dict) and step.get("opened"):
+            return "opened " + ", ".join(str(o.get("target") or o.get("window") or "") for o in step["opened"] if isinstance(o, dict))
+    if receipt.readback:
+        return f"readback {flat(readback_value(receipt))[:80]!r}" if readback_value(receipt) else "readback present"
+    return ""
+
+
+def title_of(receipt: Receipt | None) -> tuple[str, str]:
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    return str(surf.get("title") or data.get("title") or ""), str(surf.get("document") or data.get("document") or "")
+
+
+async def fresh(ctx: MacroContext) -> Receipt | None:
+    await ctx.run("snapshot", {}, stop_on_error=False)
+    return ctx.last
+
+
+async def found(ctx: MacroContext, text: str) -> bool:
+    receipt = await ctx.run("find", {"text": text}, stop_on_error=False)
+    want = norm_label(text)
+    return any(norm_label(e.get("label", e.get("name", ""))) == want for e in elements_of(receipt))
+
+
+async def editor_text(ctx: MacroContext, ref: str | None) -> str | None:
+    """The editor's text now: the typing step's readback (authoritative), else the latest act readback, else
+    (Windows, where readback can echo doubled text) an act read_text on the ref."""
+    value = readback_value(ctx.memo.get("typed")) if ctx.memo.get("typed") is not None else readback_value(ctx.last)
+    if value is not None and ctx.platform != WINDOWS:
+        return value
+    if ctx.platform == WINDOWS:
+        step: dict[str, Any] = {"op": "read_text"}
+        if ref:
+            step["ref"] = ref
+        receipt = await ctx.run("act", {"actions": [step]}, stop_on_error=False)
+        return readback_value(receipt) if receipt.ok else value
+    return value
+
+
+# ---------------------------------------------------------------- per-macro checks
+
+
+async def v_save(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    receipt = await fresh(ctx)
+    title, doc = title_of(receipt)
+    panel = [e for e in elements_of(receipt) if "button" in str(e.get("role", "")).casefold()
+             and norm_label(e.get("label", "")) in ("save", "don't save", "dont save")]
+    if panel:
+        return False, f"a save panel or prompt is open (window {title!r}); the document is not saved yet"
+    if not title:
+        return False, "the window title could not be read"
+    if EDITED_RE.search(title):
+        return False, f"the window title {title!r} still shows unsaved changes"
+    return True, f"window title {title!r} shows no unsaved changes" + (f"; document {doc}" if doc else "")
+
+
+async def v_named_file(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    name = posixpath.basename(a["path"].replace("\\", "/").rstrip("/"))
+    receipt = await fresh(ctx)
+    title, doc = title_of(receipt)
+    stem = norm_label(name.rsplit(".", 1)[0])
+    hay = norm_label(title + " " + doc.replace("%20", " "))
+    if norm_label(name) in hay or (stem and stem in norm_label(title)):
+        return True, f"window title {title!r}" + (f", document {doc}" if doc else "") + f" names {name}"
+    return False, f"window title {title!r}" + (f", document {doc}" if doc else "") + f" does not name {name}"
+
+
+async def v_rename(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    new, old = a["name"], ctx.memo.get("old", "")
+    if not await found(ctx, new):
+        return False, f"find({new!r}) found no item with exactly that name"
+    if old and norm_label(old) != norm_label(new) and await found(ctx, old):
+        return False, f"{new!r} is present but {old!r} is still listed"
+    return True, f"find({new!r}) matches" + (f" and {old!r} is gone" if old else "")
+
+
+async def v_replace_all(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    text = await editor_text(ctx, a.get("ref"))
+    if text is None:
+        return False, "no readback of the editor's text to check"
+    if flat(text) == flat(a["text"]):
+        return True, f"readback equals the text ({len(flat(text))} characters)"
+    return False, f"readback is {flat(text)[:120]!r}, not the requested text"
+
+
+async def v_append(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    text = await editor_text(ctx, a.get("ref"))
+    if text is None:
+        return False, "no readback of the editor's text to check"
+    if flat(text).endswith(flat(a["text"])):
+        return True, f"readback ends with the added text ({len(flat(text))} characters in all)"
+    return False, f"readback ends with {flat(text)[-120:]!r}, not the added text"
+
+
+async def v_changed(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    evidence = changed(ctx.last)
+    if evidence:
+        return True, evidence
+    return False, "unverified: the receipt reports no change; check the app before calling done"
+
+
+async def v_context_menu(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    option = a.get("option")
+    if option:
+        value = readback_value(ctx.last)
+        if value is not None and norm_label(value) == norm_label(option):
+            return True, f"readback value is {value!r}"
+    return await v_changed(ctx, a)
+
+
+async def v_copy_paste(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    source = ctx.memo.get("source_text", "")
+    if a.get("select_all", True) is False and source:  # a file or item: it must now be listed in the target
+        if await found(ctx, source):
+            return True, f"find({source!r}) matches in the target"
+        return False, f"find({source!r}) found nothing in the target"
+    value = readback_value(ctx.last)
+    if value is None:
+        return False, "the paste receipt has no readback of the target; read the target before calling done"
+    if source and flat(source) not in flat(value):
+        return False, f"target readback {flat(value)[:120]!r} does not contain the copied text"
+    if not flat(value):
+        return False, "the target is empty after the paste"
+    return True, f"target readback {flat(value)[:80]!r}" + (" contains the copied text" if source else "")
+
+
+async def v_find_replace(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    text = await editor_text(ctx, None)
+    if text is None:
+        return False, "read_text gave no editor text to check"
+    old, new = a["find"], a["replace"]
+    if re.search(rf"\b{re.escape(old)}\b", text) or new not in text:
+        return False, f"the text still holds {old!r} or lacks {new!r}"
+    return True, f"read_text: no {old!r} left, {new!r} present"
+
+
+async def v_replace_in_text(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    text = await editor_text(ctx, a.get("ref"))
+    if text is None:
+        return False, "read_text gave no editor text to check"
+    if flat(a["text"]) in flat(text):
+        return True, "read_text holds the new text"
+    return False, f"read_text is {flat(text)[:120]!r}, without the new text"
+
+
+async def v_copy_into(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    name = ctx.memo.get("file", "")
+    if not name:
+        return False, "the copied file's name was not known; check the destination listing"
+    if await found(ctx, name):
+        return True, f"find({name!r}) matches in {' > '.join(a['folders'])}"
+    return False, f"find({name!r}) found nothing in the destination"
+
+
+async def v_none(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    return None, ""
+
+
+CHECKS: dict[str, Check] = {
+    "save_file": v_save, "save_as": v_named_file, "open_file": v_named_file, "menu_path": v_changed,
+    "rename_item": v_rename, "copy_paste": v_copy_paste, "replace_all_text": v_replace_all, "append_text": v_append,
+    "context_menu_pick": v_context_menu, "click_labels": v_changed, "read_rows_answer": v_none,
+    "find_replace_all": v_find_replace, "replace_in_text": v_replace_in_text, "copy_into_folder": v_copy_into,
+}
+
+
+async def verify(name: str, ctx: MacroContext, args: dict[str, Any]) -> tuple[bool | None, str]:
+    check = CHECKS.get(name, v_none)
+    try:
+        return await check(ctx, args)
+    except Exception as exc:  # a check must never break the run; it just cannot vouch for the result
+        return False, f"the check could not run ({type(exc).__name__}: {exc})"

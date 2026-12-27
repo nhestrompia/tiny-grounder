@@ -6,3 +6,4 @@
 - Notes text goes in the notes field under the title, or through Edit Details (the info button).
 - Priority or flag: context_menu_pick(ref=<reminder row>, item="Priority", option="High") (Low, Medium, None).
 - Traps: a listing bumps the revision, so refs read before it are stale; re-read them. Fill only placeholders you need.
+- Check: find(text=<title>) shows the reminder row; a property shows in the readback of select_option.

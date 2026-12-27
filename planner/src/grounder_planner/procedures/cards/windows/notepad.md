@@ -5,3 +5,4 @@
 - One line: replace_in_text(ref, find=<exact old line>, text=<new line>, save=true).
 - Save: save_file (CTRL+S). New name: save_as(path).
 - Traps: ref-less type can echo doubled text in focus_readback; check with read_text. Never send BACKSPACE chains.
+- Check: read_text shows the new text; after CTRL+S the title has no leading "*".

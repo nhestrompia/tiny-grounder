@@ -10,3 +10,4 @@
 - New folder: CMD+SHIFT+N, then ref-less type the name with submit=true. Move to Trash: CMD+DELETE on the row.
 - Traps: two windows can share a title, so use the exact listed target; double-clicking opens the file.
 - Finish with done {"completed": true} once the receipt shows the change.
+- Check: find(text=<new name>) has an exact match and the old name is gone; copies show in the target window.

@@ -7,3 +7,4 @@
 - Default length is one hour; change it with the end time field.
 - Traps: new events go to the default calendar unless you change the popup; drag and click_at need a fresh
   full-window screenshot first.
+- Check: find(text=<event title>) shows the event; its inspector fields read back the times and location.

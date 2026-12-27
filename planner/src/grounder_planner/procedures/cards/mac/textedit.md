@@ -9,3 +9,4 @@
 - Settings: CMD+COMMA; the New Document tab has the Plain text / Rich text choices (set_checked on the radio ref).
 - Select one line: focus the area, CMD+UP for the start, SHIFT+CMD+RIGHT to the line end, then CMD+C.
 - Traps: type with replace=true wipes the whole document; never retype copied text, paste it.
+- Check: the act's readback.value equals or ends with the text; after a save the title has no "Edited".

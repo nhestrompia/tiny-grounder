@@ -4,3 +4,4 @@
   still editing, press ENTER.
 - An empty shortcut needs no actions; it is saved once named.
 - Traps: the first type can time out while the editor opens; find the name field again instead of repeating blindly.
+- Check: find(text=<shortcut name>) has an exact match (the editor title or the shortcut tile).

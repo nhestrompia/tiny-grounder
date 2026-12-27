@@ -22,6 +22,7 @@ from .conventions import PROMPT_VERSION, conventions_for
 from .history import window_messages
 from .platforms import detect_desktop_os, surface_label
 from .procedures import cards as proc_cards
+from .procedures.postconditions import verify as verify_macro
 from .procedures.macros import BY_NAME as MACROS_BY_NAME, MacroContext, MacroStop, describe_result, macros_for, platform_key
 from .providers.base import Provider, ProviderError, ProviderTurn, ToolCall
 
@@ -146,6 +147,7 @@ class Limits:
     history_window: int = 0  # plain arm: keep this many latest receipts in full, stub older ones (0 = full history)
     stub_chars: int = 120
     procedures: bool = False  # plain arm: per-app procedure cards in the prompt plus the planner-run macro tools
+    postconditions: bool = True  # with procedures: check each macro's effect and refuse done completed while unverified
 
 
 @dataclass
@@ -178,6 +180,11 @@ class SessionResult:
     rejections_by_code: dict[str, int] = field(default_factory=dict)
     auto_calls: int = 0  # compact arm: planner-initiated observations (initial, refresh, recovery)
     handback: str = ""  # compact arm: the question (ask) or reason (stop) handed back to the user
+    macro_calls: int = 0  # plain arm with procedures: macros the model called (each expands to several calls)
+    macros_verified: int = 0  # ... whose postcondition check passed
+    macros_unverified: int = 0  # ... whose check failed or found no evidence
+    done_refused: int = 0  # done completed refused because the last macro was unverified
+    done_unverified: int = 0  # done completed let through after the refusal cap, still unverified
 
     @property
     def cache_hit_rate(self) -> float:
@@ -226,6 +233,7 @@ class PlannerSession:
         self.seen: dict[str, str] = {}
         self.state: tuple[str, Any] = ("", None)
         self.card_apps: set[str] = set()  # apps whose procedure card the model has already been given
+        self.unverified = ""  # evidence of the last macro whose postcondition did not hold ("" = none pending)
 
     def _gate_stops(self, where: str, turn: int) -> bool:
         if self.gate is None or not self.gate.should_stop():
@@ -395,6 +403,16 @@ class PlannerSession:
             self.trace.write("invalid_call", turn=result.turns, name=call.name, reason=reason)
             self._reply(call, call_id, f"Invalid tool call: {reason}")
             return "invalid"
+        if call.name == "done" and self.unverified and claims_completed(call.arguments):
+            if result.done_refused < DONE_REFUSAL_CAP:
+                result.done_refused += 1
+                self.trace.write("done_refused", turn=result.turns, args=call.arguments, evidence=self.unverified)
+                self._reply(call, call_id, DONE_REFUSED.format(evidence=self.unverified))
+                return "refused"
+            result.done_unverified += 1
+            self.trace.write("done_unverified", turn=result.turns, args=call.arguments, evidence=self.unverified)
+        if call.name == "act" and self.unverified:
+            self.unverified = ""  # the model acted again: the last effect is no longer the unverified macro
         send = call
         if call.name == "screenshot" and not getattr(self.provider, "accepts_images", False):
             # A text-only model gets nothing from an image: read the same surface's text with ocr instead.
@@ -521,13 +539,32 @@ class PlannerSession:
 
         ctx = MacroContext(platform_key(self.platform, self.resolve_desktop_os()), run_one)
         error = ""
+        verified: bool | None = None
+        evidence = ""
+        result.macro_calls += 1
         try:
             await macro.run(ctx, dict(call.arguments))
         except MacroStop as exc:
             error = str(exc) or "error"
+        if not error and self.limits.postconditions:
+            try:
+                verified, evidence = await verify_macro(call.name, ctx, dict(call.arguments))
+            except MacroStop as exc:  # the check's own call hit a transport fault or the stop gate
+                error = str(exc) or "error"
+        if not self.limits.postconditions:
+            pass  # ablation: no checks and no done gate
+        elif error:
+            self.unverified = f"{call.name} stopped at an error ({error})"
+        elif verified is True:
+            result.macros_verified += 1
+            self.unverified = ""
+        elif verified is False:
+            result.macros_unverified += 1
+            self.unverified = f"{call.name}: {evidence}"
         self.trace.write("macro", turn=result.turns, name=call.name, args=call.arguments, calls=len(ran), error=error,
-                         notes=ctx.notes)
-        content = truncate(describe_result(call.name, ran, ctx.notes, error), self.limits.result_chars) + "".join(cards)
+                         notes=ctx.notes, verified=verified, evidence=evidence)
+        content = truncate(describe_result(call.name, ran, ctx.notes, error, verified=verified, evidence=evidence),
+                           self.limits.result_chars) + "".join(cards)
         self.seen[key] = content
         self._reply(call, call.id, content)
         if error == "transport":
@@ -535,6 +572,20 @@ class PlannerSession:
         if error == "stopped":
             return "stopped"
         return "error" if error else "ok"
+
+
+DONE_REFUSAL_CAP = 2
+DONE_REFUSED = ("done was not sent: the last macro's result is not verified ({evidence}). Check the app with a read "
+                "(find, snapshot, read_text) or redo the step, then call done; if the goal cannot be met, call done "
+                "with blocked or not_found.")
+
+
+def claims_completed(args: dict[str, Any]) -> bool:
+    """A done that claims the goal is met by an action (not an answer, a refusal or a not-found)."""
+    res = args.get("result") if isinstance(args.get("result"), dict) else args
+    if not isinstance(res, dict):
+        return True
+    return not ({"answered", "answer", "blocked", "not_found"} & set(res))
 
 
 def done_answer(receipt: Receipt, args: dict[str, Any]) -> Any:

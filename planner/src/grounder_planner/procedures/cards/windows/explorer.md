@@ -6,3 +6,4 @@
 - Open a folder: click its row, then ENTER. Up one level: ALT+UP.
 - New folder: act new_folder with the name. Several files: select_files with their names.
 - Traps: a listing bumps the revision, so re-read refs after it; a snapshot that reports omitted rows needs read_rows.
+- Check: find(text=<name>) has an exact match where the file should be, and the old name is gone.

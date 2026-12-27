@@ -48,6 +48,11 @@ def test_cards_are_short_and_name_only_known_tools():
             assert word in tool_words, f"{card.platform}/{card.app} names unknown macro {word}"
 
 
+def test_every_card_says_how_to_check_the_result():
+    for card in cards.all_cards():
+        assert any(line.startswith("- Check:") for line in card.text.splitlines()), f"{card.platform}/{card.app}"
+
+
 def test_every_alias_has_a_card():
     for platform, apps in cards.ALIASES.items():
         for app in apps:
@@ -319,17 +324,20 @@ async def test_session_runs_a_macro_as_real_calls(tmp_path):
     turns = [("snapshot", {}), ("rename_item", {"ref": "ax-finder:r1:f4", "name": "agenda-final.txt"}),
              ("done", {"result": {"completed": True}})]
     result, provider, events, state = await run_session(turns, tmp_path)
-    assert result.outcome == "done" and result.calls == 3 and result.invalid_calls == 0
+    # snapshot, the expanded act, the postcondition's find of the new name; then the refused done (the fake
+    # renames only with the Windows rename op, so the Mac inline rename stays unverified)
+    assert result.calls == 3 and result.invalid_calls == 0 and result.done_refused == 1
     assert state["revision"] == 2  # the expanded act reached the server
     start = events[0]
     assert start["procedures"] is True and start["cards"] == ["finder"]
     assert "rename_item" in start["tools"] and "# Finder card" in start["system_prompt"]
     expanded = [e for e in events if e["type"] == "call" and e.get("macro") == "rename_item"]
-    assert len(expanded) == 1 and expanded[0]["name"] == "act"
+    assert [e["name"] for e in expanded] == ["act", "find"]
     assert expanded[0]["args"]["actions"][0] == {"op": "type", "ref": "ax-finder:r1:f4", "text": "agenda-final.txt",
                                                  "replace": True, "submit": True}
     reply = [m for m in provider.prompts[2] if m["role"] == "tool"][-1]["content"]
-    assert reply.startswith("macro rename_item: 1 call(s), all ok") and '"kind": "act"' in reply
+    assert reply.startswith("macro rename_item: 2 call(s), all ok") and '"kind": "act"' in reply
+    assert "verified: false" in reply
 
 
 async def test_session_rejects_bad_macro_args_and_repeats(tmp_path):
@@ -337,7 +345,7 @@ async def test_session_rejects_bad_macro_args_and_repeats(tmp_path):
              ("done", {"result": {"completed": True}})]
     result, provider, events, _ = await run_session(turns, tmp_path)
     assert result.invalid_calls == 1 and result.repeats == 0  # the second save runs in a new state (revision bumped)
-    assert result.calls == 3
+    assert result.calls == 4 and result.macro_calls == 2  # each save: the act plus the postcondition's snapshot
 
 
 async def test_procedures_off_offers_no_macros_or_cards(tmp_path):
@@ -369,3 +377,122 @@ async def test_save_as_never_types_into_the_document_area():
     calls, ctx, error = await run_macro("save_as", {"path": "/u/x/new.rtf"},
                                         lambda t, a: answer(t, a, fields=(doc,)) if t == "snapshot" else ok(t, a))
     assert error == "not_found" and all(s.get("ref") != doc["ref"] for c in calls if c[0] == "act" for s in steps(c))
+
+
+# ---------------------------------------------------------------- postconditions
+
+from grounder_planner.procedures.postconditions import CHECKS, verify  # noqa: E402
+
+
+async def check(name, args, answer, platform="macos", memo=None, last=None):
+    script = Script(answer)
+    ctx = MacroContext(platform, script)
+    ctx.memo.update(memo or {})
+    ctx.last = parse_receipt("act", last) if last else None
+    return (await verify(name, ctx, args)), script.calls
+
+
+def test_every_macro_declares_a_postcondition():
+    assert set(CHECKS) == set(BY_NAME)
+
+
+async def test_rename_needs_the_new_name_and_not_the_old():
+    rows = {"new.txt": [{"ref": "ax-f:r3:f1", "label": "new.txt"}], "old.txt": []}
+    (ok_, ev), calls = await check("rename_item", {"ref": "ax-f:r2:f1", "name": "new.txt"},
+                                   lambda t, a: env("find", {"matches": rows[a["text"]]}), memo={"old": "old.txt"})
+    assert ok_ is True and [c[1]["text"] for c in calls] == ["new.txt", "old.txt"]
+    rows["old.txt"] = [{"ref": "ax-f:r3:f2", "label": "old.txt"}]
+    (ok_, ev), _ = await check("rename_item", {"ref": "ax-f:r2:f1", "name": "new.txt"},
+                               lambda t, a: env("find", {"matches": rows[a["text"]]}), memo={"old": "old.txt"})
+    assert ok_ is False and "still listed" in ev
+    (ok_, ev), _ = await check("rename_item", {"ref": "x", "name": "nope.txt"}, lambda t, a: env("find", {"matches": []}))
+    assert ok_ is False
+
+
+async def test_text_checks_use_the_typing_readback():
+    typed = parse_receipt("act", json.dumps({"surface": "ax-n", "revision": 3, "kind": "act",
+                                             "data": {"readback": {"value": "first line\nsecond line"}}}))
+    script = Script(ok)
+    ctx = MacroContext("macos", script)
+    ctx.memo["typed"] = typed
+    assert (await verify("append_text", ctx, {"ref": "r", "text": "second line"}))[0] is True
+    assert (await verify("append_text", ctx, {"ref": "r", "text": "third"}))[0] is False
+    assert (await verify("replace_all_text", ctx, {"ref": "r", "text": "first line second line"}))[0] is True
+    assert not script.calls  # readback is authoritative on the Mac: no extra read
+
+
+async def test_windows_text_checks_read_text():
+    def answer(tool, args):
+        return env("act", {"readback": {"value": "a juniper b juniper"}})
+    (ok_, ev), calls = await check("find_replace_all", {"find": "cedar", "replace": "juniper"}, answer, platform="windows")
+    assert ok_ is True and calls[0][1]["actions"][0]["op"] == "read_text"
+    (ok_, _), _ = await check("find_replace_all", {"find": "juniper", "replace": "oak"}, answer, platform="windows")
+    assert ok_ is False
+
+
+async def test_menu_is_unverified_without_a_reported_change():
+    (ok_, ev), _ = await check("menu_path", {"path": ["View", "x"]}, ok, last=env("act", {"status": "completed"}))
+    assert ok_ is False and ev.startswith("unverified")
+    (ok_, ev), _ = await check("menu_path", {"path": ["View", "x"]}, ok,
+                               last=env("act", {"state_changes": [{"type": "view_changed"}]}))
+    assert ok_ is True and "view_changed" in ev
+
+
+async def test_save_checks_the_title_and_open_panels():
+    def snap(title, controls=()):
+        return lambda t, a: json.dumps({"surface": "ax-t", "revision": 5, "kind": "snapshot",
+                                        "data": {"surface": {"title": title}, "other_controls": list(controls)}})
+    assert (await check("save_file", {}, snap("note.rtf")))[0][0] is True
+    assert (await check("save_file", {}, snap("note.rtf — Edited")))[0][0] is False
+    assert (await check("save_file", {}, snap("*ledger.txt - Notepad"), platform="windows"))[0][0] is False
+    panel = [{"ref": "ax-t:r5:b", "role": "button", "label": "Save"}]
+    assert (await check("save_file", {}, snap("Untitled", panel)))[0][0] is False
+    assert (await check("save_as", {"path": "/a/b/out.rtf"}, snap("out.rtf")))[0][0] is True
+    assert (await check("save_as", {"path": "/a/b/out.rtf"}, snap("Untitled")))[0][0] is False
+
+
+async def test_copy_paste_checks_the_target_readback():
+    paste = env("act", {"readback": {"value": "the copied text"}})
+    assert (await check("copy_paste", {}, ok, memo={"source_text": "the copied text"}, last=paste))[0][0] is True
+    assert (await check("copy_paste", {}, ok, memo={"source_text": "other"}, last=paste))[0][0] is False
+    assert (await check("copy_paste", {}, ok, last=env("act", {})))[0][0] is False
+
+
+async def test_unverified_macro_blocks_done_completed(tmp_path):
+    # Mac rename types inline; the fake only renames with the rename op, so find(new name) fails: unverified
+    turns = [("snapshot", {}), ("rename_item", {"ref": "ax-finder:r1:f4", "name": "agenda-final.txt"}),
+             ("done", {"result": {"completed": True}}), ("done", {"result": {"completed": True}}),
+             ("done", {"result": {"completed": True}})]
+    result, provider, events, _ = await run_session(turns, tmp_path)
+    assert result.macros_unverified == 1 and result.done_refused == 2 and result.done_unverified == 1
+    assert result.outcome == "done"
+    refusal = [m for m in provider.prompts[3] if m["role"] == "tool"][-1]["content"]
+    assert refusal.startswith("done was not sent") and "agenda-final.txt" in refusal
+    macro_reply = [m for m in provider.prompts[2] if m["role"] == "tool"][-1]["content"]
+    assert "verified: false" in macro_reply
+
+
+async def test_unverified_macro_still_allows_blocked(tmp_path):
+    turns = [("snapshot", {}), ("rename_item", {"ref": "ax-finder:r1:f4", "name": "agenda-final.txt"}),
+             ("done", {"result": {"blocked": "could not rename"}})]
+    result, _, _, _ = await run_session(turns, tmp_path)
+    assert result.done_refused == 0 and result.outcome == "done"
+
+
+async def test_verified_macro_lets_done_through(tmp_path):
+    provider = FakeProvider([("snapshot", {}), ("rename_item", {"ref": "ax-finder:r1:f4", "name": "agenda-final.txt"}),
+                             ("done", {"result": {"completed": True}})])
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        result = await PlannerSession(client, provider, "In File Explorer, rename it.", "desktop", Limits(procedures=True),
+                                      Trace(tmp_path / "t.jsonl"), desktop_os="windows").run()
+    assert result.macros_verified == 1 and result.done_refused == 0 and result.outcome == "done"
+
+
+async def test_postconditions_off_runs_no_checks_and_no_gate(tmp_path):
+    provider = FakeProvider([("snapshot", {}), ("rename_item", {"ref": "ax-finder:r1:f4", "name": "agenda-final.txt"}),
+                             ("done", {"result": {"completed": True}})])
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        result = await PlannerSession(client, provider, "In Finder, rename it.", "desktop",
+                                      Limits(procedures=True, postconditions=False), Trace(tmp_path / "t.jsonl"),
+                                      desktop_os="macos").run()
+    assert result.calls == 3 and result.done_refused == 0 and result.macros_unverified == 0 and result.outcome == "done"

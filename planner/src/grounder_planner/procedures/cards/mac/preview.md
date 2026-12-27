@@ -6,3 +6,4 @@
   stroke colour. Click the shape you want, then save_file.
 - Menu labels must be exact; menu_path adds a missing "…" for you.
 - Traps: markup needs a fresh screenshot before any click_at or drag; the file panel follows next_call (CMD+SHIFT+G).
+- Check: after save_file the title has no "Edited"; an export shows the new file name in the panel's receipt.
