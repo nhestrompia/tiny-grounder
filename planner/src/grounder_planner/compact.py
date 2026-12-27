@@ -969,10 +969,20 @@ class CompactSession(PlannerSession):
             step = await auto("act", {"actions": [{"op": "key", "chord": "CTRL+L"}, {"op": "type", "text": dest},
                                                   {"op": "key", "chord": "ENTER"}, {"op": "wait", "ms": 1000}]},
                               f"go to {dest}")
-            if step is None or not step.ok or norm(state.current_folder) != norm(dest):
+            def arrived() -> bool:
+                # uia's current_folder can keep the launch folder after an address-bar jump; the window title
+                # ("October - File Explorer") names the folder now shown
+                if norm(state.current_folder) == norm(dest):
+                    return True
+                if norm(state.title).startswith(norm(folders[-1]) + " - "):
+                    state.current_folder = dest
+                    return True
+                return False
+
+            if step is None or not step.ok or not arrived():
                 if "snapshot" in self.client.tools:
                     await auto("snapshot", {}, f"check the folder after going to {dest}")
-            if norm(state.current_folder) != norm(dest):
+            if not arrived():
                 state.add_effect(Effect(state.step, summary, "failed",
                                         f"{name} is on the clipboard, but the window did not reach {dest} (it shows "
                                         f"{state.current_folder or 'another folder'}); open the destination, then "
@@ -1015,8 +1025,14 @@ class CompactSession(PlannerSession):
 
         async def listed_here() -> bool | None:
             """Whether the folder now shown lists the item (read from its Items View rows); None if unreadable."""
-            handle = next((h for h, c in state.collections.items() if c.get("surface") == state.surface
-                           and "items view" in norm(str(c.get("name") or ""))), None)
+            def items_view() -> str | None:
+                return next((h for h, c in state.collections.items() if c.get("surface") == state.surface
+                             and "items view" in norm(str(c.get("name") or ""))), None)
+
+            handle = items_view()
+            if handle is None and "snapshot" in self.client.tools:  # an empty folder lists no Items View until a paste
+                await auto("snapshot", {"budget": 1500}, f"list {dest_folders[-1]} after pasting")
+                handle = items_view()
             if handle is None or "read_rows" not in self.client.tools:
                 return None
             rows = await auto("read_rows", {"collection": handle}, f"check {dest_folders[-1]} lists {name}")

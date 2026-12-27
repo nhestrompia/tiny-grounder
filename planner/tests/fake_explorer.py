@@ -17,7 +17,8 @@ STATE: dict[str, Any] = {"revision": 1, "folder": ROOT, "selected": [], "clipboa
 def env(kind: str, data: dict) -> str:
     title = STATE["folder"].rsplit("\\", 1)[-1] + " - File Explorer"
     return json.dumps({"surface": "uia-5", "revision": STATE["revision"], "kind": kind, "data": {
-        "surface": {"id": "uia-5", "adapter": "uia", "title": title}, "current_folder": STATE["folder"], **data}})
+        "surface": {"id": "uia-5", "adapter": "uia", "title": title},
+        "current_folder": ROOT, **data}})  # uia keeps the launch folder here after an address-bar jump; the title moves
 
 
 def listing() -> dict:
