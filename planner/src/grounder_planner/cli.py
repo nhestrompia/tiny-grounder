@@ -94,8 +94,14 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            arm = args.arm or ("cascade" if cfg.planner.mode == "cascade" else cfg.planner.arm)
-            if arm == "cascade":
+            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills") else cfg.planner.arm)
+            if arm == "skills":
+                from .skills_session import SkillsSession
+
+                session = SkillsSession(client, provider, args.goal, platform, limits, trace,
+                                        include_instructions=cfg.planner.include_server_instructions,
+                                        desktop_os=desktop_os, max_elements=cfg.planner.max_elements)
+            elif arm == "cascade":
                 from .cascade import CascadeSession, CascadeSettings, build_scorers
 
                 verifier, router = build_scorers(cfg)
@@ -339,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
-    run.add_argument("--arm", choices=("plain", "compact", "cascade"), default="", help="override planner.arm / planner.mode")
+    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills"), default="", help="override planner.arm / planner.mode")
     run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     conv = sub.add_parser("converse", help="run a multi-turn session spec (utterances and timing hooks)")

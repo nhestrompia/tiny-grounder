@@ -188,6 +188,11 @@ class SessionResult:
     done_refused: int = 0  # done completed refused because the last macro was unverified
     done_unverified: int = 0  # done completed let through after the refusal cap, still unverified
     text_calls: int = 0  # tool calls recovered from the model's text (limits.text_calls)
+    skill_calls: int = 0  # skills mode: skills the planner ran for the model
+    skills_verified: int = 0  # ... whose postcondition held
+    skills_unverified: int = 0  # ... that ran but whose postcondition did not hold
+    skills_failed: int = 0  # ... that failed (refused, not found, ambiguous, an error)
+    skill_sequence: list[str] = field(default_factory=list)  # skills mode: the skills chosen, in order (finish too)
 
     @property
     def cache_hit_rate(self) -> float:

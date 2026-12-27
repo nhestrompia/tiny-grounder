@@ -1,0 +1,241 @@
+"""Shared steps and reads for the skill bodies: element and editor lookup, text reads, window switching.
+
+Everything here is a tiny-grounder call or a reading of its receipts; nothing names an app, a file or a task.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ..client import Receipt
+from ..procedures.macros import elem_label, elements_of, norm_label, node_of, open_destination
+from ..procedures.postconditions import flat, readback_value
+from .base import SkillContext, SkillStop
+from .ranker import INPUT_ROLES, has, role_of
+
+EDITOR_ROLES = ("text area", "textarea", "document", "edit", "text view", "textview", "editor")
+
+
+def data_of(receipt: Receipt | None) -> dict[str, Any]:
+    return receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+
+
+def window_title(receipt: Receipt | None) -> str:
+    data = data_of(receipt)
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
+    return str(surf.get("title") or data.get("title") or post.get("title") or "")
+
+
+def current_title(ctx: SkillContext) -> str:
+    return window_title(ctx.last) or (getattr(ctx.state, "title", "") if ctx.state is not None else "")
+
+
+def is_editor(e: dict[str, Any]) -> bool:
+    role = role_of(e)
+    label = norm_label(elem_label(e))
+    return has(role, EDITOR_ROLES) or (has(role, INPUT_ROLES) and ("editor" in label or "document" in label))
+
+
+def pick_editor(elements: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The window's main text editor: a text area or document; of several, the one holding the most text."""
+    editors = [e for e in elements if is_editor(e)]
+    if not editors:
+        editors = [e for e in elements if has(role_of(e), INPUT_ROLES) and "search" not in norm_label(elem_label(e))]
+    if not editors:
+        return None
+    return max(editors, key=lambda e: len(str(e.get("value") or "")))
+
+
+async def editor(ctx: SkillContext, target: str | None) -> dict[str, Any] | None:
+    """The element a text skill writes to: the named field, else the main editor (None: type at the focus)."""
+    if target:
+        return await ctx.resolve(target, "field")
+    found = pick_editor(elements_of(ctx.last)) if ctx.last is not None else None
+    if found is None:
+        snap = await ctx.run("snapshot", {}, stop_on_error=False)
+        found = pick_editor(elements_of(snap)) if snap.ok else None
+    return found
+
+
+def value_of(receipt: Receipt | None, ref: str = "") -> str | None:
+    """The text a receipt reports for ``ref`` (readback, a read_text result, or the element's value)."""
+    if receipt is None:
+        return None
+    data = data_of(receipt)
+    for step in data.get("steps") or []:
+        if isinstance(step, dict) and isinstance(step.get("text"), str):
+            return step["text"]
+    value = readback_value(receipt)
+    if value is not None:
+        return value
+    if ref:
+        for change in data.get("state_changes") or []:  # macOS: {"ref", "changes": {"value": {"after": ...}}}
+            if isinstance(change, dict) and node_of(str(change.get("ref") or "")) == node_of(ref):
+                after = ((change.get("changes") or {}).get("value") or {}).get("after")
+                if isinstance(after, str):
+                    return after
+        focus = data.get("focus") if isinstance(data.get("focus"), dict) else {}
+        if node_of(str(focus.get("ref") or "")) == node_of(ref) and isinstance(focus.get("value"), str):
+            return focus["value"]
+        for e in elements_of(receipt):
+            if node_of(e.get("ref", "")) == node_of(ref) and isinstance(e.get("value"), str):
+                return e["value"]
+    return None
+
+
+async def read_text(ctx: SkillContext, el: dict[str, Any] | None) -> str | None:
+    """An editor's text now. ``read_text`` is an act op (Windows editors, and whatever else serves it); a macOS
+    element's AX value is the fallback. Logged as read evidence."""
+    step: dict[str, Any] = {"op": "read_text"}
+    if el is not None:
+        step["ref"] = el["ref"]
+    receipt = await ctx.run("act", {"actions": [step]}, stop_on_error=False)
+    text = value_of(receipt) if receipt.ok else None
+    if text is None and el is not None:
+        hits = await ctx.run("find", {"text": elem_label(el) or "text"}, stop_on_error=False)
+        text = next((str(e.get("value")) for e in elements_of(hits) if node_of(e.get("ref", "")) == node_of(el["ref"])
+                     and isinstance(e.get("value"), str)), None)
+        if text is None:
+            snap = await ctx.run("snapshot", {}, stop_on_error=False)
+            text = value_of(snap, el["ref"])
+        if text is None and isinstance(el.get("value"), str):
+            text = el["value"]
+    if text is not None:
+        ctx.read(text)
+    return text
+
+
+async def field_value(ctx: SkillContext, typed: Receipt | None, ref: str) -> str | None:
+    """A field's text after typing: the act's own report, else the element's value in a fresh snapshot."""
+    value = value_of(typed, ref)
+    if value is None and ref:
+        snap = await ctx.run("snapshot", {}, stop_on_error=False)
+        value = value_of(snap, ref) if snap.ok else None
+    return value
+
+
+def lines_of(text: str) -> list[str]:
+    return [line for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+
+
+async def switch_to(ctx: SkillContext, app: str, window: str = "") -> Receipt:
+    """Raise an app or one of its windows. A window is matched to the open windows the receipts list: exactly, else
+    the one title that contains it; several candidates are refused (a decoy window looks like the target)."""
+    titles = dict(ctx.window_targets)
+    want = window or ""
+    if want and titles:
+        exact = [t for t in titles if norm_label(t) == norm_label(want)]
+        part = [t for t in titles if norm_label(want) in norm_label(t)]
+        pool = exact or part
+        if len(pool) > 1:
+            raise SkillStop("ambiguous", f"{len(pool)} open windows match {want!r}: "
+                            + ", ".join(repr(t) for t in pool[:5]), final=True)
+        if pool and titles.get(pool[0]):
+            receipt = await ctx.run("open", {"destination": titles[pool[0]]}, stop_on_error=False)
+            if receipt.ok:
+                return receipt
+    if want and app:
+        receipt = await ctx.run("open", {"destination": {"window": f"{app}::{want}"}}, stop_on_error=False)
+        if receipt.ok:
+            return receipt
+        receipt = await ctx.run("open", {"destination": f"{app}::{want}"}, stop_on_error=False)
+        if receipt.ok:
+            return receipt
+    target = app or want
+    receipt = await ctx.run("open", {"destination": open_destination(target)}, stop_on_error=False)
+    if not receipt.ok and not window and app:
+        receipt = await ctx.run("open", {"destination": app}, stop_on_error=False)
+    if not receipt.ok:
+        raise SkillStop(receipt.error_code or "open_failed", receipt.error_detail[:160])
+    return receipt
+
+
+async def found_exact(ctx: SkillContext, text: str, surface: str = "", kind: str = "item") -> list[dict[str, Any]]:
+    """Elements whose label (or value) equals ``text`` on a surface, the typing echo of a text field excluded."""
+    args: dict[str, Any] = {"text": text, "k": 20}
+    if surface:
+        args["surface"] = surface
+    receipt = await ctx.run("find", args, stop_on_error=False)
+    want = norm_label(text)
+    out = []
+    for e in elements_of(receipt):
+        if kind == "item" and has(role_of(e), INPUT_ROLES):
+            continue
+        if norm_label(elem_label(e)) == want or norm_label(str(e.get("value") or "")) == want:
+            out.append(e)
+    return out
+
+
+def same_text(a: str | None, b: str | None) -> bool:
+    return a is not None and b is not None and flat(a) == flat(b)
+
+
+def contains_text(hay: str | None, needle: str) -> bool:
+    return hay is not None and flat(needle) in flat(hay)
+
+
+def receipt_surface(ctx: SkillContext) -> str:
+    return ctx.last.surface if ctx.last is not None else ""
+
+
+def split_folders(destination: str) -> list[str]:
+    return [p for p in re.split(r"[\\/]+|\s*>\s*", destination.strip()) if p]
+
+
+async def listed(ctx: SkillContext, name: str, surface: str = "") -> bool:
+    """The item is listed now: an exact find match, else a row of the window's main list (File Explorer rows may
+    have no refs, and find's index can lag a listing)."""
+    try:
+        if await found_exact(ctx, name, surface):
+            return True
+    except SkillStop:
+        pass
+    cols = dict(getattr(ctx.state, "collections", {}) or {}) if ctx.state is not None else {}
+    here = surface or (ctx.last.surface if ctx.last is not None else "")
+    for handle, c in cols.items():
+        if c.get("surface") not in ("", here) or str(c.get("name", "")).casefold() in ("navigation pane", "sidebar"):
+            continue
+        try:
+            receipt = await ctx.run("read_rows", {"collection": handle}, stop_on_error=False)
+        except SkillStop:
+            continue
+        rows = data_of(receipt).get("rows") or []
+        cells = [str(c) for row in rows for c in (row if isinstance(row, list) else
+                                                  (row.get("cells") or {}).values() if isinstance(row, dict) else [row])]
+        if any(norm_label(c if isinstance(c, str) else str(c)) == norm_label(name) for c in cells):
+            return True
+    return False
+
+
+def transfer_verified(receipt: Receipt | None, name: str) -> bool:
+    """A Windows copy_files/move_files receipt lists the names its destination listing verified."""
+    result = data_of(receipt).get("result")
+    return isinstance(result, dict) and name in (result.get("verified") or [])
+
+
+def names_file(title: str, document: str, path: str) -> bool:
+    """The window title or document URL names the file: the full name, or its stem as a whole word when the title
+    shows no other extension for it ("out.png" is not "out.jpg"; "note.txt" is not "Notepad")."""
+    from urllib.parse import unquote
+
+    name = re.split(r"[\\/]", path.strip().rstrip("/\\"))[-1]
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    hay = norm_label(title + " " + unquote(document or ""))
+    if norm_label(name) and re.search(r"(?<![\w.-])" + re.escape(norm_label(name)) + r"(?![\w-])", hay):
+        return True
+    t = norm_label(title)
+    m = re.search(r"(?<![\w.-])" + re.escape(norm_label(stem)) + r"(?:\.(\w{1,5}))?(?![\w-])", t) if stem else None
+    return bool(m) and m.group(1) is None
+
+
+async def named_file_check(ctx: SkillContext, path: str) -> tuple[bool | None, str]:
+    snap = await ctx.run("snapshot", {}, stop_on_error=False)
+    data = data_of(snap)
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    title, doc = str(surf.get("title") or data.get("title") or ""), str(surf.get("document") or data.get("document") or "")
+    name = re.split(r"[\\/]", path.strip().rstrip("/\\"))[-1]
+    where = f"window title {title!r}" + (f", document {doc}" if doc else "")
+    if names_file(title, doc, path):
+        return True, f"{where} names {name}"
+    return False, f"{where} does not name {name}"

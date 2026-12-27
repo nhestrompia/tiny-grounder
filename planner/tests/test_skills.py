@@ -1,0 +1,496 @@
+"""Skill library: registry, element ranking, each skill's body and postcondition, and the skills-mode session."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mini_desktop import MiniDesktop, Window
+from planner_fakes import FakeProvider
+from grounder_planner.client import GrounderClient
+from grounder_planner.session import Limits, Trace
+from grounder_planner.skills import load
+from grounder_planner.skills.base import SkillContext, execute
+from grounder_planner.skills.ranker import DefaultRanker
+from grounder_planner.skills.registry import decision_schema
+from grounder_planner.skills_session import SkillsSession, answer_support, parse_decision
+from grounder_planner.state import CompactState
+
+HERE = Path(__file__).resolve().parent
+REG = load()
+
+
+def ctx_for(app: MiniDesktop, goal: str = "Task: do it.") -> SkillContext:
+    key = {"macos": "macos", "windows": "windows", "web": "web"}[app.platform]
+    state = CompactState(goal, "web" if key == "web" else "desktop")
+    state.desktop_os = "" if key == "web" else key
+    targets: dict[str, Any] = {}
+    for title in app.windows:
+        targets[title] = {"window": f"Finder::{title}"} if key == "macos" else f"uia-{title}"
+    targets[app.title] = {"window": f"Finder::{app.title}"} if key == "macos" else app.surface
+    return SkillContext(key, app, goal=goal, ranker=DefaultRanker(), state=state, window_targets=targets, settle_wait=0)
+
+
+async def run(name: str, args: dict[str, Any], app: MiniDesktop, goal: str = "Task: do it."):
+    ctx = ctx_for(app, goal)
+    return await execute(REG.get(name), ctx, args), ctx
+
+
+def acts(app: MiniDesktop) -> list[dict[str, Any]]:
+    return [s for tool, a in app.calls if tool == "act" for s in (a.get("actions") or [a.get("action")])]
+
+
+# ---------------------------------------------------------------- registry
+
+
+def test_registry_is_a_small_generic_library():
+    names = REG.names()
+    assert 15 <= len(names) <= 26 and len(set(names)) == len(names)
+    for skill in REG.by_name.values():
+        assert skill.description and len(skill.line()) < 260
+        assert skill.kind in ("act", "read", "terminal")
+        if skill.kind == "act":
+            assert skill.check is not None, f"{skill.name} has no postcondition"
+            assert skill.attempts
+        schema = skill.args_schema()
+        assert schema["required"] == list(skill.properties) and schema["additionalProperties"] is False
+        assert all(p in skill.properties for p in skill.required)
+
+
+def test_no_skill_takes_a_ref():
+    for skill in REG.by_name.values():
+        for key, spec in skill.properties.items():
+            assert "ref" not in key and "ref" not in spec.get("description", "").split(), skill.name
+
+
+def test_decision_schema_branches_and_flat_form():
+    skills = REG.for_platform("windows")
+    tree = decision_schema(skills)
+    consts = [b["properties"]["skill"]["const"] for b in tree["anyOf"]]
+    assert consts[-1] == "finish" and len(consts) == len(skills) + 1
+    flat = decision_schema(skills, flat=True)
+    assert "anyOf" not in flat and flat["properties"]["skill"]["enum"] == consts
+    assert "tag_item" not in consts  # per-app macros never appear as skills
+
+
+def test_platform_filtering():
+    web = {s.name for s in REG.for_platform("web")}
+    assert {"click", "type_into", "read_value", "read_rows", "select_option", "report_blocked", "ask_user"} <= web
+    assert "save_as" not in web and "open_app" not in web
+
+
+# ---------------------------------------------------------------- ranking
+
+
+def test_ranker_prefers_exact_and_dedupes_refs():
+    r = DefaultRanker()
+    cands = [{"type": "navigation", "text": "a.txt", "ref": "x:r1:1"}, {"type": "row", "text": "a.txt", "ref": "x:r1:1"},
+             {"type": "row", "text": "a.txt.bak", "ref": "x:r1:2"}]
+    res = r.rank("a.txt", cands, "item")
+    assert res.reason == "exact" and res.element["ref"] == "x:r1:1"
+
+
+def test_ranker_rejects_lookalikes_as_ambiguous():
+    r = DefaultRanker()
+    cands = [{"role": "row", "label": "budget-2024.txt", "ref": "u01:001"}, {"role": "row", "label": "budget-q3.txt", "ref": "u01:002"}]
+    res = r.rank("budget", cands, "item")
+    assert res.element is None and res.reason == "ambiguous" and len(res.candidates) == 2
+
+
+def test_ranker_ignores_the_search_field_echo_for_items():
+    r = DefaultRanker()
+    cands = [{"role": "textbox", "text": "quartz.txt", "ref": "a:r2:5"}, {"type": "row", "text": "quartz.txt", "ref": "a:r2:7"}]
+    assert r.rank("quartz.txt", cands, "item").element["ref"] == "a:r2:7"
+    assert r.rank("quartz.txt", cands, "field").element["ref"] == "a:r2:5"
+
+
+def test_ranker_word_match_and_not_found():
+    r = DefaultRanker()
+    cands = [{"role": "row", "label": "Bench Orbit Note 10:42 AM", "ref": "n:1"}]
+    assert r.rank("orbit note", cands, "item").element["ref"] == "n:1"
+    assert r.rank("comet", cands, "item").reason == "not_found"
+
+
+# ---------------------------------------------------------------- skills
+
+
+async def test_rename_inline_on_the_mac_and_verified_by_find():
+    app = MiniDesktop(items=["draft.txt", "notes.txt"])
+    res, _ = await run("rename", {"item": "draft.txt", "new_name": "final.txt"}, app)
+    assert res.ok and res.verified is True and app.items == ["final.txt", "notes.txt"]
+    assert acts(app)[0] == {"op": "type", "ref": "ax-finder:r1:i0", "text": "final.txt", "replace": True, "submit": True}
+
+
+async def test_rename_falls_back_to_the_context_menu_when_inline_does_not_take():
+    app = MiniDesktop(items=["draft.txt"], inline_rename=False)
+    res, _ = await run("rename", {"item": "draft.txt", "new_name": "final.txt"}, app)
+    assert res.ok and res.verified is True and app.items == ["final.txt"]
+    assert res.attempts[0] == "inline: unverified" and res.attempts[1] == "context_menu: verified"
+
+
+async def test_rename_on_windows_uses_the_rename_op():
+    app = MiniDesktop(platform="windows", items=["quartz-draft.txt"])
+    res, _ = await run("rename", {"item": "quartz-draft.txt", "new_name": "quartz-review.txt"}, app)
+    assert res.verified is True and acts(app)[0]["op"] == "rename"
+
+
+async def test_rename_refuses_an_ambiguous_item_without_touching_anything():
+    app = MiniDesktop(platform="windows", items=["budget-2024.txt", "budget-q3.txt"])
+    res, _ = await run("rename", {"item": "budget", "new_name": "budget-final.txt"}, app)
+    assert not res.ok and res.error.startswith("ambiguous") and "budget-q3.txt" in res.error
+    assert acts(app) == [] and app.items == ["budget-2024.txt", "budget-q3.txt"]
+
+
+async def test_rename_reports_a_missing_item():
+    app = MiniDesktop(platform="windows", items=["notes.txt"])
+    res, _ = await run("rename", {"item": "harbor-plan.txt", "new_name": "x.txt"}, app)
+    assert not res.ok and res.error.startswith("not_found") and acts(app) == []
+
+
+async def test_find_and_select_selects_the_row():
+    app = MiniDesktop(items=["a.txt", "quartz-harbor-7.txt"])
+    res, _ = await run("find_and_select", {"item": "quartz-harbor-7.txt"}, app)
+    assert res.verified is True and app.selected == "quartz-harbor-7.txt"
+
+
+async def test_find_and_select_searches_first_when_asked():
+    app = MiniDesktop(items=["quartz-harbor-7.txt"], fields={"Search": ""})
+    res, _ = await run("find_and_select", {"item": "quartz-harbor-7.txt", "search": True}, app)
+    assert res.verified is True and app.fields["Search"] == "quartz-harbor-7.txt" and app.selected == "quartz-harbor-7.txt"
+
+
+async def test_copy_files_between_windows_keeps_the_original():
+    app = MiniDesktop(items=["lantern-copy.txt"], title="harbor-source",
+                      windows={"harbor-destination": Window("harbor-destination"), "harbor-decoy": Window("harbor-decoy")})
+    res, _ = await run("copy_files", {"item": "lantern-copy.txt", "destination": "harbor-destination"}, app)
+    assert res.ok and res.verified is True, res
+    assert app.title == "harbor-destination" and app.items == ["lantern-copy.txt"]
+    assert app.windows["harbor-source"].items == ["lantern-copy.txt"] and app.windows["harbor-decoy"].items == []
+
+
+async def test_open_app_refuses_an_ambiguous_window():
+    app = MiniDesktop(title="main", windows={"harbor-source": Window("harbor-source"), "harbor-decoy": Window("harbor-decoy")})
+    res, _ = await run("open_app", {"app": "Finder", "window": "harbor"}, app)
+    assert not res.ok and res.error.startswith("ambiguous") and app.title == "main"
+    res, _ = await run("open_app", {"app": "Finder", "window": "harbor-decoy"}, app)
+    assert res.verified is True and app.title == "harbor-decoy"
+
+
+async def test_move_to_trash_is_verified_by_the_listing():
+    app = MiniDesktop(items=["old.txt", "keep.txt"])
+    res, ctx = await run("move_item", {"item": "old.txt", "destination": "Trash"}, app)
+    assert res.verified is True and app.items == ["keep.txt"]
+    assert {"op": "key", "chord": "CMD+DELETE"} in acts(app)
+
+
+async def test_move_between_windows_uses_the_move_paste_on_the_mac():
+    app = MiniDesktop(items=["a.txt"], title="src", windows={"dst": Window("dst")})
+    res, ctx = await run("move_item", {"item": "a.txt", "destination": "dst"}, app)
+    assert {"op": "key", "chord": "CMD+OPTION+V"} in acts(app)
+    assert res.verified is True and app.windows["src"].items == []
+
+
+async def test_create_new_clicks_the_most_specific_add_button_and_names_it():
+    app = MiniDesktop(items=[], buttons=["Add", "New Collection"])
+    res, _ = await run("create_new", {"name": "Orbit Shelf", "kind": "collection"}, app)
+    assert res.verified is True and app.items == ["Orbit Shelf"] and app.pressed == ["New Collection"]
+
+
+async def test_type_into_a_field_reads_back():
+    app = MiniDesktop(fields={"Message": ""})
+    res, _ = await run("type_into", {"target": "Message", "text": "Meeting moved to 3 pm."}, app)
+    assert res.verified is True and app.fields["Message"] == "Meeting moved to 3 pm."
+
+
+async def test_replace_whole_text_refuses_to_wipe_a_multi_line_document():
+    app = MiniDesktop(editor="one cedar\ntwo\nthree cedar\n")
+    res, _ = await run("replace_text", {"text": "juniper"}, app, goal="Task: Replace every occurrence of cedar with juniper.")
+    assert not res.ok and "overwrites_document" in res.error and app.editor == "one cedar\ntwo\nthree cedar\n"
+
+
+async def test_replace_whole_text_when_the_goal_asks_for_it():
+    app = MiniDesktop(editor="old note\nsecond line")
+    res, _ = await run("replace_text", {"text": "Seven raincoats."}, app,
+                       goal="Task: replace the entire content of the note with exactly Seven raincoats.")
+    assert res.verified is True and app.editor == "Seven raincoats."
+
+
+async def test_replace_every_occurrence_rewrites_on_the_mac():
+    app = MiniDesktop(editor="cedar one\ncedarwood two\ncedar three")
+    res, _ = await run("replace_text", {"find": "cedar", "text": "juniper", "every": True}, app)
+    assert res.verified is True and app.editor == "juniper one\ncedarwood two\njuniper three"
+
+
+async def test_replace_a_line_with_the_windows_replace_op():
+    app = MiniDesktop(platform="windows", editor="a 10\nb 5\nTOTAL: ???\n")
+    res, _ = await run("replace_text", {"find": "TOTAL: ???", "text": "TOTAL: 15"}, app)
+    assert res.verified is True and app.editor == "a 10\nb 5\nTOTAL: 15\n"
+    assert any(s.get("op") == "replace_text" for s in acts(app))
+
+
+async def test_wrong_document_is_refused_on_windows():
+    app = MiniDesktop(platform="windows", title="harbor-station.txt - Notepad", editor="Owner: Ada\n")
+    goal = "Task: Collect the Owner names and write them into roster.txt one per line."
+    ctx = ctx_for(app, goal)
+    ctx.state.title = "harbor-station.txt - Notepad"
+    res = await execute(REG.get("type_into"), ctx, {"text": "Ada"})
+    assert not res.ok and "wrong_document" in res.error and acts(app) == []
+
+
+async def test_append_text_goes_to_the_end():
+    app = MiniDesktop(editor="Line one.")
+    res, _ = await run("append_text", {"text": "Periapsis review is Friday."}, app)
+    assert res.verified is True and app.editor == "Line one.\nPeriapsis review is Friday."
+    assert {"op": "key", "chord": "CMD+DOWN"} in acts(app)
+
+
+async def test_copy_text_first_line_into_a_new_item_in_another_app():
+    app = MiniDesktop(editor="First line here.\nSecond line.", title="doc", windows={"Notes": Window("Notes")})
+
+    async def paste_lands(tool, args, _orig=app.answer):
+        return _orig(tool, args)
+
+    res, ctx = await run("copy_text", {"target_app": "Notes", "target_window": "Notes", "part": "first_line"}, app)
+    # the fake's paste puts no text into the editor, so the skill types the copied first line itself
+    assert res.ok and ctx.memo["want"] == "First line here."
+    assert any(s.get("op") == "key" and s["chord"] == "CMD+SHIFT+RIGHT" for s in acts(app))
+
+
+async def test_read_value_finds_lines_and_logs_evidence():
+    app = MiniDesktop(platform="windows", editor="[server]\nport = 8080\n[metrics]\nport = 9100\n", no_find=True)
+    res, ctx = await run("read_value", {}, app)
+    assert res.ok and "port = 9100" in res.data["text"] and ctx.texts
+
+
+async def test_read_rows_counts_matching_rows():
+    app = MiniDesktop(platform="windows", items=["a.csv", "b.CSV", "c.txt", "csv-notes.md"])
+    ctx = ctx_for(app)
+    ctx.state.collections["C2"] = {"name": "Items View", "surface": app.surface, "total": 4}
+    res = await execute(REG.get("read_rows"), ctx, {"match": ".csv", "mode": "ends_with"})
+    assert res.ok and res.data["count"] == 2 and "2 row(s)" in res.evidence
+
+
+async def test_menu_path_matches_the_ellipsis():
+    app = MiniDesktop(menus=[["File", "Export…"]])
+    res, _ = await run("menu_path", {"path": ["File", "Export"]}, app)
+    assert res.verified is True and [s["path"] for s in acts(app) if s["op"] == "menu"][-1] == ["File", "Export…"]
+
+
+async def test_shortcut_normalises_the_chord():
+    app = MiniDesktop(platform="windows", editor="x")
+    res, _ = await run("shortcut", {"keys": "mod+s"}, app)
+    assert acts(app)[0] == {"op": "key", "chord": "CTRL+S"} and res.verified is True
+
+
+async def test_context_menu_duplicate():
+    app = MiniDesktop(items=["orbit-source.txt"])
+    res, _ = await run("context_menu_select", {"item": "orbit-source.txt", "command": "Duplicate"}, app)
+    assert res.verified is True and app.items == ["orbit-source.txt", "orbit-source copy.txt"]
+
+
+async def test_toggle_and_select_option_and_slider():
+    app = MiniDesktop(toggles={"Plain text": False}, popups={"Format": "RTF"}, sliders={"Key repeat rate": 3.0})
+    res, _ = await run("toggle", {"target": "Plain text", "checked": True}, app)
+    assert res.verified is True and app.toggles["Plain text"] is True
+    res, _ = await run("select_option", {"target": "Format", "value": "PNG"}, app)
+    assert res.verified is True and app.popups["Format"] == "PNG"
+    res, _ = await run("select_option", {"target": "Key repeat rate", "value": "fastest"}, app)
+    assert res.verified is True and app.sliders["Key repeat rate"] == 10.0
+
+
+async def test_press_buttons_in_order():
+    app = MiniDesktop(buttons=["1", "2", "Add", "Equals"])
+    res, _ = await run("press_buttons", {"labels": ["1", "Add", "2", "Equals"]}, app)
+    assert res.ok and app.pressed == ["1", "Add", "2", "Equals"]
+
+
+async def test_save_checks_the_unsaved_marker():
+    app = MiniDesktop(platform="windows", editor="x", title="ledger.txt - Notepad", edited=True)
+    res, _ = await run("save", {}, app)
+    assert res.verified is True and app.edited is False
+
+
+async def test_save_as_on_windows_types_the_full_path():
+    app = MiniDesktop(platform="windows", editor="x", title="Untitled - Notepad")
+    res, _ = await run("save_as", {"path": "C:\\out\\note.txt"}, app)
+    assert {"op": "key", "chord": "CTRL+SHIFT+S"} in acts(app)
+    assert {"op": "type", "text": "C:\\out\\note.txt", "replace": True} in acts(app)
+    assert res.verified is False  # the fake never retitles the window: unverified, so finish stays closed
+
+
+# ---------------------------------------------------------------- the session
+
+
+class Client:
+    """A GrounderClient stand-in over a MiniDesktop."""
+
+    def __init__(self, app: MiniDesktop) -> None:
+        self.app = app
+        self.instructions = "macOS desktop. Finish with done."
+        names = ("snapshot", "find", "act", "open", "read_rows", "done")
+        self.tools = {n: type("T", (), {"schema": {"properties": {}}})() for n in names}
+
+    async def call(self, tool, args):
+        return await self.app(tool, args)
+
+
+async def session(app: MiniDesktop, turns: list[Any], tmp_path, goal="Task: rename draft.txt to final.txt.",
+                  desktop_os="macos", max_turns=8):
+    provider = FakeProvider(turns)
+    s = SkillsSession(Client(app), provider, goal, "desktop" if desktop_os else "web", Limits(max_turns=max_turns),
+                      Trace(tmp_path / "t.jsonl"), desktop_os=desktop_os)
+    result = await s.run()
+    events = [json.loads(line) for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+    return result, provider, events
+
+
+def turn(skill: str, **args: Any) -> dict[str, Any]:
+    return {"skill": skill, "args": args}
+
+
+async def test_session_runs_a_skill_then_finishes_after_verification(tmp_path):
+    app = MiniDesktop(items=["draft.txt"])
+    result, provider, events = await session(app, [turn("rename", item="draft.txt", new_name="final.txt"),
+                                                   turn("finish", status="completed", answer=None)], tmp_path)
+    assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
+    assert result.skill_sequence == ["rename", "finish"] and result.skills_verified == 1
+    fmt = provider.formats[0]
+    assert fmt["type"] == "json_schema" and "anyOf" in fmt["json_schema"]["schema"]
+    prompt = provider.prompts[1][1]["content"]
+    assert "rename(item='draft.txt', new_name='final.txt') -> ok, verified" in prompt
+    assert "ax-finder:r" not in prompt  # the model never sees a ref
+
+
+async def test_session_refuses_finish_without_a_verified_result(tmp_path):
+    app = MiniDesktop(items=["draft.txt"])
+    turns = [turn("finish", status="completed", answer=None)] * 3
+    result, provider, events = await session(app, turns, tmp_path)
+    assert result.done_refused == 3 and result.done_unverified == 1
+    assert result.done_args["result"]["blocked"].startswith("could not verify")
+    assert "finish refused" in provider.prompts[1][1]["content"]
+
+
+async def test_session_answers_only_from_evidence(tmp_path):
+    app = MiniDesktop(platform="windows", editor="[metrics]\nport = 9100\n", title="service.ini - Notepad")
+    turns = [turn("finish", status="answered", answer="9200"), turn("read_value", query="port"),
+             turn("finish", status="answered", answer="9100")]
+    result, provider, _ = await session(app, turns, tmp_path, goal="Task: Report the port in [metrics].",
+                                        desktop_os="windows")
+    assert result.outcome == "done" and result.answer == "9100" and result.done_refused == 1
+
+
+async def test_session_terminal_skills_end_with_their_done_tag(tmp_path):
+    app = MiniDesktop(platform="windows", items=["budget-a.txt", "budget-b.txt"])
+    turns = [turn("rename", item="budget", new_name="budget-final.txt"),
+             turn("ask_user", question="Which budget file: budget-a.txt or budget-b.txt")]
+    result, provider, _ = await session(app, turns, tmp_path, goal="Task: rename the budget file.", desktop_os="windows")
+    assert result.outcome == "done" and result.done_args["result"]["blocked"].endswith("?")
+    assert "ambiguous" in provider.prompts[1][1]["content"] and app.items == ["budget-a.txt", "budget-b.txt"]
+
+
+async def test_session_rejects_invalid_decisions_and_stops_after_a_streak(tmp_path):
+    app = MiniDesktop()
+    turns = ["not json", turn("nope"), turn("rename", item="x"), turn("rename", item="x", new_name="y", extra=1)]
+    result, provider, _ = await session(app, turns, tmp_path)
+    assert result.outcome == "invalid" and result.invalid_calls == 4
+    assert "refused" in provider.prompts[1][1]["content"]
+
+
+async def test_session_does_not_redo_a_verified_skill(tmp_path):
+    app = MiniDesktop(items=["draft.txt"])
+    rename = turn("rename", item="draft.txt", new_name="final.txt")
+    result, provider, _ = await session(app, [rename, rename, turn("finish", status="completed", answer=None)], tmp_path)
+    assert result.repeats == 1 and result.outcome == "done" and app.items == ["final.txt"]
+
+
+async def test_session_stalls_on_the_same_failing_skill(tmp_path):
+    app = MiniDesktop(items=["draft.txt"])
+    bad = turn("rename", item="missing.txt", new_name="x.txt")
+    result, _, _ = await session(app, [bad] * 5, tmp_path)
+    assert result.outcome == "stalled"
+
+
+def test_names_file_needs_the_whole_name():
+    from grounder_planner.skills.common import names_file
+
+    assert names_file("note.txt - Notepad", "", "C:\\out\\note.txt")
+    assert not names_file("*Untitled - Notepad", "", "C:\\out\\note.txt")
+    assert names_file("copper-copy", "", "~/x/copper-copy.png")
+    assert not names_file("copper-copy.jpg", "", "~/x/copper-copy.png")
+    assert names_file("lantern-note.rtf", "file:///Users/a/lantern-note.rtf", "~/s/lantern-note.rtf")
+
+
+def test_parse_decision_tolerates_fences_and_string_args():
+    assert parse_decision('```json\n{"skill": "save", "args": {}}\n```') == ("save", {})
+    assert parse_decision('{"skill": "save", "args": "{}"}') == ("save", {})
+    assert isinstance(parse_decision("hello"), str)
+
+
+def test_answer_support():
+    assert answer_support("9100", ['{"text": "port = 9100"}'], []) == "quoted"
+    assert answer_support("19", [], ["Units shipped: 7", "Units shipped: 12"]) == "derived"
+    assert answer_support("Paris", ["nothing"], ["nope"]) == ""
+
+
+# ---------------------------------------------------------------- the MCP fakes (subprocess servers)
+
+
+async def test_copy_into_a_nested_folder_chains_the_server_transfer(tmp_path):
+    turns = [turn("read_rows"), turn("copy_files", item="onyx-summary.txt", destination="reports/2024/November"),
+             turn("finish", status="completed", answer=None)]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py")]) as client:
+        s = SkillsSession(client, provider, "Task: copy onyx-summary.txt into reports, then 2024, then November.",
+                          "desktop", Limits(max_turns=6), Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        result = await s.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["tree"]["C:\\work\\reports\\2024\\November"] == ["onyx-summary.txt"]
+    assert "onyx-summary.txt" in server["tree"]["C:\\work"] and server["tree"]["C:\\work\\reports"] == ["2024"]
+    assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
+
+
+async def test_menu_and_type_against_the_fake_arm(tmp_path):
+    turns = [turn("menu_path", path=["File", "Export"]), turn("type_into", target="Title", text="Q3 plan"),
+             turn("finish", status="completed", answer=None)]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_arm.py")]) as client:
+        s = SkillsSession(client, provider, "Task: export the document and set its title to Q3 plan.", "desktop",
+                          Limits(max_turns=6), Trace(tmp_path / "t.jsonl"), desktop_os="macos")
+        result = await s.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["exported"] and server["field"] == "Q3 plan"
+    assert result.outcome == "done" and result.skills_verified >= 1
+
+
+async def test_open_app_switches_finder_windows_on_the_fake_macwin(tmp_path):
+    turns = [turn("open_app", app="Finder", window="harbor-source"), turn("finish", status="completed", answer=None)]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_macwin.py")]) as client:
+        s = SkillsSession(client, provider, "Task: show the harbor-source window.", "desktop", Limits(max_turns=4),
+                          Trace(tmp_path / "t.jsonl"), desktop_os="macos")
+        result = await s.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["front"] == "harbor-source"
+    assert {"window": "Finder::harbor-source"} in server["calls"]
+    assert result.outcome == "done"
+
+
+async def test_click_through_the_fake_dialog(tmp_path):
+    turns = [turn("click", target="Extract"), turn("click", target="OK"), turn("finish", status="completed", answer=None)]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_dialog.py")]) as client:
+        s = SkillsSession(client, provider, "Task: extract the archive.", "desktop", Limits(max_turns=5),
+                          Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        result = await s.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["extracted"] is True
+    assert result.skill_sequence[:2] == ["click", "click"]
+
+
+@pytest.mark.parametrize("name", sorted(REG.names()))
+def test_every_skill_has_a_line_for_the_model(name):
+    line = REG.get(name).line()
+    assert line.startswith(name + "(") and " - " in line

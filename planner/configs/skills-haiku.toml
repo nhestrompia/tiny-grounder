@@ -1,0 +1,23 @@
+# Skill-level planner, ceiling arm: Haiku 5.5 picks one generic skill per turn; the planner runs it (text only).
+name = "skills-haiku"
+hardware = "auto"
+tool_commit = "auto"
+
+[model]
+repo = "claude-haiku-5-5"
+
+[runtime]
+provider = "claude-cli"
+
+[sampling]
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 285.0
+result_chars = 12000
+include_server_instructions = true
+mode = "skills"
+max_elements = 40
+

@@ -81,6 +81,7 @@ class PlannerConfig:
     procedures: bool = False  # plain arm: app procedure cards in the prompt plus the planner-run macro tools
     postconditions: bool = True  # with procedures: macro postcondition checks and the done gate
     text_calls: bool = False  # plain arm: dispatch the first tool call the model wrote as text
+    # mode "skills": the model picks one generic skill per turn and the planner runs it (skills_session.py).
     # mode "cascade": rules, a goal-met verifier, a next-tool router and model-filled arguments (cascade.py).
     # verifier/router: an exported ONNX model directory, "llama:<base_url>" (label log-probabilities on a
     # llama-server; empty base_url = runtime.base_url), or "" (no verifier; the model picks the tool).

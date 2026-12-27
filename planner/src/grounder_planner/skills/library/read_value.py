@@ -1,0 +1,98 @@
+"""read_value: read what a document, field or page section says, as evidence for an answer."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ...procedures.macros import elem_label, elements_of, norm_label
+from ..base import ALL, EVIDENCE_CHARS, Attempt, Skill, SkillContext, arg
+from ..common import data_of, editor, lines_of, read_text, window_title
+
+
+def match_lines(receipt: Any, query: str, cap: int = 12) -> list[str]:
+    """find matches as text lines: the label, its value or cells, and where it sits."""
+    out: list[str] = []
+    for e in elements_of(receipt):
+        label = elem_label(e)
+        bits = [label]
+        if isinstance(e.get("value"), str) and e["value"] and norm_label(e["value"]) != norm_label(label):
+            bits.append(f"= {e['value']}")
+        cells = e.get("cells")
+        if isinstance(cells, list):
+            bits.append(" | ".join(str(c.get("text", c)) if isinstance(c, dict) else str(c) for c in cells))
+        elif isinstance(cells, dict):
+            bits.append(" | ".join(f"{k}: {v.get('text', v) if isinstance(v, dict) else v}" for k, v in cells.items()))
+        if e.get("parent"):
+            bits.append(f"(in {e['parent']})")
+        line = " ".join(b for b in bits if b)
+        if line and line not in out:
+            out.append(line)
+        if len(out) >= cap:
+            break
+    return out
+
+
+def page_text(receipt: Any, cap: int = EVIDENCE_CHARS) -> str:
+    """The readable text of a snapshot: element labels and values, rows and text lines, in order."""
+    data = data_of(receipt)
+    parts: list[str] = []
+    for line in data.get("lines") or []:
+        parts.append(str(line))
+    for e in elements_of(receipt):
+        label = elem_label(e)
+        value = e.get("value") if isinstance(e.get("value"), str) else ""
+        text = f"{label}: {value}" if value and norm_label(value) != norm_label(label) else label
+        if text and text not in parts:
+            parts.append(text)
+    for key in ("text", "content", "markdown"):
+        if isinstance(data.get(key), str):
+            parts.insert(0, data[key])
+    out = "\n".join(parts)
+    return out[:cap]
+
+
+async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
+    query, target = a.get("query"), a.get("target")
+    if query:
+        receipt = await ctx.run("find", {"text": query, "k": 12}, stop_on_error=False)
+        found = match_lines(receipt, query) if receipt.ok else []
+        if found:
+            text = "\n".join(found)
+            ctx.read(text)
+            ctx.data["text"] = text
+            return
+    if target or not ctx.web:
+        el = await editor(ctx, target) if target else None
+        if el is None and not target:
+            el = await editor(ctx, None)
+        if el is not None:
+            text = await read_text(ctx, el)
+            if text:
+                ctx.data["text"] = text[:EVIDENCE_CHARS]
+                if query:
+                    hits = [line for line in lines_of(text) if norm_label(query) in norm_label(line)]
+                    if hits:
+                        ctx.data["text"] = "\n".join(hits[:12])
+                return
+    snap = await ctx.run("snapshot", {}, stop_on_error=False)
+    text = page_text(snap) if snap.ok else ""
+    if query:
+        hits = [line for line in text.splitlines() if norm_label(query) in norm_label(line)]
+        text = "\n".join(hits[:12]) or text
+    if not text:
+        ctx.fail("empty", "nothing readable here")
+    title = window_title(snap)
+    ctx.read(text)
+    ctx.data["text"] = (f"[{title}]\n" if title else "") + text
+
+
+async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    text = ctx.data.get("text", "")
+    return None, json.dumps(text[:EVIDENCE_CHARS], ensure_ascii=False)
+
+
+SKILL = Skill(
+    "read_value", "Read text to answer from: the open document, a named field, or the lines on screen that mention "
+    "query. The text comes back as evidence.",
+    {"query": arg("words to look for (a label, key or heading)"), "target": arg("a field or editor's label")},
+    (), (Attempt("read", run),), check, platforms=ALL, kind="read")

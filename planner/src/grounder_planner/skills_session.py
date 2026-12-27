@@ -1,0 +1,472 @@
+"""Skill-level planner mode (``planner.mode = "skills"``): the model picks one skill per turn, the planner runs it.
+
+Each turn the model sees the goal, the skill list (one line each), a compact state summary (names, no refs, no raw
+receipts) and the results of the skills so far, and returns one JSON object ``{"skill": <name>, "args": {...}}``,
+constrained by a JSON schema (an enum of skills with per-skill argument schemas; llama-server turns it into a
+grammar). The planner validates it, runs the skill as tiny-grounder calls (skills/base.py ``execute``) and records
+``{ok, verified, evidence, error}``.
+
+``finish`` with ``completed`` is sent as ``done`` only when the last skill that changed the app was verified;
+``answered`` only when the answer appears in what tiny-grounder returned (or is a number derived from read
+evidence). Otherwise the finish is refused with the reason (twice at most); a third unverified finish ends the
+task as blocked, never as a success claim. ``ask_user``, ``report_not_found`` and ``report_blocked`` end the task
+with the matching done tag.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from dataclasses import asdict
+from typing import Any
+
+from .client import GrounderError, Receipt
+from .procedures.macros import MacroStop
+from .providers.base import ProviderError
+from .session import PlannerSession, SessionResult
+from .skills.base import SkillContext, SkillResult, execute
+from .skills.ranker import DefaultRanker
+from .skills.registry import FINISH, FINISH_LINE, FINISH_STATUSES, decision_schema, load, response_format
+from .skills.summary import render
+from .state import CompactState, goal_core, norm
+
+DONE_REFUSAL_CAP = 2
+MAX_CONSECUTIVE_INVALID = 4
+REPEAT_CAP = 2  # the same skill with the same args, failing the same way, this many times in a row = stalled
+EFFECT_OPS = {"act", "open"}
+
+PLATFORM_NOTES = {
+    "macos": "macOS desktop apps. MOD in a shortcut is CMD. Windows of one app are switched with open_app(app, window).",
+    "windows": "Windows desktop apps. MOD in a shortcut is CTRL. Notepad tabs and other windows are switched with "
+               "open_app(app, window) using the tab or window title.",
+    "web": "A web page in a browser. Navigate with click on links and buttons; answer from read_value or read_rows.",
+}
+
+SYSTEM = """You complete a computer task by choosing skills. Each turn, reply with exactly ONE JSON object:
+{{"skill": "<name>", "args": {{...}}}}
+The planner runs the skill with real UI calls, checks the result and reports it under "Results so far".
+
+{platform}
+
+Rules:
+- Name elements, items and windows by their labels exactly as the state shows them (or as the goal names them).
+- One skill per turn. Read the latest result before choosing the next skill; never repeat a skill that worked.
+- A failed skill reports why: pick another skill or other arguments, do not resend the same call.
+- finish with status "completed" only after a result says "verified". Save documents the goal asks to save first.
+- For questions, read the value first (read_value or read_rows), then finish with status "answered" and the answer
+  copied exactly from the evidence.
+- If a skill reports "ambiguous" and the goal says not to guess, ask_user naming the candidates. If what the goal
+  names does not exist, report_not_found. If the goal says to stop or wait before a step, report_blocked or ask_user.
+
+Skills:
+{skills}
+{finish}"""
+
+
+def skills_prompt(platform_key: str, lines: list[str]) -> str:
+    return SYSTEM.format(platform=PLATFORM_NOTES.get(platform_key, ""), skills="\n".join(f"- {line}" for line in lines),
+                         finish=f"- {FINISH_LINE}")
+
+
+def parse_decision(text: str) -> tuple[str, dict[str, Any]] | str:
+    """(skill, args) from the model's JSON, or a reason it is not one."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```\w*\s*|\s*```$", "", raw)
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(raw[start:]) if start >= 0 else (None, 0)
+        except json.JSONDecodeError:
+            obj = None
+    if not isinstance(obj, dict) or not isinstance(obj.get("skill"), str):
+        return "the reply is not a JSON object with a skill name"
+    args = obj.get("args")
+    if args is None:
+        args = {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return "args is not a JSON object"
+    if not isinstance(args, dict):
+        return "args is not a JSON object"
+    return obj["skill"].strip(), args
+
+
+NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
+
+
+def answer_support(answer: Any, receipts: list[str], evidence: list[str]) -> str:
+    """How tiny-grounder's output supports an answer: "quoted" (it appears there), "derived" (a number computed
+    from read evidence that holds numbers), or "" (unsupported)."""
+    text = norm(json.dumps(answer, ensure_ascii=False) if not isinstance(answer, str) else answer).strip('" ')
+    if not text:
+        return ""
+    hay = norm(" ".join(receipts) + " " + " ".join(evidence)).replace("\\n", " ")
+    if text in hay:
+        return "quoted"
+    if NUMBER.fullmatch(text.replace(" ", "")) and any(NUMBER.search(e) for e in evidence):
+        return "derived"
+    return ""
+
+
+class SkillsSession(PlannerSession):
+    def __init__(self, *args: Any, ranker: Any = None, max_elements: int = 40, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.registry = load()
+        self.ranker = ranker or DefaultRanker()
+        self.max_elements = max_elements
+        self.cstate: CompactState | None = None
+        self.window_targets: dict[str, Any] = {}
+        self.history: list[SkillResult] = []
+        self.rejected: list[str] = []  # one-turn notices (invalid decisions, refused finishes)
+        self.pending = ""  # the last effectful skill that did not verify ("" = none)
+        self.verified_any = False
+        self.result: SessionResult | None = None
+        self.started = 0.0
+        self.calls_in_skill: list[str] = []
+
+    # ---------------------------------------------------------------- tiny-grounder calls
+
+    def platform_key(self) -> str:
+        return "web" if self.platform == "web" else (self.resolve_desktop_os() or "macos")
+
+    def _fit_args(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        info = self.client.tools.get(tool) if isinstance(self.client.tools, dict) else None
+        props = ((getattr(info, "schema", None) or {}).get("properties")) if info is not None else None
+        if not props:
+            return args
+        return {k: v for k, v in args.items() if k in props}
+
+    async def call(self, tool: str, args: dict[str, Any], skill: str = "") -> Receipt:
+        result = self.result
+        assert result is not None
+        if self._gate_stops("before_dispatch", result.turns):
+            raise MacroStop("stopped")
+        if tool not in self.client.tools:  # a read the server lacks (a bench proxy may hide find): an error receipt
+            return Receipt(tool, json.dumps({"error": {"code": "unavailable", "detail": f"no {tool} tool"}}), False,
+                           error_code="unavailable", error_detail=f"no {tool} tool")
+        args = self._fit_args(tool, args)
+        if result.first_dispatch_ms is None:
+            result.first_dispatch_ms = round((time.monotonic() - self.started) * 1000, 1)
+        try:
+            receipt = await self.client.call(tool, args)
+        except GrounderError as exc:
+            result.calls += 1
+            result.error_calls += 1
+            result.errors_by_code[exc.code] = result.errors_by_code.get(exc.code, 0) + 1
+            self.trace.write("call", turn=result.turns, name=tool, args=args, skill=skill, ok=False, error_code=exc.code,
+                             error_detail=exc.detail)
+            raise MacroStop("transport" if exc.code == "transport" else exc.code) from exc
+        result.calls += 1
+        if tool != "done":
+            result.receipts.append(receipt.text)
+        if not receipt.ok:
+            result.error_calls += 1
+            code = receipt.error_code or "server_error"
+            result.errors_by_code[code] = result.errors_by_code.get(code, 0) + 1
+        self.trace.write("call", turn=result.turns, name=tool, args=args, skill=skill, ok=receipt.ok, kind=receipt.kind,
+                         surface=receipt.surface, revision=receipt.revision, error_code=receipt.error_code,
+                         partial=receipt.partial, refs=len(receipt.refs), elapsed_ms=round(receipt.elapsed_ms, 1),
+                         done=receipt.done, receipt=receipt.text)
+        if tool in EFFECT_OPS and not (tool == "act" and all(s.get("op") == "read_text" for s in args.get("actions") or [])):
+            self.calls_in_skill.append(tool)
+        if receipt.surface and receipt.ok:
+            self._last_receipt = receipt
+        if tool != "done" and self.cstate is not None:
+            self.cstate.observe(receipt, tool)
+            self._windows(receipt)
+        return receipt
+
+    def _windows(self, receipt: Receipt) -> None:
+        data = receipt.data if isinstance(receipt.data, dict) else {}
+        if isinstance(data.get("windows"), list):  # Windows: every top-level window, by surface id
+            self.window_targets = {str(w["title"]): str(w["surface"]) for w in data["windows"]
+                                   if isinstance(w, dict) and w.get("title") and w.get("surface") and w["title"] != "Taskbar"}
+        if isinstance(data.get("apps"), list):  # macOS: each app's windows, opened as App::title
+            for app in data["apps"]:
+                if not isinstance(app, dict):
+                    continue
+                target = str(app.get("target") or app.get("app") or "")
+                for title in app.get("windows") or []:
+                    if isinstance(title, str) and title:
+                        self.window_targets[title] = {"window": f"{target}::{title}"}
+
+    # ---------------------------------------------------------------- the loop
+
+    def skills(self) -> list[Any]:
+        return self.registry.for_platform(self.platform_key())
+
+    def flat_schema(self) -> bool:
+        return type(self.provider).__name__ == "ClaudeCliProvider" or getattr(self.provider, "flat_schema", False)
+
+    def user_message(self) -> str:
+        assert self.cstate is not None
+        parts = [f"Goal: {goal_core(self.goal)}", "", "--- State ---", render(self.cstate, self.window_targets,
+                                                                             max_elements=min(self.max_elements, 30))]
+        parts += ["", "--- Results so far ---"]
+        if self.history:
+            for i, r in enumerate(self.history[-12:], max(1, len(self.history) - 11)):
+                parts.append(f"{i}. {r.line()}")
+                if r.data.get("text") and r is self.history[-1]:
+                    parts.append(f"   evidence: {r.data['text'][:1500]}")
+        else:
+            parts.append("(none yet)")
+        parts += [f"! {note}" for note in self.rejected]
+        parts.append("\nReply with one JSON object: {\"skill\": ..., \"args\": {...}}.")
+        return "\n".join(parts)
+
+    async def run(self) -> SessionResult:
+        result = SessionResult(outcome="running")
+        result.arm = "skills"
+        self.result = result
+        self.started = time.monotonic()
+        desktop_os = self.resolve_desktop_os()
+        self.cstate = CompactState(self.goal, self.platform, self.max_elements)
+        self.cstate.desktop_os = desktop_os
+        skills = self.skills()
+        system = skills_prompt(self.platform_key(), [s.line() for s in skills])
+        schema = decision_schema(skills, flat=self.flat_schema())
+        self.trace.write("session_start", arm="skills", goal=self.goal, platform=self.platform, desktop_os=desktop_os,
+                         tools=list(self.client.tools), skills=[s.name for s in skills], system_prompt=system,
+                         limits=asdict(self.limits), schema_chars=len(json.dumps(schema)))
+        invalid_streak = 0
+        last_key, repeat_count = "", 0
+        try:
+            if "snapshot" in self.client.tools:
+                try:
+                    await self.call("snapshot", {}, skill="initial")
+                    result.auto_calls += 1
+                except MacroStop as exc:
+                    if str(exc) == "transport":
+                        result.outcome = "server_error"
+                        return result
+            while True:
+                if result.turns >= self.limits.max_turns:
+                    result.outcome = "turn_cap"
+                    break
+                if time.monotonic() - self.started >= self.limits.max_wall_seconds:
+                    result.outcome = "wall_cap"
+                    break
+                if self._gate_stops("before_model", result.turns):
+                    result.outcome = "stopped"
+                    break
+                user = self.user_message()
+                self.rejected = []
+                self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+                content = await self._decide(schema, result, user)
+                if content is None:
+                    break
+                if result.first_step_ms is None:
+                    result.first_step_ms = round((time.monotonic() - self.started) * 1000, 1)
+                parsed = parse_decision(content)
+                problem = parsed if isinstance(parsed, str) else ""
+                if not problem:
+                    name, args = parsed
+                    problem = self._validate(name, args)
+                if problem:
+                    invalid_streak += 1
+                    result.invalid_calls += 1
+                    result.rejected_decisions += 1
+                    self.trace.write("invalid_decision", turn=result.turns, content=content, reason=problem)
+                    self.rejected.append(f"Your last reply was refused: {problem}.")
+                    if invalid_streak >= MAX_CONSECUTIVE_INVALID:
+                        result.outcome = "invalid"
+                        break
+                    continue
+                invalid_streak = 0
+                result.skill_sequence.append(name)
+                if name == FINISH:
+                    status = await self._finish(args, result)
+                    if status == "done":
+                        result.outcome = "done"
+                        break
+                    if status == "fatal":
+                        result.outcome = "server_error"
+                        break
+                    continue
+                skill = self.registry.get(name)
+                assert skill is not None
+                if skill.kind == "terminal":
+                    status = await self._terminal(skill, args, result)
+                    result.outcome = "done" if status == "done" else "server_error"
+                    break
+                key = json.dumps([name, {k: v for k, v in args.items() if v is not None}], sort_keys=True)
+                prior = next((r for r in reversed(self.history) if r.skill == name and r.args == {k: v for k, v in args.items() if v is not None}), None)
+                if prior is not None and prior.ok and prior.verified is True and skill.kind == "act":
+                    result.repeats += 1
+                    self.rejected.append(f"{name} with these arguments already worked (verified); do the next step or finish.")
+                    self.trace.write("repeat", turn=result.turns, skill=name, args=args)
+                    repeat_count = repeat_count + 1 if key == last_key else 1
+                    last_key = key
+                    if repeat_count > REPEAT_CAP:
+                        result.outcome = "stalled"
+                        break
+                    continue
+                outcome = await self._run_skill(skill, args, result)
+                if outcome == "fatal":
+                    result.outcome = "server_error"
+                    break
+                if outcome == "stopped":
+                    result.outcome = "stopped"
+                    break
+                last = self.history[-1]
+                repeat_count = repeat_count + 1 if key == last_key and not (last.ok and last.verified) else 1
+                last_key = key
+                if repeat_count > REPEAT_CAP:
+                    result.outcome = "stalled"
+                    break
+        finally:
+            result.wall_seconds = round(time.monotonic() - self.started, 3)
+            self.trace.write("session_end", **{k: v for k, v in result.record().items() if k != "steps"})
+        return result
+
+    def _validate(self, name: str, args: dict[str, Any]) -> str:
+        if name == FINISH:
+            status = args.get("status")
+            if status not in FINISH_STATUSES:
+                return f"finish needs status {' or '.join(FINISH_STATUSES)}"
+            if status == "answered" and args.get("answer") in (None, "", []):
+                return "finish answered needs the answer"
+            return ""
+        skill = self.registry.get(name)
+        if skill is None or skill not in self.skills():
+            return f"unknown skill {name!r}"
+        return skill.validate(args)
+
+    async def _decide(self, schema: dict[str, Any], result: SessionResult, state_text: str) -> str | None:
+        kwargs: dict[str, Any] = {"thinking": self.limits.thinking, "response_format": response_format(schema)}
+        if self.cancel is not None:
+            kwargs["cancel"] = self.cancel
+        try:
+            turn = await asyncio.to_thread(self.provider.chat, self.messages, [], **kwargs)
+        except ProviderError as exc:
+            if self.cancel is not None and self.cancel.is_set():
+                result.outcome = "stopped"
+                return None
+            result.outcome = "model_error"
+            result.error = str(exc)
+            self.trace.write("model_error", error=str(exc))
+            return None
+        result.turns += 1
+        u = turn.usage
+        result.prompt_tokens += u.prompt_tokens
+        result.cached_tokens += u.cached_tokens
+        result.prefill_tokens += u.prefill_tokens
+        result.generated_tokens += u.generated_tokens
+        result.prefill_ms += u.prefill_ms
+        result.decode_ms += u.decode_ms
+        cost = (turn.raw_message or {}).get("cost_usd") if isinstance(turn.raw_message, dict) else None
+        step = {"turn": result.turns, **asdict(u), "cache_hit_rate": round(u.cache_hit_rate, 4), "calls": 1,
+                "state_chars": len(state_text), "cost_usd": cost}
+        result.steps.append(step)
+        self.trace.write("model_step", **step, content=turn.content, state=state_text)
+        return turn.content
+
+    def context(self) -> SkillContext:
+        async def run_one(tool: str, args: dict[str, Any]) -> Receipt:
+            return await self.call(tool, args, skill=self._skill_name)
+
+        return SkillContext(self.platform_key(), run_one, last=self._last_receipt, settle_wait=2.0, goal=self.goal,
+                            ranker=self.ranker, state=self.cstate, window_targets=dict(self.window_targets))
+
+    _skill_name = ""
+    _last_receipt: Receipt | None = None
+
+    async def _run_skill(self, skill: Any, args: dict[str, Any], result: SessionResult) -> str:
+        self._skill_name = skill.name
+        self.calls_in_skill = []
+        before = result.calls
+        ctx = self.context()
+        res = await execute(skill, ctx, args)
+        res.calls = result.calls - before
+        fatal = any(a.endswith(": transport") or a.endswith("transport") for a in res.attempts)
+        stopped = any(a.endswith("stopped") for a in res.attempts)
+        # keep the summary current: one snapshot after a skill that changed something and ended on a non-listing
+        if not fatal and not stopped and self.calls_in_skill and ctx.last is not None and ctx.last.tool not in ("snapshot", "open") \
+                and "snapshot" in self.client.tools:
+            try:
+                self._skill_name = "refresh"
+                await self.call("snapshot", {}, skill="refresh")
+                result.auto_calls += 1
+            except MacroStop:
+                pass
+        self.history.append(res)
+        result.skill_calls += 1
+        effectful = bool(self.calls_in_skill)
+        if skill.kind == "act":
+            if res.ok and res.verified is True:
+                result.skills_verified += 1
+                self.pending = ""
+                self.verified_any = True
+            elif res.ok and res.verified is None:
+                pass  # nothing to check (a read-like act): neither proves nor disproves the goal
+            else:
+                if res.ok:
+                    result.skills_unverified += 1
+                else:
+                    result.skills_failed += 1
+                if effectful:
+                    self.pending = res.line()
+        elif not res.ok:
+            result.skills_failed += 1
+        self.trace.write("skill", turn=result.turns, **res.record(), effectful=effectful, notes=res.notes,
+                         texts=[t[:2000] for t in res.texts])
+        if fatal:
+            return "fatal"
+        if stopped:
+            return "stopped"
+        return "ok"
+
+    async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
+        status = args["status"]
+        if status == "completed":
+            why = self.pending and f"the last change is not verified ({self.pending})"
+            if not why and not self.verified_any:
+                why = "no skill result is verified yet"
+            payload = {"completed": True}
+        else:
+            evidence = [t for r in self.history for t in r.texts]
+            support = answer_support(args["answer"], result.receipts, evidence)
+            why = "" if support else (f"the answer {args['answer']!r} does not appear in anything read so far; "
+                                      "read it first (read_value or read_rows) and copy it exactly")
+            if support == "derived":
+                self.trace.write("answer_derived", answer=args["answer"])
+            payload = {"answered": args["answer"]}
+        if why:
+            result.done_refused += 1
+            self.trace.write("finish_refused", turn=result.turns, args=args, reason=why)
+            if result.done_refused <= DONE_REFUSAL_CAP:
+                self.rejected.append(f"finish refused: {why}.")
+                return "refused"
+            result.done_unverified += 1
+            payload = {"blocked": f"could not verify the result: {why}"}
+        return await self._send_done(payload, result)
+
+    async def _terminal(self, skill: Any, args: dict[str, Any], result: SessionResult) -> str:
+        text = str(args.get("question") or args.get("reason") or skill.done_tag).strip()
+        if skill.name == "ask_user" and not text.endswith("?"):
+            text = text.rstrip(".") + "?"
+        result.handback = text
+        self.trace.write("skill", turn=result.turns, skill=skill.name, args=args, ok=True, verified=None, evidence=text,
+                         error="", attempts=[], calls=1)
+        return await self._send_done({skill.done_tag: text}, result)
+
+    async def _send_done(self, payload: dict[str, Any], result: SessionResult) -> str:
+        try:
+            receipt = await self.call("done", {"result": payload}, skill="finish")
+        except MacroStop as exc:
+            return "fatal" if str(exc) == "transport" else "error"
+        result.done_called = True
+        result.done_args = {"result": payload}
+        key = next(iter(payload))
+        result.answer = payload[key] if key == "answered" else payload
+        self.trace.write("done", result=payload, ok=receipt.ok)
+        return "done"
+
+
+__all__ = ["SkillsSession", "answer_support", "parse_decision", "skills_prompt"]
