@@ -640,3 +640,36 @@ def test_a_named_menu_is_no_constraint():
     values = [c.value for c in goal_constraints("Task: The document is rich text. Use the Format menu to convert it, "
                                                 "keeping it named Comet and save.")]
     assert "Format" not in values and "Comet" in values, values
+
+
+def test_a_write_into_another_open_document_is_refused():
+    from grounder_planner.state import Element
+    goal = ("Task: Notepad has each station note open in a tab, with roster.txt. Collect the Owner names and write them "
+            "into roster.txt one per line. Save roster.txt.")
+    st = CompactState(goal, "desktop")
+    st.desktop_os = "windows"
+    el = Element(key=("uia-1", "u01:014"), eid="e10", ref="u01:014", surface="uia-1", role="textbox", name="Text editor",
+                 operations=("type", "read_text"))
+    st.elements[el.key] = el
+    st.by_eid["e10"] = el
+    st.surface = "uia-1"
+    d = Decision(op="act", steps=(Step(target="e10", action="replace", text="Casey\nHarper\nRowan"),))
+    st.title = "harbor-station.txt - Notepad"
+    st.render()
+    with pytest.raises(DecisionError) as exc:
+        validate(d, st)
+    assert exc.value.code == "wrong_document" and "roster.txt" in exc.value.message
+    st.title = "roster.txt - Notepad"
+    try:
+        validate(d, st)
+    except DecisionError as e:
+        assert e.code != "wrong_document"
+
+
+def test_an_act_receipts_post_state_title_updates_the_state():
+    st = CompactState("Task: x", "desktop")
+    st.desktop_os = "windows"
+    st.title = "roster.txt - Notepad"
+    st.observe(parse_receipt("act", json.dumps({"surface": "uia-1", "revision": 6, "kind": "act", "data": {
+        "steps": [{"op": "click"}], "post_state": {"title": "harbor-station.txt - Notepad"}}})), "act")
+    assert st.title == "harbor-station.txt - Notepad"

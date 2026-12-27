@@ -334,6 +334,14 @@ def _validate_step(step: Step, state: CompactState, visible: dict[str, Element],
         raise DecisionError("overwrites_document", f"{where}{el.eid} is the open document ({lines} lines): {action} "
                                                    f"would overwrite the whole file with {short(step.text, 40)!r}. "
                                                    f"To change words in it use {how}.")
+    written = write_target(state.goal)
+    shown = re.search(r"([\w.-]+\.[A-Za-z]{2,4})\s+-\s+\w", getattr(state, "title", "") or "")
+    if written and shown and action in (*REF_TYPE_ACTIONS, "replace_text") and norm(shown.group(1)) != norm(written) \
+            and getattr(state, "desktop_os", "") == "windows" \
+            and (el.role == "document" or re.search(r"editor|document|text area", el.name or "", re.I)):
+        # crew-roster wrote the roster into harbor-station.txt, the tab it had just read, and reported success
+        raise DecisionError("wrong_document", f"{where}the open document is {shown.group(1)}, but the goal writes into "
+                                              f"{written}: switch to the {written} tab or window first, then write.")
     if action == "replace_text" and not (step.find and step.text is not None):
         raise DecisionError("missing_text", f"{where}replace_text needs find (the exact text now in {el.eid}) and text "
                                             "(what replaces it).")
@@ -355,6 +363,16 @@ def _validate_step(step: Step, state: CompactState, visible: dict[str, Element],
 # the goal asks to replace a document's whole text: a whole-field replace is then what it wants
 WHOLE_TEXT = re.compile(r"\b(?:all|whole|entire|full)\s+(?:of\s+the\s+)?(?:text|contents?|document|file|note)\b|"
                         r"\bwith\s+only\b|\bnothing\s+else\b", re.I)
+
+
+WRITE_TARGET = re.compile(r"\b(?:write|type|put|enter|add|append|paste)\b[^.]*?\b(?:into|in|to)\s+"
+                          r"([\w-]+\.(?:txt|md|csv|log|ini|json|cfg|conf|py|js|html?|xml|yaml|yml|toml))\b", re.I)
+
+
+def write_target(goal: str) -> str:
+    """The one file the goal writes into ("write them into roster.txt"), or ""."""
+    found = {m.group(1).casefold() for m in WRITE_TARGET.finditer(goal_core(goal))}
+    return found.pop() if len(found) == 1 else ""
 
 
 def validate(decision: Decision, state: CompactState, last_dispatched: tuple | None = None) -> None:

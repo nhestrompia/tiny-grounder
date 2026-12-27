@@ -619,7 +619,9 @@ class CompactState:
                 self.drop_surface_controls(receipt.surface)
                 self.collections = {h: c for h, c in self.collections.items() if c.get("surface") != receipt.surface}
             surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
-            self.title = str(data.get("title") or surf.get("title") or self.title or "")
+            post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
+            # a Windows act reports the window title after it in post_state (a Notepad tab switch changes it)
+            self.title = str(data.get("title") or post.get("title") or surf.get("title") or self.title or "")
             self.url = str(data.get("url") or surf.get("url") or self.url or "")
             doc = surf.get("document") or data.get("document")
             if isinstance(doc, str) and doc.startswith("file://"):
