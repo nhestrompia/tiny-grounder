@@ -1,6 +1,7 @@
 """create_new: add a new item (note, reminder, collection, folder, shortcut, document) and give it a name."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ...procedures.macros import elem_label, ellipsis_variants
@@ -15,9 +16,31 @@ def kind_words(a: dict[str, Any]) -> str:
 
 
 async def name_it(ctx: SkillContext, a: dict[str, Any]) -> None:
-    """After New/Add the new item's name field has the focus: a ref-less type names it."""
-    if a.get("name"):
-        ctx.memo["typed"] = await ctx.act({"op": "type", "text": a["name"], "replace": True, "submit": True})
+    """After New/Add the new item's name field has the focus: a ref-less type names it. The name field can take a
+    moment to open, so a refused type is retried; if it still fails the item exists unnamed, and the skill stops
+    (final) rather than letting a later attempt create a second one."""
+    if not a.get("name"):
+        return
+    step = {"op": "type", "text": a["name"], "replace": True, "submit": True}
+    for i in range(3):
+        if i:
+            await asyncio.sleep(max(ctx.settle_wait, 0.5) if ctx.settle_wait else 0)
+            focus = await ctx.run("snapshot", {}, stop_on_error=False)
+            ref = focused_editable(focus)
+            step = {**step, **({"ref": ref} if ref else {})}
+        receipt = await ctx.act(step, stop_on_error=False)
+        if receipt.ok:
+            ctx.memo["typed"] = receipt
+            return
+    ctx.fail("created_unnamed", "the new item was created but its name field never took the typing; rename it "
+             "(rename skill) instead of creating another", final=True)
+
+
+def focused_editable(receipt: Any) -> str:
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    focus = data.get("focus") if isinstance(data.get("focus"), dict) else {}
+    role = str(focus.get("role") or "").casefold()
+    return str(focus.get("ref") or "") if focus and any(r in role for r in ("text", "edit", "field")) else ""
 
 
 async def via_menu(ctx: SkillContext, a: dict[str, Any]) -> None:

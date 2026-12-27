@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ...procedures.macros import m_find_replace_all
+from ...procedures.macros import elem_label, elements_of, pick, text_fields
 from ...procedures.postconditions import flat
 from ..base import DESKTOP, WINDOWS, Attempt, Skill, SkillContext, SkillStop, arg
 from ..common import editor, read_text, value_of
@@ -12,9 +12,12 @@ from ..guards import check_overwrite, wrong_document
 
 
 async def target(ctx: SkillContext, a: dict[str, Any]) -> dict[str, Any]:
-    el = await editor(ctx, a.get("target"))
+    try:
+        el = await editor(ctx, a.get("target"))
+    except SkillStop as exc:  # a named editor that is not there: the Replace dialog may still work
+        raise SkillStop(exc.code, exc.detail, final=False) from exc
     if el is None:
-        raise SkillStop("not_found", "no text editor in this window", final=True)
+        raise SkillStop("not_found", "no readable text editor in this window")
     ctx.memo["ref"] = el["ref"]
     return el
 
@@ -53,12 +56,40 @@ async def server_replace(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.memo["expect"] = (old.replace(a["find"], a["text"], 1) if old is not None else None)
 
 
+REPLACED = re.compile(r"(\d+)\s+occurrences?\s+(?:were\s+|was\s+)?replaced|replaced\s+(\d+)", re.I)
+
+
+def field_for(fields: list[dict[str, Any]], label: str) -> dict[str, Any] | None:
+    """The dialog's edit box for a label: the inner text box before the combo box around it."""
+    boxes = [e for e in fields if "combo" not in str(e.get("role", "")).casefold()]
+    return pick(boxes, label) or pick(fields, label)
+
+
 async def dialog(ctx: SkillContext, a: dict[str, Any]) -> None:
-    """The editor's Replace dialog (CTRL+H): Replace All, close (no save here: save is its own skill)."""
-    if not (a.get("find") and a.get("every")):
-        ctx.fail("skipped", "not an every-occurrence replace")
-    await target(ctx, a)
-    await m_find_replace_all(ctx, {"find": a["find"], "replace": a["text"], "save": False})
+    """The editor's Replace dialog (CTRL+H): fill Find what / Replace with, Replace All, read the dialog's own count,
+    close it (saving is its own skill). For editors whose text the accessibility tree does not expose."""
+    if not a.get("find"):
+        ctx.fail("skipped", "no find text")
+    before = await ctx.run("find", {"text": a["find"], "k": 4}, stop_on_error=False)
+    ctx.memo["seen_before"] = bool(before.ok and elements_of(before))
+    await ctx.act({"op": "key", "chord": "CTRL+H"})
+    els = await ctx.elements(refresh=True)
+    fields = text_fields(els)
+    find_f = field_for(fields, "Find what") or field_for(fields, "Find")
+    repl_f = field_for(fields, "Replace with") or field_for(fields, "Replace")
+    button = pick(els, "Replace All", ("button",)) or pick(els, "Replace all")
+    if not (find_f and repl_f and button):
+        ctx.fail("no_dialog", "the Replace dialog's fields or its Replace All button were not found", final=True)
+    await ctx.act({"op": "type", "ref": find_f["ref"], "text": a["find"], "replace": True},
+                  {"op": "type", "ref": repl_f["ref"], "text": a["text"], "replace": True},
+                  {"op": "click", "ref": button["ref"]})
+    snap = await ctx.run("snapshot", {"budget": 1500}, stop_on_error=False)
+    said = [elem_label(e) for e in elements_of(snap) if REPLACED.search(elem_label(e))] if snap.ok else []
+    said += [str(line) for line in (snap.payload.get("lines") or [] if isinstance(snap.payload, dict) else [])
+             if REPLACED.search(str(line))]
+    ctx.memo["dialog_said"] = said[0] if said else ""
+    await ctx.act({"op": "key", "chord": "ESCAPE"})
+    ctx.memo["dialog"] = True
 
 
 async def rewrite(ctx: SkillContext, a: dict[str, Any]) -> None:
@@ -76,7 +107,22 @@ async def rewrite(ctx: SkillContext, a: dict[str, Any]) -> None:
     ctx.memo["expect"] = new
 
 
+async def dialog_check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    said = ctx.memo.get("dialog_said", "")
+    m = REPLACED.search(said)
+    if m:
+        n = int(m.group(1) or m.group(2))
+        return (n > 0), f"the Replace dialog says: {said!r}"
+    after = await ctx.run("find", {"text": a["find"], "k": 4}, stop_on_error=False)
+    gone = after.ok and not elements_of(after)
+    if ctx.memo.get("seen_before") and gone:
+        return True, f"{a['find']!r} was found before Replace All and is gone now"
+    return False, "Replace All ran, but neither the dialog nor a search confirms the change"
+
+
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    if ctx.memo.get("dialog"):
+        return await dialog_check(ctx, a)
     text = value_of(ctx.memo.get("typed")) if ctx.memo.get("typed") is not None and not ctx.on_windows else None
     if text is None and ctx.memo.get("ref"):
         text = await read_text(ctx, {"ref": ctx.memo["ref"]})

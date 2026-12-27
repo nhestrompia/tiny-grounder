@@ -93,12 +93,47 @@ def dedupe(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(seen.values())
 
 
+QUALIFIED = re.compile(r'^\s*([\w ]{2,20}?)\s+["“]([^"”]+)["”](?:\s+in\s+(.+?))?\s*$')
+
+
+def parse_description(query: str) -> tuple[str, str, str]:
+    """(label, role, parent) of a description; 'textbox "Find what:" in Replace' (the form ambiguity reports use)
+    names the role and the parent too."""
+    m = QUALIFIED.match(query or "")
+    if m:
+        return m.group(2), m.group(1).strip().casefold(), (m.group(3) or "").strip()
+    return query, "", ""
+
+
+def nested_pick(top: list[dict[str, Any]], kind: str) -> dict[str, Any] | None:
+    """Two same-label matches where one sits inside the other (a combobox and its own edit box) are one control:
+    the inner one for typing, the outer one otherwise."""
+    if len(top) != 2:
+        return None
+    a, b = top
+    label = norm_label(elem_label(a))
+    if label != norm_label(elem_label(b)):
+        return None
+    inner = [e for e in top if label and norm_label(str(e.get("parent") or "")).endswith(label)]
+    if len(inner) != 1:
+        return None
+    outer = b if inner[0] is a else a
+    return inner[0] if kind == "field" else outer
+
+
 class DefaultRanker:
     """tiny-grounder's order plus exact-text match; equal best matches on different elements are ambiguous."""
 
     def rank(self, query: str, candidates: list[dict[str, Any]], kind: str) -> Resolution:
+        query, role, parent = parse_description(query)
         want = norm_label(query)
-        pool = [(e, tier(e, kind)) for e in dedupe(candidates)]
+        cands = dedupe(candidates)
+        if role:
+            narrowed = [e for e in cands if role_of(e) == role]
+            if parent:
+                narrowed = [e for e in narrowed if norm_label(parent) in norm_label(str(e.get("parent") or ""))] or narrowed
+            cands = narrowed or cands
+        pool = [(e, tier(e, kind)) for e in cands]
         pool = [(e, t) for e, t in pool if t is not None and elem_label(e)]
         if not want or not pool:
             return Resolution(None, "not_found")
@@ -116,6 +151,9 @@ class DefaultRanker:
             labels = {norm_label(elem_label(e)) for e in top}
             if reason == "exact" and len(labels) == 1 and same_place(top):
                 return Resolution(top[0], reason, top)  # one item reported twice under different refs
+            nested = nested_pick(top, kind)
+            if nested is not None:
+                return Resolution(nested, reason, top)
             return Resolution(None, "ambiguous", top)
         return Resolution(None, "not_found", [e for e, _ in pool][:8])
 
@@ -145,7 +183,7 @@ async def resolve(ctx: Any, description: str, kind: str = "any", surface: str = 
     from .base import SkillStop
 
     ranker = ctx.ranker or DefaultRanker()
-    args: dict[str, Any] = {"text": description, "k": 20}
+    args: dict[str, Any] = {"text": parse_description(description)[0], "k": 20}
     if surface:
         args["surface"] = surface
     receipt = await ctx.run("find", args, stop_on_error=False)

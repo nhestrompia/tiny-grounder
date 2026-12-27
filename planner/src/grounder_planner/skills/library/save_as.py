@@ -1,50 +1,98 @@
 """save_as: save (or export) the front document under a complete path through the file panel."""
 from __future__ import annotations
 
+import asyncio
 import posixpath
 from typing import Any
 
-from ...procedures.macros import (MacroStop, _menu, focus_node, m_save_as, node_of, norm_label, pick, text_fields)
-from ..common import named_file_check
+from ...procedures.macros import MacroStop, _menu, elem_label, focus_node, m_save_as, node_of, norm_label, pick, text_fields
 from ..base import DESKTOP, MAC, Attempt, Skill, SkillContext, arg
+from ..common import named_file_check
+
+PANEL_FIELDS = ("Save As", "Export As", "Name")
 
 
-async def plain(ctx: SkillContext, a: dict[str, Any]) -> None:
-    if a.get("format") and ctx.platform == MAC:
-        ctx.fail("skipped", "a format was given")
-    await m_save_as(ctx, {"path": a["path"], **({"menu": a["menu"]} if a.get("menu") else {})})
+def panel_parts(els: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The open file panel's name field and its commit button (None, None: no panel is up)."""
+    fields = text_fields(els)
+    field_ = next((pick(fields, label) for label in PANEL_FIELDS if pick(fields, label)), None)
+    commit = pick(els, "Save", ("button",)) or pick(els, "Export", ("button",))
+    return field_, commit
 
 
-async def with_format(ctx: SkillContext, a: dict[str, Any]) -> None:
-    """The macOS panel with a File Format pop-up: folder, format, name, commit."""
-    if not a.get("format") or ctx.platform != MAC:
-        ctx.fail("skipped", "no format")
-    folder, name = posixpath.split(a["path"].strip().rstrip("/"))
-    if a.get("menu"):
-        await _menu(ctx, a["menu"])
-    else:
+async def wait_panel(ctx: SkillContext, tries: int = 4) -> list[dict[str, Any]]:
+    """The panel's elements once it is up. A sheet slides in over a moment (the window can even read as gone while
+    it does); nothing is typed until it shows, so a missing panel never sends text into the document."""
+    for i in range(tries):
+        if i:
+            await asyncio.sleep(max(ctx.settle_wait, 0.5) if ctx.settle_wait else 0)
         try:
-            await _menu(ctx, ["File", "Save As…"])
+            els = await ctx.elements(refresh=True)
         except MacroStop:
-            await ctx.act({"op": "key", "chord": "CMD+S"})
+            continue
+        field_, commit = panel_parts(els)
+        if field_ is not None or commit is not None:
+            return els
+    ctx.fail("no_panel", "the save panel did not appear", final=True)
+    return []
+
+
+async def open_panel(ctx: SkillContext, menu: list[str] | None) -> None:
+    if menu:
+        await _menu(ctx, menu)
+        return
+    # TextEdit-style apps bind CMD+SHIFT+S to Duplicate; File > Save As… is the panel, CMD+S for an untitled one
+    try:
+        await _menu(ctx, ["File", "Save As…"])
+    except MacroStop:
+        await ctx.act({"op": "key", "chord": "CMD+S"})
+
+
+async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
+    """Folder (Go to: CMD+SHIFT+G), the File Format pop-up when given, the name, commit; a 'Replace' confirmation is
+    accepted only when the goal itself names the file."""
+    if ctx.platform != MAC:
+        ctx.fail("skipped", "not macOS")
+    folder, name = posixpath.split(a["path"].strip().rstrip("/"))
+    await open_panel(ctx, a.get("menu"))
+    await wait_panel(ctx)
     if folder:
         await ctx.act({"op": "key", "chord": "CMD+SHIFT+G"}, {"op": "type", "text": folder + "/", "replace": True, "submit": True})
     focused = focus_node(ctx.last)
-    els = await ctx.elements(refresh=True)
-    popup = next((e for e in els if any(r in str(e.get("role", "")).casefold() for r in ("popup", "pop up", "combo"))
-                  and any(w in norm_label(str(e.get("label") or "")) for w in ("format", "type", "file format"))), None)
-    if popup is not None and norm_label(str(popup.get("value") or "")) != norm_label(a["format"]):
-        await ctx.act({"op": "select_option", "ref": popup["ref"], "values": [a["format"]]})
-        els = await ctx.elements(refresh=True)
-    fields = text_fields(els)
-    field_ = (pick(fields, "Save As") or pick(fields, "Export As") or pick(fields, "Name")
-              or next((e for e in fields if focused and node_of(e["ref"]) == focused), None))
-    if field_ is None:
-        ctx.fail("not_found", "the panel's name field was not found")
-    steps: list[dict[str, Any]] = [{"op": "type", "ref": field_["ref"], "text": name, "replace": True}]
-    commit = pick(els, "Save", ("button",)) or pick(els, "Export", ("button",))
+    els = await wait_panel(ctx)
+    if a.get("format"):
+        popup = next((e for e in els if any(r in str(e.get("role", "")).casefold() for r in ("popup", "pop up", "combo"))
+                      and any(w in norm_label(str(e.get("label") or "")) for w in ("format", "type", "file format"))), None)
+        if popup is None:
+            ctx.fail("not_found", "the panel has no file format pop-up", final=True)
+        if norm_label(str(popup.get("value") or "")) != norm_label(a["format"]):
+            await ctx.act({"op": "select_option", "ref": popup["ref"], "values": [a["format"]]})
+            els = await wait_panel(ctx)
+    field_, commit = panel_parts(els)
+    if field_ is None and focused:
+        field_ = next((e for e in text_fields(els) if node_of(e["ref"]) == focused), None)
+    if name and field_ is None:
+        ctx.fail("not_found", "the panel's name field was not found", final=True)
+    steps: list[dict[str, Any]] = []
+    if name and norm_label(str(field_.get("value") or "")) != norm_label(name):
+        steps.append({"op": "type", "ref": field_["ref"], "text": name, "replace": True})
     steps.append({"op": "click", "ref": commit["ref"]} if commit else {"op": "key", "chord": "RETURN"})
     await ctx.act(*steps)
+    after = await ctx.elements(refresh=True)
+    exists = any("already exists" in norm_label(elem_label(e)) or "already exists" in norm_label(str(e.get("parent") or ""))
+                 for e in after)
+    replace = pick(after, "Replace", ("button",))
+    if exists and replace is not None:
+        if norm_label(name) not in norm_label(ctx.goal):
+            ctx.fail("would_replace", f"{name} already exists there and the goal does not name it", final=True)
+        await ctx.act({"op": "click", "ref": replace["ref"]})
+        ctx.notes.append(f"replaced the existing {name} (the goal names it)")
+
+
+async def windows_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
+    if ctx.platform == MAC:
+        ctx.fail("skipped", "macOS")
+    await m_save_as(ctx, {"path": a["path"], **({"menu": a["menu"]} if a.get("menu") else {})})
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
@@ -57,4 +105,4 @@ SKILL = Skill(
     {"path": arg("complete destination path including the file name"),
      "menu": arg("menu path that opens the panel; default File > Save As…", "array"),
      "format": arg("file format to pick in the panel, e.g. PNG or Rich Text Document")},
-    ("path",), (Attempt("panel", plain), Attempt("panel_with_format", with_format)), check, platforms=DESKTOP)
+    ("path",), (Attempt("mac_panel", mac_panel), Attempt("windows_panel", windows_panel)), check, platforms=DESKTOP)

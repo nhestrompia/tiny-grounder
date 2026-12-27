@@ -7,7 +7,7 @@ from typing import Any
 
 from ...procedures.macros import elem_label
 from ..base import DESKTOP, MAC, Attempt, Skill, SkillContext, arg, mod_key
-from ..common import listed, receipt_surface, split_folders, switch_to, transfer_verified
+from ..common import listed, receipt_surface, relative_folders, switch_to, transfer_verified
 
 TRASH = re.compile(r"^(?:the\s+)?(?:trash|bin|recycle bin|wastebasket)$", re.I)
 
@@ -40,8 +40,14 @@ async def to_folder(ctx: SkillContext, a: dict[str, Any]) -> None:
 
     name = await file_name(ctx, a["item"])
     ctx.memo.update(file=name, source=receipt_surface(ctx))
-    for folder in split_folders(a["destination"]):
+    folders = relative_folders(ctx, a["destination"])
+    if not folders:
+        ctx.fail("same_folder", "the destination is the folder already open", final=True)
+    for i, folder in enumerate(folders):
         await ctx.act({"op": "move_files", "names": [name], "destination": folder})
+        if ctx.on_windows and not transfer_verified(ctx.last, name):
+            ctx.fail("move_failed", f"{name!r} did not move into {folder!r}"
+                     + (f" (it is in {'/'.join(folders[:i])!r} now)" if i else ""), final=True)
     ctx.memo["target"] = receipt_surface(ctx)
 
 

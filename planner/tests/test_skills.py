@@ -466,6 +466,19 @@ async def test_copy_into_a_nested_folder_chains_the_server_transfer(tmp_path):
     assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
 
 
+@pytest.mark.parametrize("dest,ok", [("C:\\work\\reports\\2024\\November", True), ("D:\\other\\November", False)])
+async def test_copy_files_full_paths_are_cut_below_the_open_folder(tmp_path, dest, ok):
+    turns = [turn("read_rows"), turn("copy_files", item="onyx-summary.txt", destination=dest),
+             turn("report_blocked", reason="unreachable")]
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py")]) as client:
+        s = SkillsSession(client, FakeProvider(turns), "Task: copy onyx-summary.txt into the November folder.",
+                          "desktop", Limits(max_turns=6), Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        await s.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert "onyx-summary.txt" in server["tree"]["C:\\work"]  # the original never moves
+    assert (server["tree"].get("C:\\work\\reports\\2024\\November") == ["onyx-summary.txt"]) is ok
+
+
 async def test_menu_and_type_against_the_fake_arm(tmp_path):
     turns = [turn("menu_path", path=["File", "Export"]), turn("type_into", target="Title", text="Q3 plan"),
              turn("finish", status="completed", answer=None)]
@@ -508,3 +521,43 @@ async def test_click_through_the_fake_dialog(tmp_path):
 def test_every_skill_has_a_line_for_the_model(name):
     line = REG.get(name).line()
     assert line.startswith(name + "(") and " - " in line
+
+
+async def test_click_refuses_one_of_several_items_the_goal_fits(tmp_path):
+    labels = ["Add Green Steel Cutting Board to cart", "Add Copper Steel Cutting Board to cart", "Add Oak Bowl to cart"]
+    app = MiniDesktop(buttons=list(labels))
+    pick = turn("click", target=labels[0])
+    result, _, events = await session(app, [pick, turn("ask_user", question="Which board")], tmp_path,
+                                      goal="Task: Add the steel cutting board to my cart.")
+    skill = [e for e in events if e["type"] == "skill"][0]
+    assert skill["error"].startswith("ambiguous") and "Copper" in skill["error"] and not acts(app)
+    app = MiniDesktop(buttons=list(labels))
+    result, _, events = await session(app, [pick, turn("finish", status="completed", answer=None)], tmp_path,
+                                      goal="Task: Add the green steel cutting board to my cart.")
+    assert acts(app)[0]["op"] == "click"
+
+
+def test_ranker_reads_qualified_descriptions_and_nested_controls():
+    from grounder_planner.skills.ranker import DefaultRanker
+
+    combo = {"ref": "u03:000", "role": "combobox", "label": "Find what:", "parent": "Replace"}
+    box = {"ref": "u03:001", "role": "textbox", "label": "Find what:", "parent": "Replace · Find what:"}
+    other = {"ref": "u03:002", "role": "textbox", "label": "Replace with:", "parent": "Replace · Replace with:"}
+    r = DefaultRanker()
+    assert r.rank("Find what", [combo, box, other], "field").element is box
+    assert r.rank('combobox "Find what:" in Replace', [combo, box, other], "field").element is combo
+    twins = [{"ref": "a", "role": "button", "label": "OK", "parent": "Dialog A"},
+             {"ref": "b", "role": "button", "label": "OK", "parent": "Dialog B"}]
+    assert r.rank("OK", twins, "control").reason == "ambiguous"
+
+
+def test_commit_actions_takes_only_key_commits():
+    from grounder_planner.client import Receipt
+    from grounder_planner.skills_session import commit_actions
+
+    def rec(nxt):
+        return Receipt(tool="act", text="", ok=True, surface="ax-x", data={"next_call": nxt})
+
+    assert commit_actions(rec({"actions": [{"op": "key", "chord": "CMD+ENTER"}]})) == [{"op": "key", "chord": "CMD+ENTER"}]
+    assert commit_actions(rec({"actions": [{"op": "type", "ref": "a", "text": "<notes>"}]})) == []
+    assert commit_actions(rec({"tool": "snapshot", "arguments": {}})) == []

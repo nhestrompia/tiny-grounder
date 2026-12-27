@@ -5,14 +5,17 @@ import json
 from typing import Any
 
 from ...procedures.macros import elem_label, elements_of, norm_label
-from ..base import ALL, EVIDENCE_CHARS, Attempt, Skill, SkillContext, arg
-from ..common import data_of, editor, lines_of, read_text, window_title
+from ..base import ALL, EVIDENCE_CHARS, Attempt, Skill, SkillContext, SkillStop, arg
+from ..common import data_of, editor, lines_of, read_text, select_tab, window_title
 
 
 def match_lines(receipt: Any, query: str, cap: int = 12) -> list[str]:
     """find matches as text lines: the label, its value or cells, and where it sits."""
     out: list[str] = []
-    for e in elements_of(receipt):
+    data = data_of(receipt)
+    plain = [m for m in data.get("matches") or [] if isinstance(m, dict) and not m.get("ref")
+             and isinstance(m.get("text"), str) and m["text"]]  # page text: a match with no control behind it
+    for e in elements_of(receipt) + plain:
         label = elem_label(e)
         bits = [label]
         if isinstance(e.get("value"), str) and e["value"] and norm_label(e["value"]) != norm_label(label):
@@ -47,6 +50,9 @@ def page_text(receipt: Any, cap: int = EVIDENCE_CHARS) -> str:
     for key in ("text", "content", "markdown"):
         if isinstance(data.get(key), str):
             parts.insert(0, data[key])
+    if not parts:  # a page with nothing but its heading: the title (and where it is) is what it says
+        surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+        parts = [str(v) for v in (surf.get("title"), surf.get("url")) if v]
     out = "\n".join(parts)
     return out[:cap]
 
@@ -61,14 +67,22 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
             ctx.read(text)
             ctx.data["text"] = text
             return
-    if target or not ctx.web:
-        el = await editor(ctx, target) if target else None
-        if el is None and not target:
+    if not ctx.web:  # web pages have no editors: their text comes from find and the snapshot
+        el = None
+        if target:
+            try:
+                el = await editor(ctx, target)
+            except SkillStop:
+                # a document's name rather than a field's: bring its tab forward and read its editor
+                if not await select_tab(ctx, target):
+                    raise
+                ctx.memo["tab"] = target
+        if el is None and (not target or ctx.memo.get("tab")):
             el = await editor(ctx, None)
         if el is not None:
             text = await read_text(ctx, el)
             if text:
-                ctx.data["text"] = text[:EVIDENCE_CHARS]
+                ctx.data["text"] = (f"[{ctx.memo['tab']}]\n" if ctx.memo.get("tab") else "") + text[:EVIDENCE_CHARS]
                 if query:
                     hits = [line for line in lines_of(text) if norm_label(query) in norm_label(line)]
                     if hits:

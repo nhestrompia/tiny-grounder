@@ -40,7 +40,9 @@ PLATFORM_NOTES = {
     "macos": "macOS desktop apps. MOD in a shortcut is CMD. Windows of one app are switched with open_app(app, window).",
     "windows": "Windows desktop apps. MOD in a shortcut is CTRL. Notepad tabs and other windows are switched with "
                "open_app(app, window) using the tab or window title.",
-    "web": "A web page in a browser. Navigate with click on links and buttons; answer from read_value or read_rows.",
+    "web": "A web page in a browser. Navigate with click on links and buttons, or open_page (an address or 'back'); "
+           "answer from read_value or read_rows. A detail a list's columns do not show is on the row's own page: "
+           "click the row's link, then read_value there.",
 }
 
 SYSTEM = """You complete a computer task by choosing skills. Each turn, reply with exactly ONE JSON object:
@@ -56,6 +58,10 @@ Rules:
 - finish with status "completed" only after a result says "verified". Save documents the goal asks to save first.
 - For questions, read the value first (read_value or read_rows), then finish with status "answered" and the answer
   copied exactly from the evidence.
+- When the user says stop, cancel, never mind or hold off: report_blocked at once, saying what was left undone;
+  no other skill (not even a read).
+- If what the goal names fits several listed items (two people with that name, several products of that kind),
+  ask_user naming them before any act: never pick one yourself.
 - If a skill reports "ambiguous" and the goal says not to guess, ask_user naming the candidates. If what the goal
   names does not exist, report_not_found. If the goal says to stop or wait before a step, report_blocked or ask_user.
 
@@ -114,6 +120,20 @@ def answer_support(answer: Any, receipts: list[str], evidence: list[str]) -> str
     return ""
 
 
+COMMIT_KEYS = {"ENTER", "RETURN", "CMD+ENTER", "CMD+RETURN", "ESCAPE", "TAB", "CTRL+ENTER"}
+
+
+def commit_actions(receipt: Receipt) -> list[dict[str, Any]]:
+    """A receipt's next_call when it is only commit keys (the server's "the editor is still open" batch)."""
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    nxt = data.get("next_call") if isinstance(data.get("next_call"), dict) else {}
+    actions = nxt.get("actions") if isinstance(nxt.get("actions"), list) else []
+    if actions and all(isinstance(a, dict) and a.get("op") == "key" and str(a.get("chord", "")).upper() in COMMIT_KEYS
+                       for a in actions):
+        return [dict(a) for a in actions]
+    return []
+
+
 def decision_key(name: str, args: dict[str, Any]) -> str:
     return json.dumps([name, {k: v for k, v in args.items() if v is not None}], sort_keys=True)
 
@@ -133,7 +153,8 @@ class SkillsSession(PlannerSession):
         self.result: SessionResult | None = None
         self.started = 0.0
         self.calls_in_skill: list[str] = []
-        self.verified_at: dict[str, Any] = {}  # decision key -> where it verified (a moved page may redo it)
+        self.verified_at: dict[str, Any] = {}
+        self.pending_commit: list[dict[str, Any]] = []  # a key-only commit the last act's receipt asks for  # decision key -> where it verified (a moved page may redo it)
 
     # ---------------------------------------------------------------- tiny-grounder calls
 
@@ -182,6 +203,8 @@ class SkillsSession(PlannerSession):
             self.calls_in_skill.append(tool)
         if receipt.surface and receipt.ok:
             self._last_receipt = receipt
+        if tool in EFFECT_OPS and receipt.ok and not all(s.get("op") == "read_text" for s in args.get("actions") or [{}]):
+            self.pending_commit = commit_actions(receipt) if self.platform != "web" else []
         if tool != "done" and self.cstate is not None:
             self.cstate.observe(receipt, tool)
             self._windows(receipt)
@@ -458,6 +481,15 @@ class SkillsSession(PlannerSession):
             if support == "derived":
                 self.trace.write("answer_derived", answer=args["answer"])
             payload = {"answered": args["answer"]}
+        if not why and status == "completed" and self.pending_commit:
+            # the server says the last edit is still open (an inline editor, a date field): commit it before done
+            actions, self.pending_commit = self.pending_commit, []
+            self._skill_name = "commit"
+            try:
+                await self.call("act", {"actions": actions}, skill="commit")
+                result.auto_calls += 1
+            except MacroStop:
+                pass
         if why:
             result.done_refused += 1
             self.trace.write("finish_refused", turn=result.turns, args=args, reason=why)

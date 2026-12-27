@@ -4,6 +4,9 @@
   whole is refused (a gate run once typed a single word over a six-line file, saved it and claimed success).
 - ``wrong_document``: on Windows, a write into an open document other than the one file the goal writes into is
   refused (a gate run once wrote into the tab it had just read).
+- ``goal_ambiguous``: a click on a control whose label adds words the goal never says, while another control of
+  the same role carries every goal word it matched, is refused as ambiguous (the model picked one of several items
+  that fit the request).
 - decoys: skills never pick between look-alike elements or windows; ranker.py and common.switch_to refuse an
   ambiguous description instead, so a decoy file or window is never touched by a guess.
 """
@@ -47,3 +50,29 @@ def wrong_document(ctx: SkillContext, args: dict[str, Any]) -> str:
         return (f"wrong_document: the front document is {shown.group(1)}, but the goal writes into {written}; "
                 f"switch to it first (open_app with window {written!r})")
     return ""
+
+
+WORD = re.compile(r"[a-z0-9]+")
+FILLER = {"the", "and", "for", "with", "from", "into", "this", "that", "your", "you", "please", "task"}
+
+
+def words(text: str) -> set[str]:
+    return {w for w in WORD.findall(text.casefold()) if len(w) >= 3 and w not in FILLER}
+
+
+def goal_ambiguous(ctx: SkillContext, el: dict[str, Any]) -> None:
+    """Refuse a control picked among look-alikes: its label adds qualifiers the goal lacks and another control of
+    the same role has every goal word the picked one matched."""
+    label = str(el.get("label") or el.get("name") or el.get("text") or "")
+    goal = words(ctx.goal)
+    mine = words(label)
+    shared, extra = mine & goal, mine - goal
+    if len(shared) < 2 or not extra or ctx.state is None:
+        return
+    role = str(el.get("role") or "")
+    others = sorted({e.name for e in getattr(ctx.state, "elements", {}).values()
+                     if e.name and e.name != label and (not role or e.role == role) and shared <= words(e.name)
+                     and (not e.surface or e.surface == getattr(ctx.state, "surface", ""))})
+    if others:
+        names = "; ".join(repr(n) for n in [label, *others][:5])
+        raise SkillStop("ambiguous", f"the goal fits several controls ({names}); ask_user which one", final=True)

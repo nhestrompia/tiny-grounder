@@ -5,12 +5,15 @@ from typing import Any
 
 from ...procedures.macros import norm_label
 from ..base import DESKTOP, Attempt, Skill, SkillContext, arg
-from ..common import switch_to, window_title
+from ..common import select_tab, switch_to, window_title
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
-    receipt = await switch_to(ctx, a["app"], a.get("window") or "")
+    want = a.get("window") or ""
+    receipt = await switch_to(ctx, a["app"], want)
     ctx.memo["title"] = window_title(receipt)
+    if want and norm_label(want) not in norm_label(ctx.memo["title"]) and await select_tab(ctx, want):
+        ctx.memo["title"] = window_title(ctx.last)  # a tab of the front window, not a window of its own
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:

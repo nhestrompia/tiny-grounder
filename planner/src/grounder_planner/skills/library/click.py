@@ -6,10 +6,12 @@ from typing import Any
 from ...procedures.postconditions import changed
 from ..base import ALL, Attempt, Skill, SkillContext, arg
 from ..common import data_of, window_title
+from ..guards import goal_ambiguous
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     el = await ctx.resolve(a["target"], "control")
+    goal_ambiguous(ctx, el)
     ctx.memo["before"] = (ctx.state.url if ctx.state is not None else "", window_title(ctx.last))
     await ctx.act({"op": "click", "ref": el["ref"]})
 

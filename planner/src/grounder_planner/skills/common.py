@@ -4,6 +4,7 @@ Everything here is a tiny-grounder call or a reading of its receipts; nothing na
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -41,7 +42,9 @@ def pick_editor(elements: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The window's main text editor: a text area or document; of several, the one holding the most text."""
     editors = [e for e in elements if is_editor(e)]
     if not editors:
-        editors = [e for e in elements if has(role_of(e), INPUT_ROLES) and "search" not in norm_label(elem_label(e))]
+        # any text input, but not a search box or a dialog's labelled form field ("Find what:")
+        editors = [e for e in elements if has(role_of(e), INPUT_ROLES) and "search" not in norm_label(elem_label(e))
+                   and not elem_label(e).rstrip().endswith(":")]
     if not editors:
         return None
     return max(editors, key=lambda e: len(str(e.get("value") or "")))
@@ -55,6 +58,10 @@ async def editor(ctx: SkillContext, target: str | None) -> dict[str, Any] | None
     if found is None:
         snap = await ctx.run("snapshot", {}, stop_on_error=False)
         found = pick_editor(elements_of(snap)) if snap.ok else None
+        if found is None and snap.ok and (data_of(snap).get("omitted") or {}):
+            # the default budget left controls out (a toolbar-heavy editor window): look again with room for them
+            snap = await ctx.run("snapshot", {"budget": 2000}, stop_on_error=False)
+            found = pick_editor(elements_of(snap)) if snap.ok else None
     return found
 
 
@@ -151,6 +158,26 @@ async def switch_to(ctx: SkillContext, app: str, window: str = "") -> Receipt:
     return receipt
 
 
+APP_SUFFIX = re.compile(r"\s+[-–—]\s+[^-–—]+$")
+
+
+async def select_tab(ctx: SkillContext, want: str) -> bool:
+    """Select the one document tab whose label starts with ``want`` (a file name; " - Notepad" style suffixes are
+    ignored). Tabs of one window are not windows, so switch_to cannot raise them. False when no single tab fits."""
+    name = APP_SUFFIX.sub("", want.strip()).lstrip("*")
+    if not name:
+        return False
+    receipt = await ctx.run("find", {"text": name, "k": 20}, stop_on_error=False)
+    key = norm_label(name)
+    tabs = [e for e in elements_of(receipt) if ("tab" in role_of(e) or str(e.get("type") or "") == "view_control")
+            and norm_label(elem_label(e)).lstrip("*").startswith(key)]
+    refs = {e["ref"] for e in tabs}
+    if len(refs) != 1:
+        return False
+    await ctx.act({"op": "click", "ref": tabs[0]["ref"]})
+    return True
+
+
 async def found_exact(ctx: SkillContext, text: str, surface: str = "", kind: str = "item") -> list[dict[str, Any]]:
     """Elements whose label (or value) equals ``text`` on a surface, the typing echo of a text field excluded."""
     args: dict[str, Any] = {"text": text, "k": 20}
@@ -209,9 +236,32 @@ async def listed(ctx: SkillContext, name: str, surface: str = "") -> bool:
 
 
 def transfer_verified(receipt: Receipt | None, name: str) -> bool:
-    """A Windows copy_files/move_files receipt lists the names its destination listing verified."""
-    result = data_of(receipt).get("result")
-    return isinstance(result, dict) and name in (result.get("verified") or [])
+    """A Windows copy_files/move_files receipt lists the names its destination listing verified (in data.result or
+    in the step itself)."""
+    data = data_of(receipt)
+    result = data.get("result")
+    if isinstance(result, dict) and name in (result.get("verified") or []):
+        return True
+    steps = data.get("steps") or []
+    return any(isinstance(st, dict) and st.get("status") != "failed" and name in (st.get("verified") or [])
+               for st in steps)
+
+
+def relative_folders(ctx: SkillContext, destination: str) -> list[str]:
+    """The destination's folders below the folder the window shows now. A full path is cut after the current
+    folder's name; a full path that does not pass through it cannot be reached from here (final SkillStop)."""
+    parts = split_folders(destination)
+    here = str(getattr(ctx.state, "current_folder", "") or "") if ctx.state is not None else ""
+    here_name = split_folders(here)[-1] if here else ""
+    absolute = bool(re.match(r"^(?:[A-Za-z]:|[\\/]|~)", destination.strip()))
+    if here_name:
+        idx = [i for i, p in enumerate(parts) if p.casefold() == here_name.casefold()]
+        if idx:
+            return parts[idx[-1] + 1:]
+    if absolute:
+        raise SkillStop("unreachable", f"{destination!r} is not below the open folder {here or '(unknown)'}; give the "
+                        "folders below the open one (like reports/2025/May)", final=True)
+    return parts
 
 
 def names_file(title: str, document: str, path: str) -> bool:
@@ -230,12 +280,17 @@ def names_file(title: str, document: str, path: str) -> bool:
 
 
 async def named_file_check(ctx: SkillContext, path: str) -> tuple[bool | None, str]:
-    snap = await ctx.run("snapshot", {}, stop_on_error=False)
-    data = data_of(snap)
-    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
-    title, doc = str(surf.get("title") or data.get("title") or ""), str(surf.get("document") or data.get("document") or "")
     name = re.split(r"[\\/]", path.strip().rstrip("/\\"))[-1]
-    where = f"window title {title!r}" + (f", document {doc}" if doc else "")
-    if names_file(title, doc, path):
-        return True, f"{where} names {name}"
+    where = ""
+    for attempt in range(2):  # a window title can lag the open by a moment
+        if attempt:
+            await asyncio.sleep(max(ctx.settle_wait, 0.5) if ctx.settle_wait else 0)
+        snap = await ctx.run("snapshot", {}, stop_on_error=False)
+        data = data_of(snap)
+        surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+        title = str(surf.get("title") or data.get("title") or "")
+        doc = str(surf.get("document") or data.get("document") or "")
+        where = f"window title {title!r}" + (f", document {doc}" if doc else "")
+        if names_file(title, doc, path):
+            return True, f"{where} names {name}"
     return False, f"{where} does not name {name}"

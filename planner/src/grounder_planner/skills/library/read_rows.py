@@ -44,6 +44,19 @@ def row_texts(data: dict[str, Any]) -> list[str]:
     return out
 
 
+def linked_rows(data: dict[str, Any]) -> list[str] | None:
+    """With a linked scan, the rows whose own page mentioned the text, each with what that page said; else None."""
+    links = data.get("linked")
+    if not isinstance(links, list):
+        return None
+    out = []
+    for text, hit in zip(row_texts(data), links):
+        said = [str(m) for m in (hit.get("matches") or [])] if isinstance(hit, dict) else []
+        if said:
+            out.append(text + " | linked page: " + " / ".join(said)[:200])
+    return out
+
+
 def matches(text: str, needle: str, mode: str) -> bool:
     cells = [c.split(": ", 1)[-1].strip().casefold() for c in text.split(" | ")]
     n = needle.casefold()
@@ -61,19 +74,35 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     if not handle:
         ctx.fail("not_found", "no collection is listed here; open the list first", final=True)
     args: dict[str, Any] = {"collection": handle, "scope": "traverse"}
+    linked = a.get("linked") if ctx.web else None
+    if linked:
+        args["linked"] = linked
     receipt = await ctx.run("read_rows", args, stop_on_error=False)
     if not receipt.ok:
         receipt = await ctx.run("read_rows", {"collection": handle})
     data = data_of(receipt)
     rows = row_texts(data)
     total = len(rows)
+    if linked:
+        rows = linked_rows(data) or []
     needles = [n for n in (a.get("match"), a.get("and_match")) if n]
+    mode = a.get("mode") or "contains"
     for needle in needles:
-        rows = [r for r in rows if matches(r, needle, a.get("mode") or "contains")]
+        kept = [r for r in rows if matches(r, needle, mode)]
+        if not kept and rows and ctx.web and not linked and data.get("link_hint"):
+            # the text is in no cell, but each row links to its own page: look for it there
+            linked = needle
+            again = await ctx.run("read_rows", {**args, "linked": needle}, stop_on_error=False)
+            if again.ok:
+                data = data_of(again)
+                done = needles[:needles.index(needle)]  # the filters already applied, re-applied to the new rows
+                kept = [r for r in linked_rows(data) or [] if all(matches(r, n, mode) for n in done)]
+                ctx.notes.append(f"{needle!r} is in no row's cells; checked each row's linked page for it")
+        rows = kept
     coverage = data.get("coverage") or {}
     complete = coverage.get("complete")
     ctx.data.update(count=len(rows), rows=rows, complete=complete)
-    head = f"{len(rows)} row(s)"
+    head = f"{len(rows)} row(s)" + (f" whose linked page mentions {linked!r}" if linked else "")
     if needles:
         head += " matching " + " and ".join(repr(n) for n in needles) + f" ({a.get('mode') or 'contains'})"
         head += f", out of {total} row(s)"
@@ -96,5 +125,6 @@ SKILL = Skill(
     "result gives the count.",
     {"collection": arg("collection name as listed; omit for the main list"), "match": arg("text a row must have"),
      "and_match": arg("a second text the same row must also have"),
+     "linked": arg("web: text each row's linked page (its detail page) must mention"),
      "mode": arg("how match applies to a cell", enum=list(MODES))},
     (), (Attempt("read", run),), check, platforms=ALL, kind="read")

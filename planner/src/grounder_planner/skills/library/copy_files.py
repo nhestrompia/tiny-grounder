@@ -5,7 +5,7 @@ from typing import Any
 
 from ...procedures.macros import elem_label
 from ..base import DESKTOP, MAC, WINDOWS, Attempt, Skill, SkillContext, SkillStop, arg, mod_key
-from ..common import listed, receipt_surface, split_folders, switch_to, transfer_verified
+from ..common import listed, receipt_surface, relative_folders, switch_to, transfer_verified
 
 
 def destination_window(ctx: SkillContext, dest: str) -> bool:
@@ -31,12 +31,20 @@ async def via_copy_op(ctx: SkillContext, a: dict[str, Any]) -> None:
     it; each deeper level is a move_files of the copy, so no stray copy stays behind in the folders on the way."""
     if destination_window(ctx, a["destination"]):
         ctx.fail("skipped", "the destination is a window")
-    folders = split_folders(a["destination"])
+    folders = relative_folders(ctx, a["destination"])
+    if not folders:
+        ctx.fail("same_folder", "the destination is the folder already open", final=True)
     name = await file_name(ctx, a["item"])
     ctx.memo.update(file=name, source=receipt_surface(ctx), folders=folders)
     await ctx.act({"op": "copy_files", "names": [name], "destination": folders[0]})
-    for folder in folders[1:]:
+    if not transfer_verified(ctx.last, name):
+        # never go on to move steps: without a verified copy they would move the original itself
+        ctx.fail("copy_failed", f"copying {name!r} into {folders[0]!r} did not verify", final=True)
+    for i, folder in enumerate(folders[1:], 1):
         await ctx.act({"op": "move_files", "names": [name], "destination": folder})
+        if not transfer_verified(ctx.last, name):
+            ctx.fail("move_failed", f"the copy of {name!r} reached {'/'.join(folders[:i])!r} but did not move on "
+                     f"into {folder!r}", final=True)
     ctx.memo["target"] = receipt_surface(ctx)
     ctx.memo["moved_into"] = True
 
@@ -58,7 +66,7 @@ async def via_clipboard(ctx: SkillContext, a: dict[str, Any]) -> None:
     """Copy, open each folder of the destination in turn, paste."""
     if destination_window(ctx, a["destination"]):
         ctx.fail("skipped", "the destination is a window")
-    folders = split_folders(a["destination"])
+    folders = relative_folders(ctx, a["destination"])
     el = await ctx.resolve(ctx.memo.get("file") or a["item"], "item")
     ctx.memo.setdefault("file", elem_label(el))
     await ctx.act({"op": "click", "ref": el["ref"]}, {"op": "key", "chord": mod_key(ctx, "C")})
