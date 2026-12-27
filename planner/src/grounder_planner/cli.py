@@ -80,7 +80,7 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
         result_chars=cfg.planner.result_chars,
         thinking=cfg.planner.thinking or args.thinking,
         history_window=cfg.planner.history_window, conventions=cfg.planner.conventions,
-        stub_chars=cfg.planner.stub_chars,
+        stub_chars=cfg.planner.stub_chars, procedures=cfg.planner.procedures,
     )
     provider = build_provider(cfg, args.base_url)
     trace = Trace(args.trace)
@@ -173,7 +173,7 @@ def conversation_limits(args: argparse.Namespace, cfg: RunConfig | None) -> Limi
         result_chars=getattr(args, "result_chars", 0) or (planner.result_chars if planner else 12000),
         thinking=bool(planner.thinking) if planner else False,
         history_window=planner.history_window if planner else 0, conventions=planner.conventions if planner else True,
-        stub_chars=planner.stub_chars if planner else 120,
+        stub_chars=planner.stub_chars if planner else 120, procedures=planner.procedures if planner else False,
     )
 
 

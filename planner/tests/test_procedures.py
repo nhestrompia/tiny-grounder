@@ -1,0 +1,347 @@
+"""Procedure cards (retrieval, size) and planner-run macros (expansion, session dispatch)."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from planner_fakes import FakeProvider
+from grounder_planner.client import GrounderClient, parse_receipt
+from grounder_planner.procedures import cards
+from grounder_planner.procedures.macros import (
+    BY_NAME, MACROS, MacroContext, MacroStop, describe_result, ellipsis_variants, macros_for,
+)
+from grounder_planner.session import Limits, PlannerSession, Trace, system_prompt
+
+HERE = Path(__file__).resolve().parent
+FAKE_DESKTOP = [sys.executable, str(HERE / "fake_desktop.py")]
+
+REQUIRED = {
+    "mac": ["finder", "textedit", "preview", "notes", "stickies", "reminders", "calendar", "font-book", "shortcuts",
+            "system-settings", "calculator"],
+    "windows": ["explorer", "notepad", "notepad-plus-plus", "7-zip", "vlc", "libreoffice", "calculator"],
+    "web": ["generic"],
+}
+
+
+# ---------------------------------------------------------------- cards
+
+
+@pytest.mark.parametrize("platform,app", [(p, a) for p, apps in REQUIRED.items() for a in apps])
+def test_required_cards_exist(platform, app):
+    card = cards.load(platform, app)
+    assert card is not None, f"missing card {platform}/{app}"
+    assert card.text.startswith("# ")
+
+
+def test_cards_are_short_and_name_only_known_tools():
+    tool_words = {m.name for m in MACROS} | {"find", "open", "snapshot", "read_rows", "act", "done", "ocr", "screenshot"}
+    for card in cards.all_cards():
+        lines = card.text.splitlines()
+        assert len(lines) <= cards.MAX_LINES, f"{card.platform}/{card.app} has {len(lines)} lines"
+        assert all(len(line) <= 120 for line in lines), f"{card.platform}/{card.app} has a line over 120 characters"
+        # every macro a card mentions as name(...) is a real macro
+        for word in __import__("re").findall(r"\b([a-z_]+)\(", card.text):
+            assert word in tool_words, f"{card.platform}/{card.app} names unknown macro {word}"
+
+
+def test_every_alias_has_a_card():
+    for platform, apps in cards.ALIASES.items():
+        for app in apps:
+            assert cards.load(platform, app) is not None, f"alias {platform}/{app} without a card"
+
+
+def test_retrieval_by_goal():
+    assert cards.apps_in("Notepad shows a.txt and Notepad++ shows b.txt.", "windows") == ["notepad", "notepad-plus-plus"]
+    assert cards.apps_in("Notepad++ shows b.txt.", "windows") == ["notepad-plus-plus"]
+    assert cards.apps_in("In File Explorer, copy the file.", "windows") == ["explorer"]
+    # TextEdit's own Settings window is not System Settings
+    assert cards.apps_in("In TextEdit, open its graphical Settings window.", "mac") == ["textedit"]
+    assert cards.apps_in("Copy the note in Notes. In Stickies, create a sticky note.", "mac") == ["notes", "stickies"]
+    assert [c.app for c in cards.cards_for_goal("anything", "web")] == ["generic"]
+    assert cards.cards_for_goal("Open the terminal.", "desktop", "macos") == []
+
+
+def test_retrieval_by_surface():
+    assert cards.card_for_surface("ax-font-book", "desktop", "macos").app == "font-book"
+    assert cards.card_for_surface("ax-textedit", "desktop", "macos").app == "textedit"
+    assert cards.card_for_surface("ax-unknown-app", "desktop", "macos") is None
+    assert cards.card_for_surface("uia-123", "desktop", "windows") is None
+
+
+def test_cards_follow_conventions_in_system_prompt():
+    card = cards.render(cards.cards_for_goal("In Finder, rename it.", "desktop", "macos"))
+    text = system_prompt("desktop", "", "macos", conventions=True, cards=card, macros=True)
+    assert text.index("tiny-grounder conventions:") < text.index("Planner macros") < text.index("# Finder card")
+    assert "# Finder card" not in system_prompt("desktop", "", "macos", conventions=True)
+
+
+# ---------------------------------------------------------------- macros, expanded against a scripted server
+
+
+def env(kind: str, data: Any, surface: str = "ax-app", revision: int = 2) -> str:
+    return json.dumps({"surface": surface, "revision": revision, "kind": kind, "data": data})
+
+
+def err(code: str) -> str:
+    return json.dumps({"surface": "ax-app", "revision": 2, "error": {"code": code, "detail": code}})
+
+
+class Script:
+    """Answers each call from a function of (tool, args); records the calls."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def __call__(self, tool: str, args: dict[str, Any]):
+        self.calls.append((tool, args))
+        return parse_receipt(tool, self.answer(tool, args))
+
+
+def ok(tool, args):
+    return env(tool, {"status": "completed"})
+
+
+async def run_macro(name: str, args: dict[str, Any], answer=ok, platform: str = "macos"):
+    script = Script(answer)
+    ctx = MacroContext(platform, script)
+    error = ""
+    try:
+        await BY_NAME[name].run(ctx, args)
+    except MacroStop as exc:
+        error = str(exc)
+    return script.calls, ctx, error
+
+
+def steps(call):
+    return call[1]["actions"]
+
+
+async def test_save_uses_platform_modifier():
+    calls, _, _ = await run_macro("save_file", {})
+    assert calls == [("act", {"actions": [{"op": "key", "chord": "CMD+S"}]})]
+    calls, _, _ = await run_macro("save_file", {}, platform="windows")
+    assert steps(calls[0]) == [{"op": "key", "chord": "CTRL+S"}]
+
+
+async def test_rename_is_inline_type_on_mac_and_rename_op_on_windows():
+    calls, _, _ = await run_macro("rename_item", {"ref": "ax-finder:r1:f2", "name": "b.txt"})
+    assert steps(calls[0]) == [{"op": "type", "ref": "ax-finder:r1:f2", "text": "b.txt", "replace": True, "submit": True}]
+    calls, _, _ = await run_macro("rename_item", {"ref": "u01:004", "name": "b.txt"}, platform="windows")
+    assert steps(calls[0]) == [{"op": "rename", "ref": "u01:004", "name": "b.txt"}]
+
+
+async def test_menu_retries_with_ellipsis():
+    def answer(tool, args):
+        path = args["actions"][0]["path"]
+        return env("act", {"status": "completed"}) if path[-1] == "Export…" else err("not_found")
+    calls, ctx, error = await run_macro("menu_path", {"path": ["File", "Export"]}, answer)
+    assert not error and [steps(c)[0]["path"] for c in calls] == [["File", "Export"], ["File", "Export…"]]
+    assert "File > Export…" in ctx.notes[0]
+    assert ellipsis_variants(["File", "Save As..."])[1] == ["File", "Save As…"]
+
+
+async def test_menu_stops_on_other_errors():
+    calls, _, error = await run_macro("menu_path", {"path": ["File", "Close"]}, lambda t, a: err("disabled"))
+    assert error == "disabled" and len(calls) == 1
+
+
+async def test_context_menu_pick_clicks_the_named_item():
+    def answer(tool, args):
+        op = args["actions"][0]["op"]
+        if op == "context_menu":
+            return env("act", {"status": "completed", "menu": [
+                {"ref": "ax-app:r3:m1", "role": "menu item", "label": "Open"},
+                {"ref": "ax-app:r3:m2", "role": "menu item", "label": "Duplicate"}]})
+        return ok(tool, args)
+    calls, _, error = await run_macro("context_menu_pick", {"ref": "ax-app:r2:f1", "item": "duplicate"}, answer)
+    assert not error
+    assert steps(calls[0]) == [{"op": "context_menu", "ref": "ax-app:r2:f1"}]
+    assert steps(calls[1]) == [{"op": "click", "ref": "ax-app:r3:m2"}]
+
+
+async def test_context_menu_pick_sets_a_row_property_with_select_option():
+    def answer(tool, args):
+        if args.get("actions", [{}])[0].get("op") == "context_menu":
+            return env("act", {"menu": [{"ref": "ax-app:r3:m7", "role": "menu", "label": "Priority"}]})
+        return ok(tool, args)
+    calls, _, _ = await run_macro("context_menu_pick", {"ref": "ax-app:r2:x", "item": "Priority", "option": "High"}, answer)
+    assert steps(calls[1]) == [{"op": "select_option", "ref": "ax-app:r3:m7", "values": ["High"]}]
+
+
+async def test_context_menu_pick_reports_a_missing_item():
+    def answer(tool, args):
+        return env("snapshot" if tool == "snapshot" else "act", {"menu": [{"ref": "ax-app:r3:m1", "label": "Open"}]})
+    calls, ctx, error = await run_macro("context_menu_pick", {"ref": "ax-app:r2:x", "item": "Archive"}, answer)
+    assert error == "not_found" and "Archive" in ctx.notes[0]
+
+
+async def test_click_labels_maps_labels_to_refs_in_one_batch():
+    keypad = [{"ref": f"ax-calculator:r1:k{label}", "role": "button", "label": label}
+              for label in ["All Clear", "1", "2", "Add", "Equals"]]
+
+    def answer(tool, args):
+        return env("snapshot", {"other_controls": keypad}) if tool == "snapshot" else ok(tool, args)
+    calls, _, error = await run_macro("click_labels", {"labels": ["All Clear", "1", "Add", "2", "Equals"]}, answer)
+    assert not error and calls[0][0] == "snapshot"
+    assert [s["ref"].rsplit(":k", 1)[1] for s in steps(calls[1])] == ["All Clear", "1", "Add", "2", "Equals"]
+
+
+async def test_copy_paste_across_apps_into_a_new_item():
+    def answer(tool, args):
+        if tool == "snapshot":
+            return env("snapshot", {"other_controls": [{"ref": "ax-stickies:r4:t1", "role": "text area", "label": "note"}]},
+                       surface="ax-stickies")
+        return ok(tool, args)
+    calls, _, error = await run_macro("copy_paste", {"source_ref": "ax-notes:r2:e1", "target_app": "Stickies",
+                                                     "new_item": True}, answer)
+    assert not error
+    assert steps(calls[0]) == [{"op": "focus", "ref": "ax-notes:r2:e1"}, {"op": "key", "chord": "CMD+A"},
+                               {"op": "key", "chord": "CMD+C"}]
+    assert calls[1] == ("open", {"destination": {"app": "Stickies"}})
+    assert steps(calls[2]) == [{"op": "key", "chord": "CMD+N"}]
+    assert steps(calls[-1]) == [{"op": "focus", "ref": "ax-stickies:r4:t1"}, {"op": "key", "chord": "CMD+V"}]
+
+
+async def test_copy_paste_a_file_into_a_window_target():
+    calls, _, _ = await run_macro("copy_paste", {"source_ref": "ax-finder:r1:f3", "select_all": False,
+                                                 "target_app": "Finder::dest"},
+                                  lambda t, a: env("snapshot", {}) if t == "snapshot" else ok(t, a))
+    assert steps(calls[0]) == [{"op": "click", "ref": "ax-finder:r1:f3"}, {"op": "key", "chord": "CMD+C"}]
+    assert calls[1] == ("open", {"destination": "Finder::dest"})
+    assert steps(calls[-1])[-1] == {"op": "key", "chord": "CMD+V"}
+
+
+async def test_append_text_moves_to_the_end_and_never_replaces():
+    calls, _, _ = await run_macro("append_text", {"ref": "ax-notes:r2:e1", "text": "Next line.", "new_line": True})
+    assert steps(calls[0]) == [{"op": "focus", "ref": "ax-notes:r2:e1"}, {"op": "key", "chord": "CMD+DOWN"},
+                               {"op": "type", "ref": "ax-notes:r2:e1", "text": "\nNext line.", "replace": False}]
+    calls, _, _ = await run_macro("append_text", {"ref": "u01:006", "text": "x", "save": True}, platform="windows")
+    assert steps(calls[0])[1] == {"op": "key", "chord": "CTRL+END"} and steps(calls[1]) == [{"op": "key", "chord": "CTRL+S"}]
+
+
+async def test_save_as_on_mac_goes_to_the_folder_then_names_and_commits():
+    panel = [{"ref": "ax-textedit:r5:n1", "role": "text field", "label": "Save As"},
+             {"ref": "ax-textedit:r5:b1", "role": "button", "label": "Cancel"},
+             {"ref": "ax-textedit:r5:b2", "role": "button", "label": "Save"}]
+
+    def answer(tool, args):
+        return env("snapshot", {"other_controls": panel}) if tool == "snapshot" else ok(tool, args)
+    calls, _, error = await run_macro("save_as", {"path": "~/work/out/note.rtf"}, answer)
+    assert not error
+    assert steps(calls[0]) == [{"op": "menu", "path": ["File", "Save As…"]}]
+    assert steps(calls[1]) == [{"op": "key", "chord": "CMD+SHIFT+G"},
+                               {"op": "type", "text": "~/work/out/", "replace": True, "submit": True}]
+    assert calls[2][0] == "snapshot"
+    assert steps(calls[3]) == [{"op": "type", "ref": "ax-textedit:r5:n1", "text": "note.rtf", "replace": True},
+                               {"op": "click", "ref": "ax-textedit:r5:b2"}]
+
+
+async def test_save_as_on_windows_types_the_full_path():
+    calls, _, _ = await run_macro("save_as", {"path": "C:\\out\\a.txt"}, platform="windows")
+    assert steps(calls[0]) == [{"op": "key", "chord": "CTRL+SHIFT+S"}]
+    assert steps(calls[1]) == [{"op": "type", "text": "C:\\out\\a.txt", "replace": True}, {"op": "key", "chord": "ENTER"}]
+
+
+async def test_find_replace_all_fills_the_dialog():
+    dialog = [{"ref": "u03:001", "role": "edit", "label": "Find what :"}, {"ref": "u03:003", "role": "edit", "label": "Replace with :"},
+              {"ref": "u03:00h", "role": "button", "label": "Replace All"}]
+
+    def answer(tool, args):
+        return env("snapshot", {"other_controls": dialog}, surface="uia-1") if tool == "snapshot" else ok(tool, args)
+    calls, _, error = await run_macro("find_replace_all", {"find": "old", "replace": "new"}, answer, platform="windows")
+    assert not error
+    assert steps(calls[2]) == [{"op": "type", "ref": "u03:001", "text": "old", "replace": True},
+                               {"op": "type", "ref": "u03:003", "text": "new", "replace": True},
+                               {"op": "click", "ref": "u03:00h"}]
+    assert steps(calls[3]) == [{"op": "key", "chord": "ESCAPE"}, {"op": "key", "chord": "CTRL+S"}]
+
+
+async def test_copy_into_folder_opens_each_level():
+    def answer(tool, args):
+        return env("snapshot", {"rows": [{"ref": "u01:010", "role": "listitem", "label": "a"},
+                                         {"ref": "u01:011", "role": "listitem", "label": "b"}]}, surface="uia-1")
+    calls, _, error = await run_macro("copy_into_folder", {"ref": "u01:005", "folders": ["a", "b"]}, answer,
+                                      platform="windows")
+    assert not error
+    assert steps(calls[0]) == [{"op": "click", "ref": "u01:005"}, {"op": "key", "chord": "CTRL+C"}]
+    assert steps(calls[1]) == [{"op": "click", "ref": "u01:010"}, {"op": "key", "chord": "ENTER"}]
+    assert steps(calls[2]) == [{"op": "click", "ref": "u01:011"}, {"op": "key", "chord": "ENTER"}]
+    assert steps(calls[3]) == [{"op": "key", "chord": "CTRL+V"}]
+
+
+async def test_read_rows_answer_counts_and_reminds_to_finish():
+    calls, ctx, _ = await run_macro("read_rows_answer", {"collection": "list-2", "where": "name ends with .csv", "count": True},
+                                    lambda t, a: env("read_rows", {"rows": []}), platform="windows")
+    assert calls == [("read_rows", {"collection": "list-2", "where": "name ends with .csv", "measures": "count"})]
+    assert "done" in ctx.notes[0]
+
+
+def test_macro_sets_per_platform_and_argument_checks():
+    mac = {m.name for m in macros_for("desktop", "macos")}
+    win = {m.name for m in macros_for("desktop", "windows")}
+    web = {m.name for m in macros_for("web")}
+    assert {"save_file", "save_as", "menu_path", "rename_item", "copy_paste", "append_text", "context_menu_pick"} <= mac
+    assert {"find_replace_all", "replace_in_text", "copy_into_folder"} <= win - mac
+    assert web == {"read_rows_answer"}
+    assert BY_NAME["rename_item"].check({"ref": "x"}) == "rename_item needs name"
+    assert "no argument" in BY_NAME["save_file"].check({"path": "x"})
+    assert "list of strings" in BY_NAME["menu_path"].check({"path": "File > Save"})
+    for m in MACROS:  # small schemas for a small model
+        assert len(json.dumps(m.openai())) < 900, m.name
+
+
+def test_describe_result_keeps_the_last_receipt_whole():
+    long = parse_receipt("act", env("act", {"pad": "x" * 2000}))
+    text = describe_result("save_as", [("act", {}, long), ("act", {}, long)], ["n1"], "")
+    assert text.startswith("macro save_as: 2 call(s), all ok") and text.count("x" * 2000) == 1 and "note: n1" in text
+
+
+# ---------------------------------------------------------------- session dispatch over MCP (fake desktop)
+
+
+async def run_session(turns, tmp_path, procedures=True, goal="In Finder, rename offsite-agenda.txt to agenda-final.txt."):
+    provider = FakeProvider(turns)
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        trace = Trace(tmp_path / "trace.jsonl")
+        session = PlannerSession(client, provider, goal, "desktop", Limits(procedures=procedures), trace, desktop_os="macos")
+        result = await session.run()
+        state = json.loads((await client.call("state", {})).text)
+    events = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
+    return result, provider, events, state
+
+
+async def test_session_runs_a_macro_as_real_calls(tmp_path):
+    turns = [("snapshot", {}), ("rename_item", {"ref": "ax-finder:r1:f4", "name": "agenda-final.txt"}),
+             ("done", {"result": {"completed": True}})]
+    result, provider, events, state = await run_session(turns, tmp_path)
+    assert result.outcome == "done" and result.calls == 3 and result.invalid_calls == 0
+    assert state["revision"] == 2  # the expanded act reached the server
+    start = events[0]
+    assert start["procedures"] is True and start["cards"] == ["finder"]
+    assert "rename_item" in start["tools"] and "# Finder card" in start["system_prompt"]
+    expanded = [e for e in events if e["type"] == "call" and e.get("macro") == "rename_item"]
+    assert len(expanded) == 1 and expanded[0]["name"] == "act"
+    assert expanded[0]["args"]["actions"][0] == {"op": "type", "ref": "ax-finder:r1:f4", "text": "agenda-final.txt",
+                                                 "replace": True, "submit": True}
+    reply = [m for m in provider.prompts[2] if m["role"] == "tool"][-1]["content"]
+    assert reply.startswith("macro rename_item: 1 call(s), all ok") and '"kind": "act"' in reply
+
+
+async def test_session_rejects_bad_macro_args_and_repeats(tmp_path):
+    turns = [("rename_item", {"ref": "ax-finder:r1:f4"}), ("save_file", {}), ("save_file", {}),
+             ("done", {"result": {"completed": True}})]
+    result, provider, events, _ = await run_session(turns, tmp_path)
+    assert result.invalid_calls == 1 and result.repeats == 0  # the second save runs in a new state (revision bumped)
+    assert result.calls == 3
+
+
+async def test_procedures_off_offers_no_macros_or_cards(tmp_path):
+    turns = [("save_file", {}), ("done", {"result": {"completed": True}})]
+    result, provider, events, _ = await run_session(turns, tmp_path, procedures=False)
+    assert result.invalid_calls == 1 and "save_file" not in events[0]["tools"]
+    assert "card" not in events[0]["system_prompt"]

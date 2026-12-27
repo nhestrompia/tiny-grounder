@@ -73,6 +73,7 @@ class PlannerConfig:
     conventions: bool = True  # plain arm prompt v2: tiny-grounder's platform conventions verbatim (False = prompt v1)
     history_window: int = 0  # plain arm: latest receipts kept in full; older ones cut to stub_chars (0 = all)
     stub_chars: int = 120
+    procedures: bool = False  # plain arm: app procedure cards in the prompt plus the planner-run macro tools
 
 
 @dataclass(frozen=True)
