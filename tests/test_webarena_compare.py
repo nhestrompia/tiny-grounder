@@ -47,6 +47,8 @@ if module == "demo.cli_bench":
                       zero_usage_confirmed=True, cost_usd=0)
     if mode == "interrupted":
         record.update(input_tokens=5000, output_tokens=100, tool_calls=3)
+    if mode == "billed-startup":
+        record.update(mcp_ready=False, input_tokens=5000, output_tokens=100, tool_calls=0, cost_usd=0.01)
     if mode == "truncated":
         event = dict(type="assistant", error="rate_limit", is_api_error_message=True, api_error_status=429)
         (out / "logs" / (rid + "__launch.agent.jsonl")).write_text(json.dumps(event))
@@ -140,27 +142,30 @@ def test_compare_exits_after_all_rate_limit_retries(tmp_path):
     assert not (out / "scores.jsonl").exists()
 
 
-@pytest.mark.parametrize("mode", ["interrupted", "truncated"])
-def test_limit_after_work_preserves_usage_across_resume(tmp_path, mode):
+@pytest.mark.parametrize("mode,first_exit,resume_exit", [
+    ("interrupted", 2, 0), ("truncated", 2, 2), ("billed-startup", 1, 1),
+])
+def test_preserve_work_across_resume(tmp_path, mode, first_exit, resume_exit):
     result, out = run_compare(tmp_path, mode, tasks="wa-1", arms="grounder")
-    assert result.returncode == 2, result.stderr
+    assert result.returncode == first_exit, result.stderr
     log, = (out / "logs").glob("*.json")
     original = log.read_bytes()
     resumed, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
-    assert resumed.returncode == 0, resumed.stderr
+    assert resumed.returncode == resume_exit, resumed.stderr
+    if resume_exit:
+        assert not (out / "scores.jsonl").exists()
     assert log.read_bytes() == original
     assert (out / "events.jsonl").read_text().count("demo.cli_bench") == 1
 
 
-@pytest.mark.parametrize("failure", [{"mcp_ready": False}, {
-    "agent_error": "rate limit", "launch_id": "refused", "input_tokens": 0, "output_tokens": 0, "tool_calls": 0,
-    "zero_usage_confirmed": True, "cost_usd": 0,
-}])
+@pytest.mark.parametrize("failure", [{"mcp_ready": False}, {"agent_error": "rate limit"}])
 def test_resume_replaces_infrastructure_failures(tmp_path, failure):
     result, out = run_compare(tmp_path, tasks="wa-1", arms="grounder")
     assert result.returncode == 0
     record = next((out / "logs").glob("*.json"))
-    record.write_text(json.dumps({**json.loads(record.read_text()), **failure}))
+    record.write_text(json.dumps({**json.loads(record.read_text()), **failure, "launch_id": "refused",
+                                  "input_tokens": 0, "output_tokens": 0, "tool_calls": 0,
+                                  "zero_usage_confirmed": True, "cost_usd": 0}))
     resumed, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
     assert resumed.returncode == 0
     assert len(list((out / "limited").glob(f"attempt.*/{record.name}"))) == 1
@@ -186,6 +191,17 @@ def test_corrupt_resume_cannot_leave_official_results_visible(tmp_path):
     record.write_text("{")
     resumed, _ = run_compare(tmp_path, "reset-failure", tasks="wa-1", arms="grounder")
     assert resumed.returncode != 0
-    archived, = (out / "limited").glob(f"attempt.*/{record.name}")
-    assert archived.read_text() == "{"
+    assert record.read_text() == "{"
+    assert "UNVERIFIED_ATTEMPT" in (out / "compare.log").read_text()
     assert not any((out / name).exists() for name in ("results.md", "scores.jsonl", "runs.jsonl"))
+
+
+def test_orphaned_launch_evidence_blocks_replacement(tmp_path):
+    logs = tmp_path / "output" / "logs"
+    logs.mkdir(parents=True)
+    trace = logs / "claude-test__grounder__wa-1__0__launch.agent.jsonl"
+    trace.write_text("{}")
+    result, out = run_compare(tmp_path, tasks="wa-1", arms="grounder")
+    assert result.returncode == 1
+    assert trace.read_text() == "{}"
+    assert not (out / "events.jsonl").exists()

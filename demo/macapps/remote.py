@@ -374,6 +374,11 @@ tell application "Notes"
 end tell''', timeout=15)
 
 
+# The first Notes Apple event also launches the application on a cold guest.
+# Only setup gets the longer wait. Agent and checker timeouts stay unchanged.
+NOTES_SETUP_TIMEOUT = 40
+
+
 def note_delete(name: str) -> None:
     osascript(f'''
 tell application "Notes"
@@ -384,7 +389,7 @@ tell application "Notes"
   end repeat
   if exists note {quote_script(name)} then error "benchmark note could not be deleted"
  end tell
-end tell''', timeout=15)
+end tell''', timeout=NOTES_SETUP_TIMEOUT)
     note_delete_recently_deleted(name)
 
 
@@ -1450,7 +1455,7 @@ tell application "Notes"
    end if
   end repeat
  end repeat
-end tell''', timeout=15)
+end tell''', timeout=NOTES_SETUP_TIMEOUT)
 
 
 def reminder_create(list_name: str, reminder_name: str) -> None:
@@ -2310,10 +2315,12 @@ def ui_ready(task: dict) -> tuple[bool, str]:
         error: Exception | None = None
         # System Settings can take ~30s to expose its first AX window on a cold VM.
         # This is fixture setup, before the agent launches or its timer starts.
+        # Stop scheduling retries at the deadline. The final in-flight probe
+        # has its own subprocess timeouts and can finish later.
         deadline = time.monotonic() + 40 if name == "System Settings" else None
-        attempts = 0
-        while attempts < 6 or (deadline is not None and time.monotonic() < deadline):
-            attempts += 1
+        for attempt in range(80 if deadline is not None else 6):
+            if attempt and deadline is not None and time.monotonic() >= deadline:
+                break
             try:
                 osascript(f'tell application {quote_script(name)} to activate', timeout=2)
             except (subprocess.TimeoutExpired, RuntimeError):

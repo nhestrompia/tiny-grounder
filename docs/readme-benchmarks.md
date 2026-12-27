@@ -27,7 +27,7 @@ for repeat in 1 2 3; do
 done
 ```
 
-The driver archives stale reports and invalid attempts. Check for `COMPARE_ALL_DONE` in each comparison log. Before the official evaluator finishes, a successful harness completion alone does not establish task success. New score rows carry the launch ID. Older unbound score files remain readable by the report generator but cannot pass the candidate checker.
+The driver retires stale reports before resuming. It archives failed startups only with explicit evidence of zero usage. If an attempt is corrupt, a launch trace has no record, or MCP startup failed with billed or unknown usage, the driver preserves the evidence and stops with `UNVERIFIED_ATTEMPT`. Reconcile the original evidence or run a fresh schedule in a separate directory. Check for `COMPARE_ALL_DONE` in each comparison log. Before the official evaluator finishes, a successful harness completion alone does not establish task success. New score rows carry the launch ID. Older unbound score files remain readable by the report generator but cannot pass the candidate checker.
 
 ## Resume after an agent usage limit
 
@@ -36,6 +36,8 @@ Keep the output directory and repeat the same command after the limit resets. Th
 ## Desktop guests
 
 After the web run, stop its fixtures. Reserve each guest only while idle. The VM helpers deploy the current source, so keep the checkout unchanged during all runs.
+
+If a desktop runner stops after launch and leaves traces without an attempt record, resume stops before launching that cell again. Recover the original record or preserve the interrupted directory and repeat the entire schedule in a new directory. A server-side `done` event alone cannot establish final usage or the independent checker result.
 
 ```bash
 .venv/bin/python -m demo.winapps.bench --agent "$AGENT" --tools tiny-grounder \

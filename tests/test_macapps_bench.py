@@ -544,6 +544,24 @@ def test_app_pids_prefers_real_foreground_app(monkeypatch) -> None:
     assert remote.app_pids("Shortcuts") == [20017]
 
 
+def test_desktop_resume_preserves_orphan_launch_after_quota_refusal(tmp_path):
+    from demo.benchmark_attempts import resume_attempt
+
+    path = tmp_path / "run.json"
+    refused = dict(launch_id="run__first", input_tokens=0, output_tokens=0, tool_calls=0,
+                   invalid_reason="quota_exhausted", zero_usage_confirmed=True, cost_usd=0)
+    path.write_text(json.dumps(refused))
+    (tmp_path / "run__first.agent.jsonl").write_text("{}")
+    assert resume_attempt(path) is None
+    assert resume_attempt(path) is None
+    trace = tmp_path / "run__second.server.jsonl"
+    trace.write_text('{"type":"call"}')
+    with pytest.raises(RuntimeError, match="run__second"):
+        resume_attempt(path)
+    assert trace.read_text() == '{"type":"call"}'
+    assert not path.exists()
+
+
 def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
     calls = []
 
@@ -586,6 +604,24 @@ def test_prelaunch_window_wait_is_bounded(monkeypatch, app, ready_at, expected) 
     assert elapsed <= (40 if app == "System Settings" else 3)
     if not ok:
         assert "no accessible window" in message
+
+
+def test_settings_does_not_schedule_a_probe_after_deadline(monkeypatch):
+    probes = []
+    elapsed = 0.0
+
+    def dump(app):
+        nonlocal elapsed
+        probes.append(elapsed)
+        elapsed += 10
+        raise RuntimeError("no accessible window")
+
+    monkeypatch.setattr(remote.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(remote.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: None)
+    monkeypatch.setattr(remote, "axdump", dump)
+    assert not remote.ui_ready({"app": "System Settings"})[0]
+    assert probes == [0, 10, 20, 30]
 
 
 def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None:
@@ -864,6 +900,14 @@ def test_note_delete_also_purges_only_named_recently_deleted_note(monkeypatch) -
     assert 'tell folder "Notes"' in scripts[0]
     assert 'folder "Recently Deleted"' in scripts[1]
     assert "Brass sparrows count the tide." in scripts[1]
+
+
+def test_notes_setup_allows_cold_launch_only_on_initial_cleanup(monkeypatch):
+    timeouts = []
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: timeouts.append(kwargs["timeout"]))
+    remote.note_delete("seed")
+    remote.notes_delete_containing("seed")
+    assert timeouts == [40, 15, 40]
 
 
 def test_note_folder_delete_also_purges_recently_deleted_folder(monkeypatch) -> None:

@@ -37,16 +37,20 @@ from demo.benchmark_attempts import zero_usage_launch
 
 base = os.environ["RECORD"]
 try:
-    record = json.load(open(base + ".json"))
+    with open(base + ".json", encoding="utf-8") as f:
+        record = json.load(f)
 except (FileNotFoundError, ValueError):
-    print("unready")
+    print("unverified")
+    raise SystemExit
+if not isinstance(record, dict):
+    print("unverified")
     raise SystemExit
 parts = [record.get("agent_error") or ""]  # never inspect tool results for rate limits
 for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
     if record.get("launch_id") and os.path.basename(path) != record["launch_id"] + ".agent.jsonl":
         continue
     api_limit = False
-    for line in open(path, errors="ignore"):
+    for line in open(path, encoding="utf-8", errors="ignore"):
         try:
             event = json.loads(line)
         except ValueError:
@@ -67,11 +71,25 @@ for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
 text = "\n".join(parts).lower()
 hit = any(n in text for n in ("usage limit", "rate limit", "rate_limit", "too many requests")) or (
     "hit your" in text and "limit" in text) or bool(re.search(r"(?:rate|usage|quota|limit).{0,80}429", text))
-if hit:
+if record.get("mcp_ready") is not True:
+    if zero_usage_launch(record):
+        print("refused" if hit else "unready")
+    else:
+        print("limited_unverified" if hit else "unverified")
+elif hit:
     print("refused" if zero_usage_launch(record) else "interrupted")
 else:
-    print("ready" if record.get("mcp_ready") is True else "unready")
+    print("ready")
 PY
+}
+
+require_verified_attempt() {
+  case "$1" in
+    unverified|limited_unverified)
+      echo "UNVERIFIED_ATTEMPT $2 retained; inspect readiness and usage before continuing" >> "$LOG"
+      if [ "$1" = limited_unverified ]; then exit 2; fi
+      exit 1 ;;
+  esac
 }
 
 remove_attempt() {  # archive, not delete, so a flagged attempt can be inspected; launch logs carry __<launch-id>
@@ -104,8 +122,10 @@ for task in "${TASK_IDS[@]}"; do
     arm=${ARMS[$arm_index]}
     spec=$(arm_spec "$arm")
     rid=$(rid_for "$task" "$arm")
-    if [ -f "$OUT/logs/$rid.json" ]; then
+    traces=("$OUT/logs/$rid"__*.jsonl)
+    if [ -f "$OUT/logs/$rid.json" ] || [ -f "${traces[0]}" ]; then
       state=$(attempt_state "$rid")
+      require_verified_attempt "$state" "$rid"
       if [ "$state" = ready ] || [ "$state" = interrupted ]; then
         echo "SKIP_EXISTING $rid" >> "$LOG"
         continue
@@ -121,6 +141,7 @@ for task in "${TASK_IDS[@]}"; do
         --grounder-binder "$BINDER" --grounder-context "$GOAL_CONTEXT" --parallel 1 --live \
         --repeats 1 --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
       state=$(attempt_state "$rid")
+      require_verified_attempt "$state" "$rid"
       if [ "$state" = unready ]; then
         remove_attempt "$rid"
         echo "MCP_NOT_READY $rid archived; aborting $(date)" >> "$LOG"
