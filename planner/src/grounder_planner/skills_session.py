@@ -427,7 +427,8 @@ class SkillsSession(PlannerSession):
                         break
                     continue
                 if same_read or (prior is not None and prior.ok and prior.verified is True and skill.kind == "act"
-                                 and name not in SWITCHES and self.verified_at.get(key) == self.place()):
+                                 and name not in SWITCHES and self.verified_at.get(key) == self.place()
+                                 and not self.changed_since(prior, name, args)):
                     result.repeats += 1
                     self.rejected.append(
                         f"{name} with these arguments was just read here: answer from that result (finish answered), "
@@ -479,6 +480,14 @@ class SkillsSession(PlannerSession):
             created = any(r.skill == "create_new" and r.error.startswith("created_unnamed") for r in self.history)
             problem = ungrounded(name, args, self.goal, self.seen_texts(), own_items=created)
         return problem
+
+    def changed_since(self, prior: Any, name: str, args: dict[str, Any]) -> bool:
+        """A save that already worked is worth redoing after a verified change of another kind made since."""
+        if change_kind(name, args) != "save":
+            return False
+        later = self.history[next(i for i, r in enumerate(self.history) if r is prior) + 1:]
+        return any(r.ok and r.verified is True and self.registry.get(r.skill) is not None
+                   and self.registry.get(r.skill).kind == "act" and change_kind(r.skill, r.args) != "save" for r in later)
 
     def next_hint(self) -> str:
         """After a verified change: say what the goal still asks (a save) or that finishing is allowed."""
@@ -623,7 +632,7 @@ class SkillsSession(PlannerSession):
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
         status = args["status"]
         evidence = [t for r in self.history for t in r.texts]
-        if isinstance(args.get("answer"), str) and args["answer"].strip() and (status == "answered" or QUESTION.search(self.goal)):
+        if isinstance(args.get("answer"), str) and args["answer"].strip() and (status == "answered" or QUESTION.search(goal_core(self.goal))):
             if not answer_support(args["answer"], result.receipts, evidence):
                 # a sentence around the value ("The port ... is 6570."): the one part of it that was read
                 core = answer_core(args["answer"], lambda c: bool(answer_support(c, result.receipts, evidence)))

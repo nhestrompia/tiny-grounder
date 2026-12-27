@@ -10,7 +10,7 @@ import pytest
 
 from mini_desktop import MiniDesktop, Window
 from planner_fakes import FakeProvider
-from grounder_planner.client import GrounderClient
+from grounder_planner.client import GrounderClient, parse_receipt
 from grounder_planner.session import Limits, Trace
 from grounder_planner.skills import load
 from grounder_planner.skills.base import SkillContext, execute
@@ -512,14 +512,64 @@ def test_truncated_display_text_is_refused_as_an_argument():
 
 async def test_next_hint_asks_for_the_save_after_a_verified_change(tmp_path):
     # regression (E2B Mac dev textedit-nondefault-font): select_option verified, then no save was ever chosen
-    app = MiniDesktop(popups={"typeface": "Helvetica"}, title="sample.rtf", editor="x")
-    turns = [turn("select_option", target="typeface", value="Georgia"), turn("finish", status="completed", answer=None)]
-    _, provider, _ = await session(app, turns, tmp_path, goal="Task: set the font to Georgia and save the document.")
+    app = MiniDesktop(popups={"Sort by": "Name"}, title="sample.rtf", editor="x")
+    turns = [turn("select_option", target="Sort by", value="Date"), turn("finish", status="completed", answer=None)]
+    _, provider, _ = await session(app, turns, tmp_path, goal="Task: sort the list by date and save the document.")
     assert "save next" in provider.prompts[1][-1]["content"]
     app = MiniDesktop(items=["draft.txt"])
     turns = [turn("rename", item="draft.txt", new_name="final.txt"), turn("finish", status="completed", answer=None)]
     _, provider, _ = await session(app, turns, tmp_path, goal="Task: rename draft.txt to final.txt.")
     assert "finish completed" in provider.prompts[1][-1]["content"]
+
+
+BOILERPLATE = ("\n\nA macOS application is already open. Work efficiently. When the goal is reached, you MUST "
+               "call done.")
+
+
+async def test_question_check_ignores_the_bench_boilerplate(tmp_path):
+    # regression (E2B Mac g6 stickies-replace-note): "When the goal is reached" made every goal a question, so a
+    # completed finish with an answer string was sent as answered
+    app = MiniDesktop(items=["draft.txt"])
+    turns = [turn("rename", item="draft.txt", new_name="final.txt"),
+             turn("finish", status="completed", answer="final.txt")]
+    result, _, _ = await session(app, turns, tmp_path, goal="Task: rename draft.txt to final.txt." + BOILERPLATE)
+    assert result.done_args == {"result": {"completed": True}}
+
+
+async def test_append_text_refuses_a_block_that_repeats_the_document():
+    # regression (E2B Windows g7 wpf-ledger-total, false success): the whole document re-appended with a new total
+    doc = "Supply ledger\nchairs: 370\ntoner: 74\nTOTAL: ???\n"
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor=doc)
+    res, _ = await run("append_text", {"text": "Supply ledger\nchairs: 370\ntoner: 74\nTOTAL: 444", "new_line": True}, app)
+    assert not res.ok and res.error.startswith("rewrite") and "replace_text" in res.error and app.editor == doc
+    res, _ = await run("append_text", {"text": "TOTAL: 444", "new_line": True}, app)  # a real addition still works
+    assert res.ok and res.verified is True
+
+
+async def test_a_formatting_control_readback_is_not_a_document_change():
+    # regression (E2B Mac g6 textedit-nondefault-font, false success): the typeface read back the new font, but
+    # nothing was selected and the file's font table did not change
+    app = MiniDesktop(popups={"typeface": "Helvetica"}, title="sample.rtf", editor="The clock chimed.")
+    ctx = ctx_for(app)
+    ctx.last = parse_receipt("snapshot", app.answer("snapshot", {}))
+    res = await execute(REG.get("select_option"), ctx, {"target": "typeface", "value": "Georgia"})
+    assert res.ok and res.verified is None and "select the text first" in res.evidence
+    # a non-formatting pop-up still verifies on its readback
+    app = MiniDesktop(popups={"Sort by": "Name"}, title="sample.rtf", editor="x")
+    ctx = ctx_for(app)
+    ctx.last = parse_receipt("snapshot", app.answer("snapshot", {}))
+    res = await execute(REG.get("select_option"), ctx, {"target": "Sort by", "value": "Date"})
+    assert res.verified is True
+
+
+async def test_save_may_run_again_after_a_change_made_since(tmp_path):
+    # regression (E2B Mac g6 libreoffice-writer-save-odt, preview-arrow-markup): save, then a verified change,
+    # then save again was refused as "already worked"
+    app = MiniDesktop(fields={"Title": "old"}, title="notes.odt", editor="x")
+    turns = [turn("save"), turn("type_into", target="Title", text="new"), turn("save"),
+             turn("finish", status="completed", answer=None)]
+    result, _, events = await session(app, turns, tmp_path, goal="Task: set the title to new and save.")
+    assert result.repeats == 0 and [e["skill"] for e in events if e.get("type") == "skill"].count("save") == 2
 
 
 def test_names_file_needs_the_whole_name():

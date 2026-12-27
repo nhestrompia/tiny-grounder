@@ -6,8 +6,17 @@ from typing import Any
 from ...procedures.macros import m_append_text
 from ...procedures.postconditions import flat
 from ..base import DESKTOP, Attempt, Skill, SkillContext, arg
-from ..common import editor, read_text
+from ..common import editor, lines_of, read_text
 from ..guards import wrong_document
+
+
+def repeated_lines(document: str, text: str) -> list[str]:
+    """Lines of an appended block that the document already holds: two or more, and at least half of the block's
+    lines, mean the block is a copy of the document (a rewrite), not an addition."""
+    have = {ln.strip() for ln in lines_of(document) if ln.strip()}
+    block = [ln.strip() for ln in lines_of(text) if ln.strip()]
+    dup = [ln for ln in block if ln in have]
+    return dup if len(dup) >= 2 and len(dup) * 2 >= len(block) else []
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
@@ -15,6 +24,12 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     if el is None:
         ctx.fail("not_found", "no text editor in this window", final=True)
     ctx.memo["ref"] = el["ref"]
+    before = el.get("value") if isinstance(el.get("value"), str) and el.get("value") else await read_text(ctx, el)
+    repeated = repeated_lines(before or "", a["text"])
+    if repeated:
+        ctx.fail("rewrite", f"the text repeats {len(repeated)} line(s) already in the document (e.g. {repeated[0]!r}): "
+                 "appending it would duplicate the document. To change a line, use replace_text with find= that "
+                 "line and text= the new line", final=True)
     await m_append_text(ctx, {"ref": el["ref"], "text": a["text"], "new_line": a.get("new_line", True)})
 
 
