@@ -49,21 +49,33 @@ def missing(value: str, source: str, proper_only: bool = False) -> list[str]:
     return out
 
 
-def ungrounded(name: str, args: dict[str, Any], goal: str, seen: Iterable[str]) -> str:
-    """Why ``name(args)`` acts on something nobody named ("" when every identifying argument is grounded)."""
+def described(value: str) -> str:
+    """The label inside a description ('image "x.txt" in w', 'textbox x'): role words and parents are no name."""
+    from .ranker import parse_description
+
+    label, role, _ = parse_description(value)
+    if not role:
+        label = re.sub(r"^(?:the\s+)?(?:image|file|folder|item|row|cell|text|textbox|button|link|icon)\s+(?=\S+\.\w{1,5}\b)",
+                       "", value.strip(), flags=re.I)
+    return label
+
+
+def ungrounded(name: str, args: dict[str, Any], goal: str, seen: Iterable[str], own_items: bool = False) -> str:
+    """Why ``name(args)`` acts on something nobody named ("" when every identifying argument is grounded).
+    ``own_items``: the run created an item it could not name, so a destructive skill may act on what the screen shows."""
     goal_s = squash(goal)
     seen_s = goal_s + "|" + squash(" ".join(s for s in seen if s))
     for key in GOAL_ONLY.get(name, ()):
         value = args.get(key)
         if isinstance(value, str) and value.strip():
-            gone = missing(value, goal_s)
+            gone = missing(described(value), seen_s if own_items and name == "rename" else goal_s)
             if gone:
                 return (f"ungrounded: the goal does not name {value!r} (no {', '.join(map(repr, gone[:3]))} in it); "
                         "act only on the item the goal names, or report_not_found if it does not exist")
     for key in NAMES.get(name, ()):
         value = args.get(key)
         if isinstance(value, str) and value.strip():
-            part = last_part(value) if key in PATHS else value
+            part = last_part(value) if key in PATHS else described(value)
             gone = missing(part, seen_s)
             if gone:
                 return (f"ungrounded: {part!r} is not named in the goal or anything read so far "

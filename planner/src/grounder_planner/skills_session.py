@@ -417,7 +417,9 @@ class SkillsSession(PlannerSession):
             return f"{self.must_ask}; after an ambiguous match only ask_user (naming the candidates) or report_blocked may follow"
         problem = skill.validate(args)
         if not problem and skill.kind == "act":
-            problem = ungrounded(name, args, self.goal, self.seen_texts())
+            # an item this run created but could not name (created_unnamed) is the run's own: rename may name it
+            created = any(r.skill == "create_new" and r.error.startswith("created_unnamed") for r in self.history)
+            problem = ungrounded(name, args, self.goal, self.seen_texts(), own_items=created)
         return problem
 
     def seen_texts(self) -> list[str]:
@@ -429,6 +431,8 @@ class SkillsSession(PlannerSession):
             out += [str(getattr(e, "name", "") or "") for e in (getattr(st, "elements", {}) or {}).values()]
             out += [str(w.get("title", "")) if isinstance(w, dict) else str(w) for w in getattr(st, "windows", []) or []]
         out += list(self.window_targets)
+        if self.result is not None:  # what tiny-grounder returned lately: document paths, panel contents
+            out += self.result.receipts[-30:]
         return out
 
     async def _decide(self, schema: dict[str, Any], result: SessionResult, state_text: str) -> str | None:

@@ -669,3 +669,13 @@ def test_date_fields_take_dates_not_phrases():
     assert date_field({"role": "textbox", "label": "Add Date"}) and not date_field({"role": "textbox", "label": "Notes"})
     assert not DATE_TEXT.search("two days from today") and DATE_TEXT.search("12/29/2026")
     assert DATE_TEXT.search("December 29, 2026") and DATE_TEXT.search("tomorrow")
+
+
+def test_grounding_reads_the_label_of_a_description_and_own_items():
+    from grounder_planner.skills.grounding import ungrounded
+    goal = "Copy lantern-copy.txt into harbor-destination. Create a shortcut named Nebula Dust Ledger."
+    assert ungrounded("copy_files", {"item": "image lantern-copy.txt", "destination": "harbor-destination"}, goal, []) == ""
+    assert ungrounded("rename", {"item": 'image "lantern-copy.txt" in harbor-source', "new_name": "lantern-copy.txt"}, goal, []) == ""
+    rename = {"item": "New Shortcut 15", "new_name": "Nebula Dust Ledger"}
+    assert ungrounded("rename", rename, goal, ["New Shortcut 15"]).startswith("ungrounded")
+    assert ungrounded("rename", rename, goal, ["New Shortcut 15"], own_items=True) == ""

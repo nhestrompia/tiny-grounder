@@ -61,11 +61,21 @@ async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
     focused = focus_node(ctx.last)
     els = await wait_panel(ctx)
     if a.get("format"):
-        popup = next((e for e in els if any(r in str(e.get("role", "")).casefold() for r in ("popup", "pop up", "combo"))
-                      and any(w in norm_label(str(e.get("label") or "")) for w in ("format", "type", "file format"))), None)
-        if popup is None:
+        pops = [e for e in els if any(r in str(e.get("role", "")).casefold() for r in ("popup", "pop up", "combo"))]
+
+        def names_format(e: dict[str, Any]) -> bool:
+            # the pop-up's own label, or the label it sits under ("copper.png · Format:" names a pop-up labelled PNG)
+            segs = [norm_label(x) for x in str(e.get("parent") or "").split(" · ")[1:2]]
+            return any(w in norm_label(str(e.get("label") or "")) or any(seg.startswith(w) for seg in segs)
+                       for w in ("format", "file format", "file type", "save as type"))
+
+        popup = next((e for e in pops if names_format(e)), None)
+        shown = next((e for e in pops if norm_label(elem_label(e)) == norm_label(a["format"])), None)
+        if popup is None and shown is None:
             ctx.fail("not_found", "the panel has no file format pop-up", final=True)
-        if norm_label(str(popup.get("value") or "")) != norm_label(a["format"]):
+        if popup is None:
+            popup = shown  # labelled by its current value, which is the format wanted
+        if norm_label(str(popup.get("value") or elem_label(popup))) != norm_label(a["format"]):
             await ctx.act({"op": "select_option", "ref": popup["ref"], "values": [a["format"]]})
             els = await wait_panel(ctx)
     field_, commit = panel_parts(els)
