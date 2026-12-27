@@ -16,7 +16,8 @@ def env(kind: str) -> str:
     r = STATE["revision"]
     controls = [{"ref": f"{sid}:r{r}:ax1", "role": "row", "label": f"{STATE['front']} file.txt"}]
     if STATE["sheet"]:  # a sheet's button: one click closes the sheet, and its ref is then gone for good
-        controls.append({"ref": f"{sid}:r{r}:ax158", "role": "button", "label": "Use .rtf"})
+        controls += [{"ref": f"{sid}:r{r}:ax158", "role": "button", "label": "Use .rtf"},
+                     {"ref": f"{sid}:r{r}:ax160", "role": "button", "label": "Cancel"}]
     return json.dumps({"surface": sid, "revision": r, "kind": kind, "data": {
         "surface": {"id": sid, "adapter": "ax", "title": STATE["front"]}, "other_controls": controls}})
 

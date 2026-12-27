@@ -499,13 +499,17 @@ class CompactSession(PlannerSession):
             label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
             state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt), label)
 
-    def _drop_dead_target(self, call: Call) -> None:
+    def _drop_dead_target(self, call: Call, receipt: Receipt) -> None:
         """After a stale ref's recovery snapshot: a target the snapshot did not list again (a closed sheet's button)
         still holds the dead ref, and its id would only send it once more (finder-search-select and
-        textedit-plain-replica clicked one 3-4 times). Forget it; the next observation lists it again if it exists."""
+        textedit-plain-replica clicked one 3-4 times). Forget it; the next observation lists it again if it exists.
+        When the server says the target is gone, the sheet or popover it was on closed: every control of that
+        window the recovery snapshot did not list again goes with it (Haiku tried the sheet's buttons one by one)."""
         el = self.cstate.elements.get(call.target.key) if call.target is not None else None
         if el is not None and el.ref == call.target.ref:
             self.cstate._drop(call.target.key)
+            if "target is gone" in norm(receipt.error_detail or ""):
+                self.cstate.drop_surface_controls(el.surface)
 
     def _pane_text_facts(self, receipt: Receipt) -> None:
         """An act that typed into a document pane (Notepad++) reads the whole document back: its lines become the
@@ -803,7 +807,7 @@ class CompactSession(PlannerSession):
                     retry = await self._send("act", fresh, result, started, auto="resend with fresh refs")
                     result.auto_calls += 1
                 else:
-                    self._drop_dead_target(call)
+                    self._drop_dead_target(call, receipt)
             if retry is not None:
                 receipt = retry
         if not receipt.ok and call.tool == "open" and state.desktop_os == "macos" and receipt.error_code == "open_failed" \
@@ -843,7 +847,7 @@ class CompactSession(PlannerSession):
                     await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
             elif receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools and not recovered:
                 await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
-                self._drop_dead_target(call)
+                self._drop_dead_target(call, receipt)
             elif receipt.error_code == "unknown_surface" and "open" in self.client.tools:
                 # the window closed (a dialog was dismissed): go back to the window it came from, or one still open
                 known = re.findall(r"'([^']+)'", (receipt.error_detail or "").split("known surfaces:", 1)[-1])

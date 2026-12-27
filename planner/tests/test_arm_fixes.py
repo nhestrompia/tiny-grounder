@@ -566,7 +566,9 @@ async def test_a_closed_sheets_button_leaves_the_state_after_its_stale_click(tmp
                                  Trace(tmp_path / "t.jsonl"), desktop_os="macos")
         await session.run()
     assert '"Use .rtf"' in provider.prompts[0][1]["content"]
-    assert '"Use .rtf"' not in provider.prompts[2][1]["content"]  # after the stale click it is gone
+    after = provider.prompts[2][1]["content"]
+    assert '"Use .rtf"' not in after and '"Cancel"' not in after  # the closed sheet's buttons are all gone
+    assert '"harbor-decoy file.txt"' in after  # the window's own controls stay
 
 
 async def test_each_turn_says_todays_date_after_the_goal(tmp_path):
