@@ -679,3 +679,11 @@ def test_grounding_reads_the_label_of_a_description_and_own_items():
     rename = {"item": "New Shortcut 15", "new_name": "Nebula Dust Ledger"}
     assert ungrounded("rename", rename, goal, ["New Shortcut 15"]).startswith("ungrounded")
     assert ungrounded("rename", rename, goal, ["New Shortcut 15"], own_items=True) == ""
+
+
+def test_answer_shape_follows_the_latest_question():
+    from grounder_planner.skills_session import answer_shape_problem
+    goal = "Task: Who is ticket T-4834 assigned to? The user then said: And when was it opened?"
+    assert answer_shape_problem(goal, "Nora Novak") and not answer_shape_problem(goal, "2026-11-03")
+    assert not answer_shape_problem("Task: Who is ticket T-4834 assigned to?", "Nora Novak")
+    assert answer_shape_problem("How many tickets are open?", "several") and not answer_shape_problem("How many?", "7")

@@ -151,6 +151,27 @@ def change_kind(name: str, args: dict[str, Any]) -> str:
     return CHANGE_KINDS.get(name, name + ":" + json.dumps({k: v for k, v in args.items() if v is not None}, sort_keys=True))
 
 
+WHEN = re.compile(r"\bwhen\b|\bwhat (?:date|day|time|year)\b", re.I)
+HOW_MANY = re.compile(r"\bhow (?:many|much)\b|\bwhat (?:is|was) the (?:total|count|number|sum)\b", re.I)
+DATE_LIKE = re.compile(r"\d|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+                       r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|\b(?:today|yesterday|"
+                       r"tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|ago|noon|midnight)\b", re.I)
+
+
+def answer_shape_problem(goal: str, answer: Any) -> str:
+    """The latest question's kind against the answer's shape: "when" wants a date or time, "how many" a number."""
+    questions = [q for q in re.split(r"(?<=\?)", goal) if "?" in q]
+    if not questions or not isinstance(answer, str):
+        return ""
+    q = questions[-1]
+    if WHEN.search(q) and not DATE_LIKE.search(answer):
+        return f"the question asks when ({q.strip()[-80:]!r}); answer with the date or time you read, not {answer!r}"
+    if HOW_MANY.search(q) and not re.search(r"\d|\b(?:none|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b",
+                                          answer, re.I):
+        return f"the question asks how many ({q.strip()[-80:]!r}); answer with the number you read or counted"
+    return ""
+
+
 def answer_core(answer: str, supported: Any) -> str:
     """The single supported value inside a sentence answer: a quoted part, the text after "is"/":", or a number."""
     cands: list[str] = re.findall(r"[\"'\u201c\u2018]([^\"'\u201d\u2019]{1,80})[\"'\u201d\u2019]", answer)
@@ -570,6 +591,7 @@ class SkillsSession(PlannerSession):
             support = answer_support(args["answer"], result.receipts, evidence)
             why = "" if support else (f"the answer {args['answer']!r} does not appear in anything read so far; "
                                       "read it first (read_value or read_rows) and copy it exactly")
+            why = why or answer_shape_problem(self.goal, args["answer"])
             if support == "derived":
                 self.trace.write("answer_derived", answer=args["answer"])
             payload = {"answered": args["answer"]}
