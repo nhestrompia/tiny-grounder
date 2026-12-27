@@ -135,7 +135,7 @@ def test_web_task_replays_steps_with_real_receipts():
     act2 = json.loads(second["messages"][-1]["tool_calls"][0]["function"]["arguments"])["action"]
     assert act2["op"] == "click" and ":r2:" in act2["ref"]
     assert second["public_step"] == 1 and second["platform"] == "web" and second["family"] == "pub:mind2web:shop"
-    assert stats["kept_step:mind2web"] == 2
+    assert stats["mind2web:kept_step"] == 2
 
 
 def test_mac_task_renders_through_the_ax_adapter():
@@ -173,7 +173,7 @@ def test_target_outside_the_receipt_is_dropped_not_guessed():
     task = pg.Task("mind2web", "t4", "Find cheap flights to Rome", site, [pg.Step(prepared, 400)], "goal")
     stats = collections.Counter()
     assert pg.render_task(task, SCHEMA, validators(), stats) == []
-    assert stats["drop_step:target_not_in_receipt"] == 1
+    assert stats["mind2web:drop_step:target_not_in_receipt"] == 1
 
 
 def test_find_fallback_when_the_goal_names_the_target():
@@ -182,9 +182,9 @@ def test_find_fallback_when_the_goal_names_the_target():
     task = pg.Task("mind2web", "t5", "Find cheap flights to Rome", site, [pg.Step(prepared, 400)], "goal")
     stats = collections.Counter()
     rows = pg.render_task(task, SCHEMA, validators(), stats)
-    if stats["drop_step:target_not_in_receipt"]:
+    if stats["mind2web:drop_step:target_not_in_receipt"]:
         pytest.skip("the snapshot budget kept the target visible; no fallback exercised")
-    assert len(rows) == 1 and stats["find_fallback_used"] == 1
+    assert len(rows) == 1 and stats["mind2web:find_fallback_used"] == 1
     names = [m["tool_calls"][0]["function"]["name"] for m in rows[0]["messages"] if m.get("tool_calls")]
     assert names[-2:] == ["find", "act"]
 
@@ -254,3 +254,17 @@ def test_act_refs_are_structural():
                                     {"op": "fill", "fields": [{"ref": "web-1:r2:n4", "text": "x"}]}]}) == ["u00:00s", "web-1:r2:n4"]
     assert pg.act_refs('{"action": {"op": "click", "ref": "u00:002"}}') == ["u00:002"]
     assert pg.act_refs("not json") == [] and pg.act_refs({"action": {"op": "back"}}) == []
+
+
+def test_a_target_the_server_refuses_is_not_kept():
+    # the safety policy blocks irreversible clicks; a refused act must never become a training target
+    p = page("s2ax-2", [el(0, "button", "Delete Account", "Settings", source="ax"), el(1, "button", "Cancel", "Settings", source="ax")],
+             site="s2ax-y", title="Settings", url="ax://s2ax-y")
+    prepared, app = pg.prepare_page("screen2ax", p, 0)
+    task = pg.Task("screen2ax", "t6", "permanently remove my account", app, [pg.Step(prepared, 0)], "goal")
+    stats = collections.Counter()
+    rows = pg.render_task(task, SCHEMA, validators(), stats)
+    refused = [k for k in stats if k.startswith("screen2ax:drop_step:server_refused:")]
+    assert (rows == [] and refused) or (rows and not refused)
+    if rows:
+        pytest.skip("the safety policy did not refuse this label on this host")

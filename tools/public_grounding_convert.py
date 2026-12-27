@@ -468,32 +468,38 @@ def render_task(task: Task, schema: dict[str, Any], validators: dict[str, Any], 
                     messages += [call_msg(n, "find", {"text": query}), tool_msg(n, "find", last)]
                     ref = r.ref_of(step.target_id)
                     visible = last if shows_ref(last, ref) else ""
-                    stats["find_fallback_used" if visible else "find_fallback_missed"] += 1
+                    stats[f"{task.source}:" + ("find_fallback_used" if visible else "find_fallback_missed")] += 1
             if not visible:
-                stats["drop_step:target_not_in_receipt"] += 1
+                stats[f"{task.source}:drop_step:target_not_in_receipt"] += 1
                 break  # later steps would need a history the agent never had
             action = action_for(step.op, ref, step.value, visible)
             if action is None:
-                stats[f"drop_step:op_unmappable:{step.op}"] += 1
+                stats[f"{task.source}:drop_step:op_unmappable:{step.op}"] += 1
                 break
             args = {"action": action}
             v = validators.get("act")
             if v is not None and any(True for _ in v.iter_errors(args)):
-                stats["drop_step:schema_mismatch"] += 1
+                stats[f"{task.source}:drop_step:schema_mismatch"] += 1
                 break
             n += 1
             target_msg = call_msg(n, "act", args)
-            out.append({"messages": [*window_messages(messages), target_msg], "tools": schema["tools"],
+            context = window_messages(messages)
+            receipt = r.call("act", args)
+            if receipt_failed(receipt):  # e.g. the safety policy refuses it: never a target (native-v1 keeps none)
+                try:
+                    code = (json.JSONDecoder().raw_decode(receipt.lstrip())[0].get("error") or {}).get("code") or "unknown"
+                except (json.JSONDecodeError, AttributeError):
+                    code = "unparsable"
+                stats[f"{task.source}:drop_step:server_refused:{code}"] += 1
+                break
+            out.append({"messages": [*context, target_msg], "tools": schema["tools"],
                         "platform": plat, "task_id": f"pub-{task.source}-{task.task_key}"[:80], "family": f"pub:{task.source}:{task.scope}",
                         "scope": task.scope, "goal": task.goal, "step": n, "tool": "act", "op": action["op"],
                         "after_error": False, "source": f"public:{task.source}", "kind": task.kind,
                         "public_step": k, **task.meta})
-            stats[f"kept_step:{task.source}"] += 1
-            last = r.call("act", args)
+            stats[f"{task.source}:kept_step"] += 1
+            last = receipt
             messages += [target_msg, tool_msg(n, "act", last)]
-            if receipt_failed(last):
-                stats["stop_task:act_receipt_error"] += 1
-                break
     finally:
         r.close()
     return out
@@ -562,12 +568,12 @@ def build_tasks(source: str, data_root: Path, stats: collections.Counter, max_ta
                 path = index.get(r["page_id"])
                 op = ops.get(r["page_id"].removeprefix("m2w-"))
                 if path is None or op is None:
-                    stats["drop_step:page_or_op_missing"] += 1
+                    stats[f"{source}:drop_step:page_or_op_missing"] += 1
                     break
                 page = load_page(path)
                 problem = target_problem(page, r["target_id"], r.get("equiv_ids") or [])
                 if problem:
-                    stats[f"drop_step:{problem}"] += 1
+                    stats[f"{source}:drop_step:{problem}"] += 1
                     break
                 prepared, site = prepare_page(source, page, r["target_id"])
                 steps.append(Step(prepared, r["target_id"], op[0], op[1]))
@@ -580,16 +586,16 @@ def build_tasks(source: str, data_root: Path, stats: collections.Counter, max_ta
     for r in rows:
         path = index.get(r["page_id"])
         if path is None:
-            stats["drop:page_missing"] += 1
+            stats[f"{source}:drop:page_missing"] += 1
             continue
         page = load_page(path)
         problem = target_problem(page, r["target_id"], r.get("equiv_ids") or [])
         if problem:
-            stats[f"drop:{problem}"] += 1
+            stats[f"{source}:drop:{problem}"] += 1
             continue
         prepared, scope = prepare_page(source, page, r["target_id"])
         if not any(e.id == r["target_id"] for e in prepared.elements):
-            stats["drop:target_outside_window"] += 1
+            stats[f"{source}:drop:target_outside_window"] += 1
             continue
         tasks.append(Task(source, stable_hash(r["page_id"], r["query"])[:12], r["query"], scope,
                           [Step(prepared, r["target_id"])], r.get("kind", ""), {"page_id": r["page_id"]}))
