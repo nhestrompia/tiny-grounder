@@ -5,7 +5,7 @@ from typing import Any
 
 from ...procedures.postconditions import changed
 from ..base import ALL, Attempt, Skill, SkillContext, arg
-from ..common import data_of, window_title
+from ..common import asked, data_of, window_title
 from ..guards import goal_ambiguous
 
 
@@ -17,6 +17,8 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    if asked(ctx.last):
+        return None, asked(ctx.last)
     data = data_of(ctx.last)
     url, title = str(data.get("url") or ""), window_title(ctx.last)
     before_url, before_title = ctx.memo.get("before", ("", ""))

@@ -142,6 +142,19 @@ def prompt_open(receipt: Receipt | None) -> str:
     return ""
 
 
+def confirm_open(receipt: Receipt | None) -> str:
+    """An unanswered confirmation ("Convert this document to plain text?" with OK and Cancel): the question
+    text, else "". The command that raised it has not taken effect until the question is answered."""
+    if receipt is None:
+        return ""
+    names = buttons(receipt)
+    if "cancel" not in names or len(names) < 2:
+        return ""
+    return next((elem_label(e).strip() for e in elements_of(receipt)
+                 if str(e.get("role", "")).casefold() in ("text", "statictext", "static text", "label")
+                 and elem_label(e).strip().endswith("?")), "")
+
+
 def names_file(title: str, document: str, path: str) -> bool:
     """The window title or document URL names the file: the full name, or its stem as a whole word when the title
     shows no other extension for it ("out.png" is not "out.jpg"; "note.txt" is not "Notepad")."""

@@ -599,6 +599,38 @@ def test_save_error_alert_is_not_a_save():
     assert save_error(ok) == ""
 
 
+async def test_a_confirmation_sheet_is_not_the_command_taking_effect():
+    # regression (E2B Mac textedit-plain-replica): Make Plain Text raised "Convert this document to plain text?";
+    # menu_path read the sheet's buttons as the change, and save passed on the clean title with the sheet still open
+    from types import SimpleNamespace
+    from grounder_planner.client import Receipt
+    from grounder_planner.procedures.postconditions import confirm_open
+    from grounder_planner.skills.library import menu_path
+    changes = [{"type": "element_added", "ref": "ax-textedit:r2:ax25", "role": "button", "label": "Cancel"},
+               {"type": "element_added", "ref": "ax-textedit:r2:ax26", "role": "button", "label": "OK"},
+               {"type": "element_added", "ref": "ax-textedit:r2:ax23", "role": "text",
+                "label": "Convert this document to plain text?"}]
+    sheet = Receipt(tool="act", text="", ok=True, surface="ax-textedit",
+                    payload={"data": {"status": "completed", "state_changes": changes}})
+    assert confirm_open(sheet) == "Convert this document to plain text?"
+    verified, evidence = await menu_path.check(SimpleNamespace(last=sheet, memo={}), {"path": ["Format", "Make Plain Text"]})
+    assert verified is None and "unanswered" in evidence
+    # a question in the document text, or a lone OK alert, is no confirmation
+    body = Receipt(tool="snapshot", text="", ok=True, surface="ax-textedit", payload={"data": {"elements": [
+        {"ref": "ax-textedit:r2:ax0", "role": "textbox", "label": "Ready?"},
+        {"ref": "ax-textedit:r2:ax1", "role": "button", "label": "Cancel"}, {"ref": "ax-textedit:r2:ax2", "role": "button", "label": "OK"}]}})
+    assert confirm_open(body) == ""
+
+
+async def test_save_fails_while_a_confirmation_is_open():
+    app = MiniDesktop(editor="x", title="memo.rtf", buttons=["Cancel", "OK"], texts=["Convert this document to plain text?"])
+    res, _ = await run("save", {}, app)
+    assert res.verified is not True and "unanswered" in (res.error or res.evidence)
+    app = MiniDesktop(editor="x", title="memo.rtf", buttons=["Cancel", "OK"])
+    res, _ = await run("save", {}, app)
+    assert res.verified is True
+
+
 def test_focus_refused_detects_foreground_refusal():
     from grounder_planner.client import Receipt
     from grounder_planner.skills.base import focus_refused

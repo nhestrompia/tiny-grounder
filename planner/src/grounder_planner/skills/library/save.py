@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...procedures.macros import _menu, elem_label
-from ...procedures.postconditions import EDITED_RE, KEEP_FORMAT, buttons, fresh, prompt_open, save_error, title_of
+from ...procedures.postconditions import EDITED_RE, KEEP_FORMAT, confirm_open, buttons, fresh, prompt_open, save_error, title_of
 from ..base import DESKTOP, Attempt, Skill, SkillContext, mod_key
 
 async def answer_format_prompt(ctx: SkillContext) -> None:
@@ -36,6 +36,9 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
     err = save_error(receipt)
     if err:
         return False, f"saving failed: {err!r} (dismiss the alert; the document is not saved)"
+    question = confirm_open(receipt)
+    if question:
+        return False, f"a confirmation is open and unanswered: {question!r}; answer it (press_buttons), then save"
     why = prompt_open(receipt)
     if why:
         return False, f"{why} (window {title!r}); the document is not saved yet"

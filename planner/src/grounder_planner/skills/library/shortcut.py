@@ -6,7 +6,7 @@ from typing import Any
 
 from ...procedures.postconditions import changed
 from ..base import ALL, Attempt, Skill, SkillContext, arg
-from ..common import window_title
+from ..common import asked, window_title
 
 MODS = {"cmd": "CMD", "command": "CMD", "ctrl": "CTRL", "control": "CTRL", "alt": "ALT", "option": "OPTION",
         "opt": "OPTION", "shift": "SHIFT", "mod": "MOD"}
@@ -27,6 +27,8 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    if asked(ctx.last):
+        return None, asked(ctx.last)
     evidence = changed(ctx.last)
     if evidence:
         return True, evidence

@@ -6,7 +6,7 @@ from typing import Any
 from ...procedures.macros import _menu
 from ...procedures.postconditions import changed
 from ..base import DESKTOP, Attempt, Skill, SkillContext, arg
-from ..common import data_of, window_title
+from ..common import asked, data_of, window_title
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
@@ -19,6 +19,8 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    if asked(ctx.last):
+        return None, asked(ctx.last)
     evidence = changed(ctx.last)
     title = window_title(ctx.last)
     if evidence:

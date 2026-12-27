@@ -10,7 +10,7 @@ from typing import Any
 
 from ..client import Receipt
 from ..procedures.macros import elem_label, elements_of, norm_label, node_of, open_destination
-from ..procedures.postconditions import flat, names_file, readback_value
+from ..procedures.postconditions import confirm_open, flat, names_file, readback_value
 from .base import SkillContext, SkillStop
 from .ranker import INPUT_ROLES, has, role_of
 
@@ -322,3 +322,10 @@ async def search_field(ctx: SkillContext) -> dict[str, Any] | None:
         opened = await ctx.act({"op": "click", "ref": button["ref"]})
         inputs = [e for e in elements_of(opened) if has(role_of(e), INPUT_ROLES)]
         return inputs[0] if inputs else None
+
+
+def asked(receipt: Any) -> str:
+    """Evidence for an act whose receipt shows an unanswered confirmation: the command has not taken effect yet."""
+    q = confirm_open(receipt)
+    return (f"a confirmation is open and unanswered: {q!r}; the command takes effect only after it is answered "
+            "(press_buttons with the answer the goal wants, or Cancel)") if q else ""

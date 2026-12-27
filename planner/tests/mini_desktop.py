@@ -43,6 +43,7 @@ class MiniDesktop:
     pending_name: bool = False  # after Add/New the new item's name takes a ref-less type
     menu_open: str = ""  # the item whose context menu is open
     no_find: bool = False
+    texts: list[str] = field(default_factory=list)  # static texts (an alert's message)
 
     # ------------------------------------------------------------ helpers
 
@@ -77,6 +78,8 @@ class MiniDesktop:
             out.append({"ref": self.ref("p", i), "role": "popup button", "label": label, "value": value})
         for i, (label, value) in enumerate(self.sliders.items()):
             out.append({"ref": self.ref("s", i), "role": "slider", "label": label, "value": value})
+        for i, label in enumerate(self.texts):
+            out.append({"ref": self.ref("x", i), "role": "text", "label": label})
         if self.editor is not None:
             out.append({"ref": self.ref("e", 0), "role": "text area", "label": "Text editor", "value": self.editor})
         if self.menu_open:
