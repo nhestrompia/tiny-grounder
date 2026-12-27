@@ -597,3 +597,9 @@ def test_a_start_url_gives_no_constraints():
             "Also at 127.0.0.1:60200 there are 2 boards.")
     values = [c.value for c in goal_constraints(goal)]
     assert not any("127" in v or "60200" in v for v in values), values
+
+
+def test_apostrophes_are_not_quotes():
+    from grounder_planner.state import goal_constraints
+    values = [c.value for c in goal_constraints("Task: Don't book a room yet; it's for 'Cobalt' only.")]
+    assert "Cobalt" in values and not any(v.startswith("t ") for v in values), values

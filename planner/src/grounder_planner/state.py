@@ -248,7 +248,8 @@ def goal_core(goal: str) -> str:
 
 
 VALUE_PATTERNS = (
-    r"[\"“'‘]([^\"”'’]{2,80})[\"”'’]",  # quoted
+    r"[\"“]([^\"”]{2,80})[\"”]",  # double-quoted
+    r"(?<!\w)['‘]([^'’\n]{2,80})['’](?!\w)",  # single-quoted; an apostrophe ("don't book a ... it's") is no quote
     r"\b([\w.+-]+@[\w-]+\.[\w.]+)\b",  # email
     r"\b([\w-]+\.(?:txt|rtf|rtfd|md|pdf|png|jpe?g|odt|docx?|xlsx?|csv|html?|mp4|mov|key|pages|numbers))\b",
     r"(?<![\w.])(\$?\d[\d,]*(?:\.\d+)?%?)(?![\w])",  # numbers, money, percent
