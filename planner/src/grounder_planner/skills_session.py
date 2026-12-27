@@ -35,6 +35,7 @@ from .state import CompactState, goal_core, norm
 DONE_REFUSAL_CAP = 2
 MAX_CONSECUTIVE_INVALID = 4
 QUESTION = re.compile(r"\?|\b(?:what|which|who|when|how many|how much|report|tell me)\b", re.I)
+DESTRUCTIVE = ("rename", "move_item", "copy_files", "context_menu_select", "find_and_select")
 AFTER_AMBIGUOUS = ("ask_user", "report_blocked")
 SWITCHES = ("open_app", "open_page")  # going back to a window or page is never a wasted repeat
 REPEAT_CAP = 2  # the same skill with the same args, failing the same way, this many times in a row = stalled
@@ -367,10 +368,15 @@ class SkillsSession(PlannerSession):
                     break
                 key = decision_key(name, args)
                 prior = next((r for r in reversed(self.history) if r.skill == name and r.args == {k: v for k, v in args.items() if v is not None}), None)
-                if (prior is not None and prior.ok and prior.verified is True and skill.kind == "act"
-                        and name not in SWITCHES and self.verified_at.get(key) == self.place()):
+                same_read = (prior is not None and prior.ok and skill.kind == "read" and self.history[-1] is prior
+                             and self.verified_at.get(key) == self.place())
+                if same_read or (prior is not None and prior.ok and prior.verified is True and skill.kind == "act"
+                                 and name not in SWITCHES and self.verified_at.get(key) == self.place()):
                     result.repeats += 1
-                    self.rejected.append(f"{name} with these arguments already worked (verified); do the next step or finish.")
+                    self.rejected.append(
+                        f"{name} with these arguments was just read here: answer from that result (finish answered), "
+                        "or read something else" if same_read else
+                        f"{name} with these arguments already worked (verified); do the next step or finish.")
                     self.trace.write("repeat", turn=result.turns, skill=name, args=args)
                     repeat_count = repeat_count + 1 if key == last_key else 1
                     last_key = key
@@ -503,8 +509,10 @@ class SkillsSession(PlannerSession):
                 pass
         self.history.append(res)
         result.skill_calls += 1
-        if skill.kind == "act" and not res.ok and res.error.startswith("ambiguous"):
-            self.must_ask = res.error.split(";")[0]  # different items fit: never pick one by retrying
+        if (skill.kind == "act" and not res.ok and res.error.startswith("ambiguous")
+                and (skill.name in DESTRUCTIVE or "the goal fits several" in res.error)):
+            # the goal's item fits several: never pick one by retrying (a vague click description may retry)
+            self.must_ask = res.error.split(";")[0]
         effectful = bool(self.calls_in_skill)
         if skill.kind == "act":
             if res.ok and res.verified is True:
@@ -523,6 +531,8 @@ class SkillsSession(PlannerSession):
                     self.pending[change_kind(skill.name, args)] = res.line()
         elif not res.ok:
             result.skills_failed += 1
+        else:
+            self.verified_at[decision_key(skill.name, args)] = where  # a read: where it was read
         self.trace.write("skill", turn=result.turns, **res.record(), effectful=effectful, notes=res.notes,
                          texts=[t[:2000] for t in res.texts])
         if fatal:
