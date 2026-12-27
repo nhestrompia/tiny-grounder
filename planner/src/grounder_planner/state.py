@@ -907,6 +907,9 @@ class CompactState:
         if self.goal_may_be_met:
             lines.append("The goal's named values now show on screen: check that every part of the goal is done "
                          "(dates, details, commits, saves) before finishing.")
+        hint = self.goal_line_hint()
+        if hint:
+            lines.append(hint)
         controls = [e for e in self.visible if not e.is_fact]
         facts = [e for e in self.visible if e.is_fact]
         if controls:
@@ -1041,6 +1044,23 @@ class CompactState:
         ordered = sorted([*facts, *extra], key=lambda el: (0, el.key[1], str(el.key[2]), el.key[3]) if el.key[0] == "readtext"
                          else (1, "", "", int(el.eid[1:])))
         return [f"{el.eid} {el.role}: {el.name}" for el in ordered]
+
+    def goal_line_hint(self) -> str:
+        """An OCR line on this window that the goal names (the line to change): say how to edit it in one act. Haiku
+        read the line, then went back and forth between the windows re-checking instead of editing (code-transfer)."""
+        if self.platform != "desktop" or self.desktop_os != "windows":
+            return ""
+        goal = re.sub(r"[^a-z0-9]", "", goal_core(self.goal).lower())
+        for key, el in self.elements.items():
+            if key[0] != "readtext" or key[1] != self.surface or key[2] != "ocr":
+                continue
+            m = re.match(r'^ocr "(.*)" @([-\d.]+),([-\d.]+)$', el.name)
+            text = re.sub(r"[^a-z0-9]", "", m.group(1).lower()) if m else ""
+            if len(text) >= 6 and text in goal:
+                return (f"The goal's line \"{m.group(1)}\" shows here at {m.group(2)},{m.group(3)}: edit it in one act: "
+                        f'click_at "{m.group(2)},{m.group(3)}", key HOME, key SHIFT+END, type (target null) the whole new '
+                        "line, key CTRL+S.")
+        return ""
 
     def add_ocr_facts(self, surface: str, data: dict[str, Any]) -> int:
         """OCR lines as facts with their click_at centers ("text" @x,y), in reading order."""

@@ -475,7 +475,9 @@ class CompactSession(PlannerSession):
         receipt = await self._auto_call("act", {"action": {"op": "read_text", "ref": editor.ref}}, result, started,
                                         reason="read the open editor's text")
         if receipt is not None and receipt.ok:
-            state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt))
+            # label the lines with the window's file ("pass.txt") so facts from two editors are never mixed up
+            label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
+            state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt), label)
 
     async def _auto_call(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, reason: str) -> Receipt | None:
         result.auto_calls += 1

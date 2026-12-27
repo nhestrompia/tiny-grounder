@@ -460,3 +460,23 @@ async def test_a_closed_dialog_window_goes_back_to_the_window_it_came_from(tmp_p
     assert server["extracted"] and server["current"] == "uia-1"
     assert ["open", "uia-1"] in server["calls"]
     assert session.cstate.surface == "uia-1"
+
+
+def test_an_ocr_line_the_goal_names_says_how_to_edit_it():
+    st = CompactState("Task: Replace the line ACCESS CODE: ??? in gate.txt with ACCESS CODE: S8, then save.", "desktop")
+    st.desktop_os, st.surface = "windows", "uia-7"
+    st.add_ocr_facts("uia-7", {"lines": ['"Gate log for Russet site" @165,113', '"ACCESS CODE :" @115.5,129',
+                                         '"File" @20,40']})
+    text = st.render()
+    assert 'The goal\'s line "ACCESS CODE :" shows here at 115.5,129' in text
+    assert 'click_at "115.5,129", key HOME, key SHIFT+END' in text
+    st.surface = "uia-8"  # another window: no hint for lines read elsewhere
+    assert "The goal's line" not in st.render()
+    st.desktop_os, st.surface = "macos", "uia-7"
+    assert "The goal's line" not in st.render()
+
+
+def test_text_read_from_an_editor_names_its_file():
+    st = CompactState("Task: copy the code.", "desktop")
+    st.add_text_facts("uia-1", "Visitor pass\nAccess code: S8", "pass.txt")
+    assert any(el.name == "pass.txt line 2: Access code: S8" for el in st.elements.values())
