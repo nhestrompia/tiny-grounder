@@ -201,7 +201,11 @@ def planner_arm(args: argparse.Namespace, cfg: RunConfig | None) -> str:
     """--arm overrides the config's planner.arm; scripted agents and config-less runs use the plain arm."""
     if getattr(args, "agent", ""):
         return "plain"  # the scripted conversation policies emit MCP tool calls
-    return getattr(args, "arm", "") or (cfg.planner.arm if cfg else "plain")
+    if getattr(args, "arm", ""):
+        return args.arm
+    if cfg is None:
+        return "plain"
+    return "skills" if cfg.planner.mode == "skills" else cfg.planner.arm
 
 
 async def converse_session(args: argparse.Namespace) -> dict[str, Any]:
@@ -352,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--session", required=True, help="session spec JSON")
     conv.add_argument("--config", default="", help="planner config TOML (model runs)")
     conv.add_argument("--agent", default="", help="scripted:<policy> instead of a model")
-    conv.add_argument("--arm", choices=("plain", "compact"), default="", help="override planner.arm")
+    conv.add_argument("--arm", choices=("plain", "compact", "skills"), default="", help="override planner.arm")
     conv.add_argument("--server-command", required=True, help="the MCP server command (shell-quoted)")
     conv.add_argument("--turn-check-command", default="", help="harness checker run after each turn (shell-quoted)")
     conv.add_argument("--hook-command", default="", help="harness command for activate_app hooks (shell-quoted)")

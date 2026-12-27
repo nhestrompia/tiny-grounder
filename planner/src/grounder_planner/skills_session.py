@@ -114,6 +114,10 @@ def answer_support(answer: Any, receipts: list[str], evidence: list[str]) -> str
     return ""
 
 
+def decision_key(name: str, args: dict[str, Any]) -> str:
+    return json.dumps([name, {k: v for k, v in args.items() if v is not None}], sort_keys=True)
+
+
 class SkillsSession(PlannerSession):
     def __init__(self, *args: Any, ranker: Any = None, max_elements: int = 40, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -129,6 +133,7 @@ class SkillsSession(PlannerSession):
         self.result: SessionResult | None = None
         self.started = 0.0
         self.calls_in_skill: list[str] = []
+        self.verified_at: dict[str, Any] = {}  # decision key -> where it verified (a moved page may redo it)
 
     # ---------------------------------------------------------------- tiny-grounder calls
 
@@ -202,7 +207,12 @@ class SkillsSession(PlannerSession):
         return self.registry.for_platform(self.platform_key())
 
     def flat_schema(self) -> bool:
-        return type(self.provider).__name__ == "ClaudeCliProvider" or getattr(self.provider, "flat_schema", False)
+        provider = self.provider
+        while getattr(provider, "inner", None) is not None:  # the conversation layer wraps the provider
+            if getattr(provider, "flat_schema", False):
+                return True
+            provider = provider.inner
+        return type(provider).__name__ == "ClaudeCliProvider" or getattr(provider, "flat_schema", False)
 
     def user_message(self) -> str:
         assert self.cstate is not None
@@ -295,9 +305,10 @@ class SkillsSession(PlannerSession):
                     status = await self._terminal(skill, args, result)
                     result.outcome = "done" if status == "done" else "server_error"
                     break
-                key = json.dumps([name, {k: v for k, v in args.items() if v is not None}], sort_keys=True)
+                key = decision_key(name, args)
                 prior = next((r for r in reversed(self.history) if r.skill == name and r.args == {k: v for k, v in args.items() if v is not None}), None)
-                if prior is not None and prior.ok and prior.verified is True and skill.kind == "act":
+                if (prior is not None and prior.ok and prior.verified is True and skill.kind == "act"
+                        and self.verified_at.get(key) == self.place()):
                     result.repeats += 1
                     self.rejected.append(f"{name} with these arguments already worked (verified); do the next step or finish.")
                     self.trace.write("repeat", turn=result.turns, skill=name, args=args)
@@ -377,11 +388,20 @@ class SkillsSession(PlannerSession):
     _skill_name = ""
     _last_receipt: Receipt | None = None
 
+    def place(self) -> tuple[str, str, str]:
+        """Where the front surface is (url, title, folder): a verified act redone from another place is not a repeat."""
+        st = self.cstate
+        if st is None:
+            return ("", "", "")
+        return (str(getattr(st, "url", "") or ""), str(getattr(st, "title", "") or ""),
+                str(getattr(st, "current_folder", "") or ""))
+
     async def _run_skill(self, skill: Any, args: dict[str, Any], result: SessionResult) -> str:
         self._skill_name = skill.name
         self.calls_in_skill = []
         before = result.calls
         ctx = self.context()
+        where = self.place()
         res = await execute(skill, ctx, args)
         res.calls = result.calls - before
         fatal = any(a.endswith(": transport") or a.endswith("transport") for a in res.attempts)
@@ -403,6 +423,7 @@ class SkillsSession(PlannerSession):
                 result.skills_verified += 1
                 self.pending = ""
                 self.verified_any = True
+                self.verified_at[decision_key(skill.name, args)] = where
             elif res.ok and res.verified is None:
                 pass  # nothing to check (a read-like act): neither proves nor disproves the goal
             else:

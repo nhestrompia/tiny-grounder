@@ -273,6 +273,20 @@ async def test_read_rows_counts_matching_rows():
     assert res.ok and res.data["count"] == 2 and "2 row(s)" in res.evidence
 
 
+async def test_read_rows_and_match_needs_both_texts_and_states_coverage():
+    from grounder_planner.skills.library.read_rows import matches, row_texts
+
+    data = {"headers": ["ticket", "assignee", "status"], "rows": [["T1", "Lena", "Open"], ["T2", "Lena", "Closed"],
+                                                               ["T3", "Hana", "Open"]]}
+    rows = [r for r in row_texts(data) if matches(r, "Lena", "contains") and matches(r, "Open", "equals")]
+    assert rows == ["ticket: T1 | assignee: Lena | status: Open"]
+    app = MiniDesktop(platform="windows", items=["a.csv", "b.CSV", "c.txt", "csv-notes.md"])
+    ctx = ctx_for(app)
+    ctx.state.collections["C2"] = {"name": "Items View", "surface": app.surface, "total": 4}
+    res = await execute(REG.get("read_rows"), ctx, {"match": "csv", "and_match": "notes", "mode": "contains"})
+    assert res.data["count"] == 1 and "out of 4 row(s)" in res.evidence
+
+
 async def test_menu_path_matches_the_ellipsis():
     app = MiniDesktop(menus=[["File", "Export…"]])
     res, _ = await run("menu_path", {"path": ["File", "Export"]}, app)
