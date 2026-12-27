@@ -149,3 +149,26 @@ async def test_text_only_screenshot_without_ocr_gets_a_note(tmp_path, monkeypatc
     result, provider, events = await run(VISION, turns, tmp_path)
     assert [m for m in provider.prompts[1] if m["role"] == "tool"][-1]["content"] == NO_SCREENSHOT
     assert result.calls == 1 and result.outcome == "done"
+
+
+async def _plain_with_image_provider(tmp_path, **kw):
+    """The plain arm with a provider that accepts images, as the Claude CLI provider does."""
+    provider = FakeProvider([("screenshot", {"surface": "ax-app"}), ("done", {"result": {"completed": True}})])
+    provider.accepts_images = True
+    async with GrounderClient(VISION) as client:
+        await PlannerSession(client, provider, "Goal: test", "desktop", Limits(), Trace(tmp_path / "t.jsonl"), **kw).run()
+    events = [json.loads(line) for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+    return [e.get("sent_as") or e.get("name") for e in events if e["type"] == "call"]
+
+
+async def test_plain_arm_with_the_claude_cli_provider_still_reads_screenshots_as_ocr(tmp_path):
+    from grounder_planner.config import PlannerConfig
+    from grounder_planner.providers.claude_cli import ClaudeCliProvider
+
+    assert getattr(ClaudeCliProvider, "accepts_images", False) is True  # one flag name for both arms
+    assert PlannerConfig().plain_images is False  # the plain arm's recorded data reads screenshots as text
+    assert (await _plain_with_image_provider(tmp_path))[0] == "ocr"
+
+
+async def test_plain_arm_sends_the_screenshot_only_when_the_config_opts_in(tmp_path):
+    assert (await _plain_with_image_provider(tmp_path, images=True))[0] == "screenshot"

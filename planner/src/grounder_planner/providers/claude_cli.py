@@ -111,6 +111,8 @@ def flatten(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class ClaudeCliProvider:
+    accepts_images = True  # a screenshot can go as an image block (stream-json input); the plain arm opts in by config
+
     def __init__(self, model: str = "claude-haiku-5-5", max_tokens: int = 1024, timeout: float = 120.0,
                  executable: str = "") -> None:
         self.model = model
@@ -135,6 +137,7 @@ class ClaudeCliProvider:
              response_format: dict[str, Any] | None = None, cancel: threading.Event | None = None) -> ProviderTurn:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         prompt = "\n\n".join(str(m.get("content") or "") for m in messages if m["role"] != "system")
+        images = [img for m in messages if m["role"] != "system" for img in m.get("images") or []]
         schema = None
         plain = bool(tools) and response_format is None
         if plain:
@@ -144,7 +147,10 @@ class ClaudeCliProvider:
             if isinstance(schema, dict) and "anyOf" in schema:
                 schema = flatten(schema)
         started = time.monotonic()
-        out = self._run(self.command(system, prompt, schema), cancel)
+        if images:
+            out = self._run_images(system, prompt, schema, images, cancel)
+        else:
+            out = self._run(self.command(system, prompt, schema), cancel)
         if out.get("is_error") and schema is not None:
             retry = TOOL_REPLY if plain else "Reply with the JSON decision only."
             out = self._run(self.command(system, prompt + "\n\n" + retry, None), cancel)
@@ -176,8 +182,61 @@ class ClaudeCliProvider:
                                                      wall_ms=wall),
                             raw_message={"cost_usd": cost, "duration_api_ms": out.get("duration_api_ms")})
 
-    def _run(self, cmd: list[str], cancel: threading.Event | None) -> dict[str, Any]:
+    def _run_images(self, system: str, prompt: str, schema: dict[str, Any] | None, images: list[tuple[str, str]],
+                    cancel: threading.Event | None) -> dict[str, Any]:
+        """One turn with image blocks: the prompt goes in as a stream-json user message; the result event is the
+        same JSON object the plain --output-format json run prints."""
+        cmd = self.command(system, "", schema)
+        cmd.remove("-p")
+        cmd.remove("")  # the empty prompt that followed -p
+        cmd = [cmd[0], "-p", *cmd[1:]]
+        i = cmd.index("--output-format")
+        cmd[i + 1] = "stream-json"
+        cmd += ["--input-format", "stream-json", "--verbose"]
+        content: list[dict[str, Any]] = [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
+                                         for mime, data in images[-2:]]
+        content.append({"type": "text", "text": prompt})
+        message = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+        return self._run(cmd, cancel, stdin=message, last_line=True)
+
+    def _run(self, cmd: list[str], cancel: threading.Event | None, stdin: str | None = None,
+             last_line: bool = False) -> dict[str, Any]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
+        if stdin is None:
+            return self._run_plain(cmd, env, cancel, last_line)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                stdin=subprocess.PIPE)
+        # communicate() in a thread feeds stdin (an image message is larger than a pipe buffer) and drains both
+        # outputs (stream-json is verbose), so neither side blocks; the loop keeps the cancel and deadline checks
+        box: dict[str, Any] = {}
+
+        def talk() -> None:
+            try:
+                box["out"] = proc.communicate(input=stdin)
+            except Exception as exc:  # noqa: BLE001 - reported below as a provider error
+                box["error"] = exc
+
+        worker = threading.Thread(target=talk, daemon=True)
+        worker.start()
+        deadline = time.monotonic() + self.timeout
+        while worker.is_alive():
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                worker.join()
+                raise ProviderError("cancelled")
+            if time.monotonic() > deadline:
+                proc.kill()
+                worker.join()
+                raise ProviderError("claude cli timed out")
+            worker.join(0.02)
+        if "error" in box:
+            raise ProviderError(f"claude cli failed: {box['error']}")
+        stdout, stderr = box["out"]
+        return self._parse(stdout, stderr, proc.returncode, last_line)
+
+    def _run_plain(self, cmd: list[str], env: dict[str, str], cancel: threading.Event | None,
+                   last_line: bool) -> dict[str, Any]:
+        """The text-only run, unchanged: no stdin, poll to the deadline, then read both outputs."""
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                                 stdin=subprocess.DEVNULL)
         deadline = time.monotonic() + self.timeout
@@ -192,7 +251,14 @@ class ClaudeCliProvider:
                 raise ProviderError("claude cli timed out")
             time.sleep(0.02)
         stdout, stderr = proc.communicate()
+        return self._parse(stdout, stderr, proc.returncode, last_line)
+
+    @staticmethod
+    def _parse(stdout: str, stderr: str, returncode: int | None, last_line: bool) -> dict[str, Any]:
+        if last_line:
+            lines = [ln for ln in stdout.splitlines() if ln.strip().startswith("{")]
+            stdout = next((ln for ln in reversed(lines) if '"type":"result"' in ln.replace(" ", "")), lines[-1] if lines else "")
         try:
             return json.loads(stdout)
         except json.JSONDecodeError:
-            raise ProviderError(f"claude cli returned no JSON (exit {proc.returncode}): {(stderr or stdout)[-300:]}") from None
+            raise ProviderError(f"claude cli returned no JSON (exit {returncode}): {(stderr or stdout)[-300:]}") from None
