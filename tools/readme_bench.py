@@ -47,6 +47,10 @@ TASKS = {
     ),
 }
 REPEATS = {"web": 3, "mac": 3, "world": 2, "win": 2}
+WEB_SETTINGS = {
+    "config": "grounder-mcp", "ranker": "grounder", "grounder_answer_format": "off",
+    "grounder_binder": "none", "grounder_context": "off",
+}
 
 
 class Metrics(NamedTuple):
@@ -74,11 +78,12 @@ def load_suite(root: Path, suite: str) -> list[dict]:
         scores = read_scores(path / "scores.jsonl")
         for record in join_official_scores(load_attempt_records(path), scores):
             score = scores[record["_run_id"]]
-            if not score.get("launch_id") or record["repeat"] != 0 or any(score[k] != record[v] for k, v in (
-                ("task", "task_id"), ("agent", "agent"), ("arm", "arm"),
-            )):
+            identity = (record["task_id"], record["agent"], record["arm"])
+            if (not score.get("launch_id") or type(record["repeat"]) is not int or record["repeat"] != 0
+                    or (score["task"], score["agent"], score["arm"]) != identity):
                 raise ValueError(f"mismatched official attempt {record['_run_id']}")
-            if not score.get("har") or record.get("replay") or record.get("grounder_binder") != "none" or record.get("grounder_context") != "off":
+            if (score.get("har") is not True or record.get("replay") is not False
+                    or any(record.get(k) != v for k, v in WEB_SETTINGS.items())):
                 raise ValueError(f"missing HAR or incompatible run settings for {record['_run_id']}")
             records.append(dict(record, repeat=repeat))
     return records
@@ -93,15 +98,22 @@ def measure(suite: str, rows: list[dict]) -> Metrics:
     validate_expected_attempts(rows, tasks, [AGENT], [arm], REPEATS[suite])
     launches = set()
     for row in rows:
-        if not row.get("launch_id") or row["launch_id"] in launches:
+        if not isinstance(row.get("launch_id"), str) or not row["launch_id"].strip() or row["launch_id"] in launches:
             raise ValueError("missing or reused launch id")
         launches.add(row["launch_id"])
         if (row.get("mcp_ready") is not True or row.get("valid", suite == "web") is not True
                 or type(row.get("success")) is not bool or type(row.get("repeat")) is not int
                 or row.get("model") != AGENT.split(":")[1]):
             raise ValueError(f"invalid attempt {row['launch_id']}")
-        if suite != "web" and row["success"] and (row.get("checker_ok") is not True or row.get("done_called") is not True):
+        if row.get("foreign_tools"):
+            raise ValueError(f"attempt used tools outside the benchmark arm: {row['launch_id']}")
+        if suite != "web" and row["success"] and (
+            row.get("checker_ok") is not True or row.get("done_called") is not True
+            or row.get("timed_out") is not False or row.get("policy_violations") or row.get("agent_error")
+        ):
             raise ValueError(f"unverified success {row['launch_id']}")
+        if any(type(row.get(key)) is not int for key in ("input_tokens", "tool_calls")):
+            raise ValueError(f"invalid token or call count for {row['launch_id']}")
         for key in ("wall_seconds", "cost_usd", "input_tokens", "tool_calls"):
             value = row.get(key)
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (not value and key != "tool_calls"):

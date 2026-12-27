@@ -1,8 +1,17 @@
 """Desktop trailing reads share public tools without replaying successful actions."""
 
+import asyncio
+import base64
+import json
+
 import pytest
+from jsonschema import validate
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.mcp_app import build_mcp
+from grounder_tool.server.refs import ref_for_element
+from tests.test_server_action_batch import _uia_batch_core
 from tests.test_server_desktop import _cached_ax_core
 
 
@@ -18,6 +27,65 @@ def ax_batch():
 
 def click(surface, state):
     return {"op": "click", "ref": f"{surface}:r{state.revision}:ax1"}
+
+
+@pytest.mark.parametrize("backend", ["ax", "uia"])
+@pytest.mark.parametrize("capture_fails", [False, True])
+def test_batch_screenshot_over_mcp(backend, capture_fails, monkeypatch):
+    """Exercise schema, tool dispatch and wire encoding through an actual MCP client."""
+    if backend == "ax":
+        core, _, surface, state, _, calls = _cached_ax_core()
+        action = click(surface, state)
+    else:
+        core, adapter = _uia_batch_core()
+        calls = adapter.dispatched
+        surface = "uia-1"
+        state = core._state(surface)
+        action = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+
+    def capture(target, ref, max_side):
+        assert (target, ref, max_side) == (surface, None, 800)
+        if capture_fails:
+            raise AdapterError("unavailable", "capture unavailable")
+        return ({"kind": "screenshot", "surface": target, "revision": state.revision, "data": {}},
+                b"image bytes", "image/png")
+
+    monkeypatch.setattr(core, "screenshot_image", capture)
+    server, pool = build_mcp(core, profile="full")
+
+    async def request():
+        async with create_connected_server_and_client_session(server) as session:
+            tools = await session.list_tools()
+            schema = next(tool.inputSchema for tool in tools.tools if tool.name == "act")
+            args = {"actions": [action, {"op": "screenshot", "surface": surface, "max_side": 800}]}
+            validate(args, schema)
+            return await session.call_tool("act", args)
+
+    try:
+        result = asyncio.run(request())
+        assert not result.isError and len(calls) == 1
+        receipt = json.loads(result.content[0].text)
+        assert receipt["kind"] == "act" and "_then_image_payload" not in receipt
+        if backend == "uia":
+            # The compact Windows receipt moves the confirmation to a second text block.
+            assert receipt["data"]["steps"][0]["op"] == "click"
+            assert result.content[1].text.startswith("result: done")
+        else:
+            assert receipt["data"]["status"] == "completed"
+        read = receipt["data"]["then"]
+        assert read["kind"] == "screenshot"
+        images = [block for block in result.content if block.type == "image"]
+        if capture_fails:
+            assert read["error"]["code"] == "unavailable"
+            assert not images
+        else:
+            assert read["surface"] == surface
+            image, = images
+            assert image.mimeType == "image/png"
+            assert base64.b64decode(image.data) == b"image bytes"
+    finally:
+        pool.shutdown(wait=True)
+        core.close()
 
 
 def test_ax_trailing_snapshot_has_current_refs(ax_batch):
