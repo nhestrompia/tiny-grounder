@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
-from .cascade_labels import classifier_text
+from .cascade_labels import classifier_text, pack_ids
 
 
 class Scorer(Protocol):
@@ -45,14 +45,10 @@ class OnnxClassifier:
         self.sess = ort.InferenceSession(str(root / "model.onnx"), opts, providers=["CPUExecutionProvider"])
 
     def ids(self, text: str) -> list[int]:
-        """Same packing as training: [CLS] goal-head [SEP] history-tail [SEP]."""
+        """Same packing as training (:func:`pack_ids`)."""
         m = self.meta
-        goal, _, rest = text.partition("\n")
-        g = self.tok.encode(goal, add_special_tokens=False).ids[: m.get("goal_tokens", 96)]
-        r = self.tok.encode(rest, add_special_tokens=False).ids
-        room = m["max_len"] - len(g) - 3
-        r = r[-room:] if len(r) > room else r
-        return [m["cls"], *g, m["sep"], *r, m["sep"]]
+        enc = lambda t: self.tok.encode(t, add_special_tokens=False).ids  # noqa: E731
+        return pack_ids(enc, text, m["max_len"], m["cls"], m["sep"], m.get("head_tokens", 160))
 
     def scores(self, platform: str, state_text: str) -> dict[str, float]:
         import numpy as np

@@ -28,7 +28,7 @@ import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from grounder_planner.cascade_labels import ROUTER_LABELS, classifier_text, goal_core  # noqa: E402
+from grounder_planner.cascade_labels import ROUTER_LABELS, classifier_text, goal_core, pack_ids  # noqa: E402
 
 LABELS = {"verifier": ["no", "yes"], "router": list(ROUTER_LABELS)}
 
@@ -44,15 +44,9 @@ def load(path: Path, task: str) -> list[dict]:
 
 
 def encode(tok, texts: list[str], max_len: int) -> dict[str, torch.Tensor]:
-    """Head-truncate the goal line, tail-truncate the rest: the most recent receipt is last and must survive."""
-    ids_all = []
-    for t in texts:
-        goal, _, rest = t.partition("\n")
-        g = tok(goal, add_special_tokens=False)["input_ids"][:96]
-        r = tok(rest, add_special_tokens=False)["input_ids"]
-        room = max_len - len(g) - 3
-        r = r[-room:] if len(r) > room else r
-        ids_all.append([tok.cls_token_id, *g, tok.sep_token_id, *r, tok.sep_token_id])
+    """Same packing as inference (:func:`grounder_planner.cascade_labels.pack_ids`)."""
+    enc = lambda t: tok(t, add_special_tokens=False)["input_ids"]  # noqa: E731
+    ids_all = [pack_ids(enc, t, max_len, tok.cls_token_id, tok.sep_token_id) for t in texts]
     n = max(len(x) for x in ids_all)
     ids = torch.full((len(ids_all), n), tok.pad_token_id, dtype=torch.long)
     mask = torch.zeros((len(ids_all), n), dtype=torch.long)
@@ -130,7 +124,7 @@ def predict(tok, model, rows: list[dict], args, device: str) -> list[list[float]
 def export(tok, model, out: Path, args, n_labels: int) -> None:
     out.mkdir(parents=True, exist_ok=True)
     model = model.to("cpu").eval()
-    enc = encode(tok, ["GOAL: x\n[1] act {}\n{}"], 32)
+    enc = encode(tok, ["GOAL: x\nNOW: [1] act {}\n=== latest ===\n[1] act {}\n{}"], 32)
 
     class Wrap(torch.nn.Module):
         def __init__(self, m):
@@ -146,7 +140,7 @@ def export(tok, model, out: Path, args, n_labels: int) -> None:
                       opset_version=17, dynamo=False)
     tok.backend_tokenizer.save(str(out / "tokenizer.json"))
     meta = {"task": args.task, "labels": LABELS[args.task], "base": args.model, "max_len": args.max_len,
-            "goal_tokens": 96, "cls": tok.cls_token_id, "sep": tok.sep_token_id, "pad": tok.pad_token_id}
+            "head_tokens": 160, "cls": tok.cls_token_id, "sep": tok.sep_token_id, "pad": tok.pad_token_id}
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
 
 

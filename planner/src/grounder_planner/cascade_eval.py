@@ -37,6 +37,21 @@ def pick_threshold(scores: Sequence[float], labels: Sequence[int], min_precision
     return chosen or {"threshold": None, "precision": None, "recall": 0.0, "tp": 0, "fp": 0}
 
 
+def average_precision(scores: Sequence[float], labels: Sequence[int]) -> float:
+    """Area under the precision-recall curve (step-wise, ties broken pessimistically)."""
+    order = sorted(zip(scores, labels), key=lambda x: (-x[0], x[1]))
+    pos = sum(labels)
+    tp = fp = 0
+    ap = 0.0
+    for _, y in order:
+        if y:
+            tp += 1
+            ap += tp / (tp + fp)
+        else:
+            fp += 1
+    return ap / pos if pos else 0.0
+
+
 def family_macro(rows: Iterable[dict[str, Any]], key: str = "family") -> float:
     by: dict[str, list[int]] = collections.defaultdict(list)
     for r in rows:
@@ -50,9 +65,12 @@ def verifier_report(oof: list[dict[str, Any]], labels_rows: list[dict[str, Any]]
     ys = [int(r["label"]) for r in oof]
     pick = pick_threshold(scores, ys, target)
     t = fixed if fixed is not None else pick["threshold"]
-    out: dict[str, Any] = {"examples": len(oof), "positives": sum(ys), "target_precision": target, "picked": pick}
+    out: dict[str, Any] = {"examples": len(oof), "positives": sum(ys), "target_precision": target,
+                           "average_precision": round(average_precision(scores, ys), 4),
+                           "recall_at_precision": {str(q): pick_threshold(scores, ys, q)["recall"] for q in (0.98, 0.95, 0.9, 0.8)},
+                           "picked": pick}
     if t is None:
-        return out
+        t = 0.5
     p, r, tp, fp = pr_at(scores, ys, t)
     out["at_threshold"] = {"threshold": t, "precision": round(p, 4), "recall": round(r, 4), "tp": tp, "fp": fp}
     by_plat = {}

@@ -7,9 +7,11 @@ per-row action lists are dropped, because the classifiers judge outcomes, not ta
 
 Verifier ("is the goal satisfied by the evidence shown?"):
 
-* positive: the state right before a checker-passed ``done`` tagged completed or answered. When the call before that
-  done was a snapshot that only re-read an act whose receipt already carried the outcome (the rebalance rule of
-  ``planner/finetune/rebalance.py``), the state right after the act is a positive too ("the act was enough");
+* positive: the state right before a checker-passed ``done`` tagged completed or answered. For completed (action)
+  goals every state from the last successful act on is positive: the reads after it only confirmed the outcome.
+  For answered goals, when the call before done was a snapshot that only re-read an act whose receipt already
+  carried the outcome (the rebalance rule of ``planner/finetune/rebalance.py``), the state right after the act is
+  a positive too ("the act was enough");
 * negative: every earlier state of the same run, and every state of a run whose checker failed. The state before a
   done in a failed run is a *false-success* negative, kept and counted on its own;
 * left out: states after a failed call (the cascade only asks after a successful effect or read), and states before
@@ -206,30 +208,65 @@ def goal_core(goal: str) -> str:
     return text.strip()
 
 
+LATEST = "=== latest ==="
+
+
 def render_state(goal: str, history: list[Call], keep: int = 3, budget: int = STATE_BUDGET, goal_chars: int = 500,
                  old_chars: int = OLD_CHARS) -> str:
-    """Goal, then the last ``keep`` calls with compressed receipts; the most recent one last and as full as fits."""
+    """Three parts: a head (the goal and the latest call with its arguments), the older calls of the window with
+    clipped receipts, and the latest call's receipt last, as full as the budget allows::
+
+        GOAL: <goal>
+        NOW: [k] <tool> <arguments>
+        [k-2] ... / [k-1] ...
+        === latest ===
+        [k] <tool> <arguments>
+        <receipt>
+    """
     g = _clip(" ".join(goal_core(goal).split()), goal_chars)
+    if not history:
+        return f"GOAL: {g}\nNOW: [0] no calls yet\n{LATEST}\n[no calls yet]"
     recent = history[-keep:]
-    parts: list[str] = []
-    room = budget - len(g) - 16
     blocks = []
     for i, c in enumerate(recent):
         head = f"[{len(history) - len(recent) + i + 1}] {c.tool} {_args_brief(c.args)}" + (" FAILED" if call_failed(c) else "")
         blocks.append((head, compress_receipt(c.text)))
-    older = blocks[:-1]
-    for head, body in older:
-        parts.append(f"{head}\n{_clip(body, old_chars)}")
-        room -= len(parts[-1]) + 1
-    if blocks:
-        head, body = blocks[-1]
-        parts.append(f"{head}\n{_clip(body, max(300, room - len(head)))}")
-    return f"GOAL: {g}\n" + "\n".join(parts) if parts else f"GOAL: {g}\n[no calls yet]"
+    room = budget - len(g) - len(blocks[-1][0]) - 40
+    older = []
+    for head, body in blocks[:-1]:
+        older.append(f"{head}\n{_clip(body, old_chars)}")
+        room -= len(older[-1]) + 1
+    head, body = blocks[-1]
+    latest = f"{head}\n{_clip(body, max(300, room - len(head)))}"
+    return "\n".join([f"GOAL: {g}", f"NOW: {head}", *older, LATEST, latest])
+
+
+def split_state(text: str) -> tuple[str, str, str]:
+    """(head, older, latest) of a :func:`render_state` text (head = the GOAL and NOW lines)."""
+    lines = text.split("\n", 2)
+    head = "\n".join(lines[:2])
+    rest = lines[2] if len(lines) > 2 else ""
+    older, _, latest = rest.partition(LATEST)
+    return head, older.strip("\n"), latest.strip("\n")
+
+
+def pack_ids(encode, text: str, max_len: int, cls: int, sep: int, head_tokens: int = 160) -> list[int]:
+    """Token ids for the encoders: [CLS] head [SEP] older-tail latest-head [SEP]. The head is cut at ``head_tokens``;
+    when the rest is too long the older receipts lose their beginning first, then the latest receipt its end, so
+    the latest call's outcome (the start of its receipt) is always kept. ``encode`` maps text to ids (no specials)."""
+    head, older, latest = split_state(text)
+    h = encode(head)[:head_tokens]
+    lat = encode(latest)
+    old = encode(older) if older else []
+    room = max_len - len(h) - 3
+    lat = lat[:room]
+    old = old[-(room - len(lat)):] if room - len(lat) > 0 else []
+    return [cls, *h, sep, *old, *lat, sep]
 
 
 def classifier_text(platform: str, state_text: str) -> str:
     """What the encoder reads: the platform on the goal line, then the state text."""
-    return f"[{platform}] {state_text}"
+    return f"[{platform}] {state_text}"  # the platform tag lands in the head
 
 
 # ---------------------------------------------------------------- episodes → examples
@@ -249,16 +286,26 @@ def episode_examples(goal: str, calls: list[Call], passed: bool, meta: dict[str,
     if passed and final_done and pre_done is not None and pre_done >= 1 and calls[pre_done].tool == "snapshot" \
             and act_had_evidence(calls[pre_done - 1]):
         collapse_pos = pre_done - 1
+    # An action goal (done tagged completed) is met from its last successful effect on: the reads Haiku made after
+    # it only confirmed the outcome. Those states are positives too.
+    met_from = pre_done
+    if passed and final_done and tag == "completed" and pre_done is not None:
+        effects = [i for i in range(pre_done + 1) if calls[i].tool == "act" and not call_failed(calls[i])]
+        if effects:
+            met_from = effects[-1]
     for k in range(-1, last + (0 if final_done else 1)):
         hist = calls[:k + 1]
         text = render_state(goal, hist, keep, budget)
-        m = {**meta, "step": k + 1, "passed": passed}
+        from .cascade_features import features  # noqa: PLC0415  (cascade_features imports this module)
+
+        m = {**meta, "step": k + 1, "passed": passed, "features": features(goal, hist, meta.get("platform", ""))}
         after_ok = k >= 0 and not call_failed(calls[k]) and calls[k].tool != "done"
         # verifier
         if after_ok:
-            if passed and final_done and k in (pre_done, collapse_pos):
+            if passed and final_done and (k == collapse_pos or (met_from is not None and met_from <= k <= pre_done)):
                 if tag in ("completed", "answered"):
-                    ver.append(Example(text, 1, {**m, "kind": "pre_done" if k == pre_done else "act_was_enough", "tag": tag}))
+                    kind = "pre_done" if k == pre_done else ("act_was_enough" if k == collapse_pos else "after_last_effect")
+                    ver.append(Example(text, 1, {**m, "kind": kind, "tag": tag}))
                 else:
                     stats[f"verifier_skipped_done_{tag}"] += 1
             elif not passed and final_done and k == pre_done:

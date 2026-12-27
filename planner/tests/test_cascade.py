@@ -304,3 +304,68 @@ async def test_threshold_is_applied(p_yes, expected):
     verifier = Fixed(("no", "yes"), [{"no": 1 - p_yes, "yes": p_yes}])
     _, res = await run(client, ToolProvider(), verifier=verifier, router=router_always("act"), verifier_threshold=0.9)
     assert res.done_called is expected
+
+
+def test_folded_scorer_uses_the_fold_that_held_out_the_goal(tmp_path, monkeypatch):
+    import grounder_planner.cascade_models as cm
+
+    for name in ("final", "fold0", "fold1"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model.onnx").write_text("x")
+    (tmp_path / "fold1" / "heldout.json").write_text(json.dumps({"goals": [goal_core(MAC_GOAL)]}))
+    (tmp_path / "fold0" / "heldout.json").write_text(json.dumps({"goals": ["something else"]}))
+
+    class Stub:
+        def __init__(self, path, threads=2):
+            self.path, self.labels = path, ("no", "yes")
+
+        def scores(self, platform, text):
+            return {"no": 0.0, "yes": 1.0, "from": self.path}
+
+    monkeypatch.setattr(cm, "OnnxClassifier", Stub)
+    s = cm.onnx_scorer(str(tmp_path))
+    assert isinstance(s, cm.FoldedOnnx)
+    assert s.bind(MAC_GOAL.replace("2026-12-21", "2027-01-02")) == "fold1"  # the date line is not part of the goal core
+    assert s.scores("mac", "GOAL")["from"].endswith("fold1")
+    assert s.bind("Goal: In Notes, add a line.") == "final"
+
+
+def test_pack_ids_keeps_head_and_the_start_of_the_latest_receipt():
+    from grounder_planner.cascade_labels import pack_ids, split_state
+
+    hist = [Call("snapshot", {}, rec("snapshot", {"text": "old " * 400})),
+            Call("act", {"action": {"op": "key", "chord": "CMD+S"}}, rec("act", {"status": "settled", "pad": "z " * 400}))]
+    text = render_state(MAC_GOAL, hist)
+    head, older, latest = split_state(text)
+    assert head.startswith("GOAL: In Calculator") and 'NOW: [2] act {"action":{"op":"key","chord":"CMD+S"}}' in head
+    assert older.startswith("[1] snapshot") and latest.startswith("[2] act")
+    words = lambda t: t.split()  # noqa: E731  (one "token" per word)
+    vocab: dict[str, int] = {}
+    enc = lambda t: [vocab.setdefault(w, len(vocab) + 10) for w in words(t)]  # noqa: E731
+    ids = pack_ids(enc, text, 64, 1, 2, head_tokens=20)
+    assert len(ids) == 64 and ids[0] == 1 and ids[-1] == 2
+    inv = {v: k for k, v in vocab.items()}
+    body = [inv.get(i, "") for i in ids[ids.index(2) + 1:-1]]
+    assert body[0] == "[2]" and "CMD+S" in " ".join(body)  # the latest call survives; the old receipt is cut first
+    assert "old" not in body
+
+
+def test_action_goal_is_met_from_its_last_effect_on():
+    find = rec("find", {"matches": [{"text": "384"}]}, 2)
+    calls = [Call("snapshot", {}, SNAP), Call("act", {"action": {"op": "click"}}, rec("act", {"status": "settled"}, 2)),
+             Call("find", {"text": "384"}, find), Call("done", {"result": {"completed": True}}, DONE)]
+    ver, _, _ = episode_examples(MAC_GOAL, calls, True, {"task_id": "t", "family": "f", "platform": "mac"})
+    assert [(e.meta["step"], e.label, e.meta["kind"]) for e in ver] == [
+        (1, 0, "earlier"), (2, 1, "after_last_effect"), (3, 1, "pre_done")]
+    assert "op_click" in ver[1].meta["features"] and ver[2].meta["features"]["last_find"] == 1.0
+
+
+def test_tree_scorer_matches_a_hand_built_ensemble(tmp_path):
+    from grounder_planner.cascade_features import TreeScorer
+
+    model = {"names": ["a", "b"], "init": 0.0, "lr": 1.0, "labels": ["no", "yes"],
+             "trees": [{"f": [0, -2, -2], "t": [0.5, -2, -2], "l": [1, -1, -1], "r": [2, -1, -1], "v": [0, -1.0, 2.0]}]}
+    (tmp_path / "m.json").write_text(json.dumps(model))
+    s = TreeScorer(tmp_path / "m.json")
+    assert s.margin({"a": 1.0}) == 2.0 and s.margin({}) == -1.0
+    assert 0.88 < s.prob({"a": 1.0}) < 0.89
