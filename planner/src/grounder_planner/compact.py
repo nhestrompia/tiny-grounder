@@ -770,6 +770,7 @@ class CompactSession(PlannerSession):
             return "error"
         before_surface, before_revision = state.surface, state.revision
         unresolved_before = len(state.unresolved())
+        named = state.named_plan(decision) if call.tool == "act" else ""
         try:
             receipt = await self._send(call.tool, call.arguments, result, started)
         except GrounderError:
@@ -875,6 +876,8 @@ class CompactSession(PlannerSession):
             changed = status == "changed"
             if status in ("changed", "sent"):
                 state.acted_ok = True
+                if named:
+                    state.note_done(named)
             if state.desktop_os != "windows" and state.platform == "desktop":
                 # a field typed into but never committed (no Return, no later click or key): finish must commit it
                 last = decision.plan[-1] if decision.plan else None

@@ -566,7 +566,7 @@ async def test_a_closed_sheets_button_leaves_the_state_after_its_stale_click(tmp
                                  Trace(tmp_path / "t.jsonl"), desktop_os="macos")
         await session.run()
     assert '"Use .rtf"' in provider.prompts[0][1]["content"]
-    after = provider.prompts[2][1]["content"]
+    after = provider.prompts[2][1]["content"].split("Recent effects", 1)[1]  # "Done so far" may name the first click
     assert '"Use .rtf"' not in after and '"Cancel"' not in after  # the closed sheet's buttons are all gone
     assert '"harbor-decoy file.txt"' in after  # the window's own controls stay
 
@@ -603,3 +603,15 @@ def test_apostrophes_are_not_quotes():
     from grounder_planner.state import goal_constraints
     values = [c.value for c in goal_constraints("Task: Don't book a room yet; it's for 'Cobalt' only.")]
     assert "Cobalt" in values and not any(v.startswith("t ") for v in values), values
+
+
+def test_done_so_far_names_the_clicked_control():
+    st = CompactState("Task: Add the steel kettle to my cart.", "web")
+    from grounder_planner.state import Element
+    el = Element(key=("web-1", "n4"), eid="e4", ref="web-1:r1:n4", role="button", name="Add Blue Steel Kettle to cart")
+    st.by_eid["e4"] = el
+    d = Decision(op="act", steps=(Step(target="e4", action="click"), Step(action="snapshot")))
+    named = st.named_plan(d)
+    assert named == 'click "Add Blue Steel Kettle to cart"'
+    st.note_done(named)
+    assert 'Done so far (acts that took effect): click "Add Blue Steel Kettle to cart"' in st.render()

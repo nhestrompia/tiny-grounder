@@ -336,6 +336,7 @@ class CompactState:
         self.collections: dict[str, dict[str, Any]] = {}
         self.apps: list[str] = []
         self.effects: list[Effect] = []
+        self.done_log: list[str] = []  # acts that took effect, by target name (render: "Done so far")
         self.hint = ""
         self.goal_may_be_met = False
         self.notes: list[str] = []  # one-step notices (rejections, auto observations)
@@ -755,6 +756,26 @@ class CompactState:
         return self.ref_key(ref)
 
     # ---------- effects ----------
+    def named_plan(self, decision) -> str:
+        """An act's steps with their targets' names ("click \"Add Blue Steel Kettle to cart\""): the record of what was
+        done outlives the three recent effects and the page it was done on (a confirmation page that names no item)."""
+        bits = []
+        for st in decision.plan:
+            el = self.by_eid.get(st.target) if st.target else None
+            if st.action in (None, "snapshot", "find", "screenshot", "ocr", "read_text"):
+                continue
+            what = st.action or ""
+            if el is not None and el.name:
+                what += f' "{short(el.name, 50)}"'
+            if st.text and st.action not in ("click",):
+                what += " " + json.dumps(st.text[:40], ensure_ascii=False)
+            bits.append(what)
+        return " > ".join(bits) if any('"' in b for b in bits) else ""
+
+    def note_done(self, line: str) -> None:
+        self.done_log.append(line)
+        self.done_log = self.done_log[-6:]
+
     def add_effect(self, effect: Effect) -> None:
         self.effects.append(effect)
         self.effects = self.effects[-3:]
@@ -906,6 +927,8 @@ class CompactState:
         if unresolved:
             lines.append("Unresolved constraints: " + ", ".join(f'"{c.value}"' for c in unresolved))
             lines.append(f'Current subgoal: satisfy "{unresolved[0].value}"')
+        if self.done_log:
+            lines.append("Done so far (acts that took effect): " + " | ".join(self.done_log))
         if self.effects:
             lines.append("Recent effects (oldest first):")
             lines += [e.line() for e in self.effects]
