@@ -221,6 +221,20 @@ def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, st
     return status == "changed", detail
 
 
+def _find_key(node: Any, key: str) -> Any:
+    """The first value under `key` anywhere in a receipt's data."""
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        node = list(node.values())
+    if isinstance(node, list):
+        for item in node:
+            found = _find_key(item, key)
+            if found is not None:
+                return found
+    return None
+
+
 class CompactSession(PlannerSession):
     """Same constructor and ``run()`` contract as PlannerSession; the plain arm is untouched."""
 
@@ -1031,6 +1045,41 @@ class CompactSession(PlannerSession):
                     return el.ref
             return ""
 
+        if state.desktop_os == "windows" and (not state.server_ops or {"copy_files", "move_files"} <= set(state.server_ops)):
+            # the server's own one-level transfer (select, copy, open the subfolder, paste, verify), chained: copy
+            # into the first folder, then move that copy down one level at a time. The clipboard route below left
+            # the VM's Paste disabled in copy-into; this one is the server's verified path.
+            reached: list[str] = []
+            why = ""
+            for n, folder in enumerate(folders):
+                op = "move_files" if (move or n > 0) else "copy_files"
+                step = await auto("act", {"action": {"op": op, "names": [name], "destination": folder}},
+                                  f"{'move' if op == 'move_files' else 'copy'} {name} into {folder}")
+                if step is None or not step.ok:
+                    why = f"{step.error_code}: {short(step.error_detail, 100)}" if step is not None else "client error"
+                    break
+                reached.append(folder)
+                verified = _find_key(step.data, "verified")
+                if not (isinstance(verified, list) and name in verified):
+                    why = f"{folder} was not verified to list {name}"
+                    break
+            else:
+                state.acted_ok = True
+                state.add_effect(Effect(state.step, summary, "changed", f"{'moved' if move else 'copied'} {name} into "
+                                        f"{chr(92).join(dest_folders)}; {dest_folders[-1]} lists {name}", state.surface,
+                                        state.revision, target_key, decision.action or ""))
+                return
+            if reached:
+                # part of the way: say where the file is, and let the model finish from there
+                state.acted_ok = True
+                state.add_effect(Effect(state.step, summary, "failed", f"{name} is in {chr(92).join(reached)}, not yet in "
+                                        f"{chr(92).join(dest_folders)} ({why}); in {reached[-1]}, move_to the rest of "
+                                        "the path", state.surface, state.revision, target_key, decision.action or "",
+                                        "not_applied"))
+                self._unproductive(summary)
+                return
+            if "snapshot" in self.client.tools:  # nothing moved: try the clipboard route below
+                await auto("snapshot", {}, f"re-observe after {why}")
         args = call.arguments
         chord = "CTRL+X" if move else "CTRL+C"
         steps = args.get("actions") if isinstance(args.get("actions"), list) else []

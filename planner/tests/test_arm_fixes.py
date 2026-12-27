@@ -290,8 +290,14 @@ async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path,
         server = json.loads((await client.call("state", {})).text)
     assert server["tree"]["C:\\work\\reports\\2024\\November"] == ["onyx-summary.txt"]
     assert "onyx-summary.txt" in server["tree"]["C:\\work"]  # a copy: the original stays
-    copy = {"op": "click", "ref": "u01:02c"} if mode else {"op": "key", "chord": "CTRL+C"}  # the found Copy button
-    assert server["calls"][0] == [{"op": "select_files", "names": ["onyx-summary.txt"]}, copy]
+    if mode:  # no server transfer: the clipboard route, with the command bar's Copy found by name
+        assert {"op": "click", "ref": "u01:02c"} in server["calls"][1]
+    else:  # the server's one-level transfer, chained: copy into reports, then move the copy down
+        assert server["calls"][:3] == [
+            [{"op": "copy_files", "names": ["onyx-summary.txt"], "destination": "reports"}],
+            [{"op": "move_files", "names": ["onyx-summary.txt"], "destination": "2024"}],
+            [{"op": "move_files", "names": ["onyx-summary.txt"], "destination": "November"}]]
+        assert server["tree"]["C:\\work\\reports"] == ["2024"] and server["tree"]["C:\\work\\reports\\2024"] == ["November"]
     assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
     assert "copied onyx-summary.txt into reports\\2024\\November" in provider.prompts[2][1]["content"]
 

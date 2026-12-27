@@ -1,5 +1,6 @@
-"""A fake Windows File Explorer for the arm-fix tests: rows have no refs (read_rows lists them), copy_files takes one
-subfolder level only, and the address bar (CTRL+L, type, ENTER) goes to any folder path."""
+"""A fake Windows File Explorer for the arm-fix tests: rows have no refs (read_rows lists them), copy_files and
+move_files take one subfolder level (and open it, as the server's transfer does), and the address bar (CTRL+L, type,
+ENTER) goes to any folder path."""
 from __future__ import annotations
 
 import json
@@ -73,9 +74,21 @@ def act(action: dict | None = None, actions: list[dict] | None = None) -> str:
                 continue
             TREE[STATE["folder"]] += [n for _, n in STATE["clipboard"]]
             STATE["revision"] += 1
-        elif op == "copy_files":
-            return json.dumps({"surface": "uia-5", "revision": STATE["revision"], "error": {
-                "code": "not_found", "detail": f"the destination folder '{step['destination']}' is not in the view"}})
+        elif op in ("copy_files", "move_files"):
+            sub = STATE["folder"] + "\\" + step["destination"]
+            if EMPTY or step["destination"] not in TREE[STATE["folder"]] or sub not in TREE:
+                return json.dumps({"surface": "uia-5", "revision": STATE["revision"], "error": {
+                    "code": "action_failed", "detail": f"the destination folder '{step['destination']}' is not in the "
+                                                       "current folder view"}})
+            # the server's one-level transfer: copy or move the rows, open the subfolder, paste, verify its listing
+            names = [n for n in step["names"] if n in TREE[STATE["folder"]]]
+            if op == "move_files":
+                TREE[STATE["folder"]] = [n for n in TREE[STATE["folder"]] if n not in names]
+            TREE[sub] += names
+            STATE["folder"] = sub
+            STATE["revision"] += 1
+            return env("act", {"result": {"method": "select, copy, navigate, paste", "transferred": names,
+                                          "destination": step["destination"], "verified": names}})
     return env("act", {"status": "settled", "changed": ["page content changed"]})
 
 
