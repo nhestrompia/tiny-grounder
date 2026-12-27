@@ -213,3 +213,49 @@ class TreeScorer:
 
     def prob(self, feats: dict[str, float]) -> float:
         return 1.0 / (1.0 + math.exp(-self.margin(feats)))
+
+
+class FeatureVerifier:
+    """The tree verifier over :func:`features`, optionally stacked on an encoder's p(yes) (feature ``encoder_p_yes``).
+    ``path`` is a trainer directory (``final/`` and ``fold<k>/`` with ``heldout.json``) or one ``model.json`` file;
+    :meth:`bind` picks the fold that held out the goal, for the trees and the encoder alike."""
+
+    labels = ("no", "yes")
+
+    def __init__(self, path: str | Path, encoder: Any = None) -> None:
+        self.path = str(path)
+        self.encoder = encoder
+        root = Path(path).expanduser()
+        self._single = root.is_file()
+        self._goals: dict[str, str] = {}
+        if not self._single:
+            for d in sorted(root.glob("fold*")):
+                held = d / "heldout.json"
+                if (d / "model.json").exists() and held.exists():
+                    for g in json.loads(held.read_text()).get("goals", []):
+                        self._goals[g] = d.name
+        self._models: dict[str, TreeScorer] = {}
+        self.active = "final"
+
+    def _model(self) -> TreeScorer:
+        key = "single" if self._single else self.active
+        if key not in self._models:
+            root = Path(self.path).expanduser()
+            self._models[key] = TreeScorer(root if self._single else root / self.active / "model.json")
+        return self._models[key]
+
+    def bind(self, goal: str) -> str:
+        self.active = self._goals.get(goal_core(goal), "final")
+        if self.encoder is not None and hasattr(self.encoder, "bind"):
+            self.encoder.bind(goal)
+        return self.active
+
+    def scores_state(self, platform: str, goal: str, history: Sequence[Call], state_text: str) -> dict[str, float]:
+        feats = features(goal, history, platform)
+        if self.encoder is not None:
+            feats["encoder_p_yes"] = float(self.encoder.scores(platform, state_text).get("yes", 0.0))
+        p = self._model().prob(feats)
+        return {"no": 1.0 - p, "yes": p}
+
+    def scores(self, platform: str, state_text: str) -> dict[str, float]:  # pragma: no cover - needs the state
+        raise TypeError("FeatureVerifier needs the goal and calls: use scores_state")

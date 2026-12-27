@@ -369,3 +369,14 @@ def test_tree_scorer_matches_a_hand_built_ensemble(tmp_path):
     s = TreeScorer(tmp_path / "m.json")
     assert s.margin({"a": 1.0}) == 2.0 and s.margin({}) == -1.0
     assert 0.88 < s.prob({"a": 1.0}) < 0.89
+
+
+async def test_value_goals_use_their_own_threshold():
+    goal = "Goal: In System Settings, open General > About and report the exact version in the done result."
+    client = FakeClient({"snapshot": [SNAP]})
+    verifier = Fixed(("no", "yes"), [{"no": 0.2, "yes": 0.8}])
+    s = CascadeSession(client, ToolProvider(answer="26.6"), goal, "desktop", Limits(max_turns=2, max_wall_seconds=30),
+                       Trace(None), verifier=verifier, router=router_always("act"),
+                       settings=CascadeSettings(verifier_threshold=0.5, value_threshold=0.95), desktop_os="macos")
+    res = await s.run()
+    assert not res.done_called  # 0.8 clears the action threshold but not the value one

@@ -98,7 +98,9 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                 verifier, router = build_scorers(cfg)
                 session = CascadeSession(client, provider, args.goal, platform, limits, trace,
                                          include_instructions=cfg.planner.include_server_instructions, verifier=verifier,
-                                         router=router, settings=CascadeSettings(verifier_threshold=cfg.planner.verifier_threshold),
+                                         router=router, settings=CascadeSettings(
+                                             verifier_threshold=cfg.planner.verifier_threshold,
+                                             value_threshold=cfg.planner.value_threshold if cfg.planner.value_threshold >= 0 else None),
                                          desktop_os=desktop_os)
             elif arm == "compact":
                 session = CompactSession(client, provider, args.goal, platform, limits, trace,

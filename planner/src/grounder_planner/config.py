@@ -76,7 +76,8 @@ class PlannerConfig:
     mode: str = ""
     verifier: str = ""
     router: str = ""
-    verifier_threshold: float = 0.9
+    verifier_threshold: float = 0.9  # action goals
+    value_threshold: float = -1.0  # goals that ask for a value; < 0 = verifier_threshold
 
 
 @dataclass(frozen=True)

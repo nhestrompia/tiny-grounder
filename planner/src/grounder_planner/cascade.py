@@ -69,7 +69,8 @@ class ActFiller(Protocol):
 
 @dataclass
 class CascadeSettings:
-    verifier_threshold: float = 0.9
+    verifier_threshold: float = 0.9  # action goals
+    value_threshold: float | None = None  # goals that ask for a value; None = verifier_threshold
     min_effects_before_done: int = 1  # an action goal needs at least one successful act before a yes is acted on
     keep: int = 3  # receipts the classifiers see
     budget: int = STATE_BUDGET  # characters of state text (as in training)
@@ -266,14 +267,20 @@ class CascadeSession(PlannerSession):
 
     # -- (b) verifier
 
+    def _score(self, scorer: Any) -> dict[str, float]:
+        if hasattr(scorer, "scores_state"):
+            return scorer.scores_state(self.platform_key, self.goal, self.history, self.state_text())
+        return scorer.scores(self.platform_key, self.state_text())
+
     def verify(self) -> tuple[bool, float]:
         if self.verifier is None:
             return False, 0.0
         t0 = time.perf_counter()
-        p = float(self.verifier.scores(self.platform_key, self.state_text()).get("yes", 0.0))
-        needs_effect = not wants_value(self.goal)
-        ok = p >= self.settings.verifier_threshold and (not needs_effect or self.effects >= self.settings.min_effects_before_done)
-        self.trace.write("cascade_verify", p_yes=round(p, 4), threshold=self.settings.verifier_threshold, yes=ok,
+        p = float(self._score(self.verifier).get("yes", 0.0))
+        value = wants_value(self.goal)
+        t = self.settings.value_threshold if (value and self.settings.value_threshold is not None) else self.settings.verifier_threshold
+        ok = p >= t and (value or self.effects >= self.settings.min_effects_before_done)
+        self.trace.write("cascade_verify", p_yes=round(p, 4), threshold=t, yes=ok,
                          effects=self.effects, ms=round((time.perf_counter() - t0) * 1000, 1))
         return ok, p
 
@@ -312,7 +319,7 @@ class CascadeSession(PlannerSession):
         allowed = [lab for lab in ROUTER_LABELS if lab == "ask" or lab in self.client.tools]
         if self.router is None:
             return "", {}
-        scores = self.router.scores(self.platform_key, self.state_text())
+        scores = self._score(self.router)
         masked = {lab: scores.get(lab, 0.0) for lab in allowed}
         # never route to the tool+state that just failed with the same arguments: handled by the repeat guard
         best = max(masked, key=masked.get)
@@ -488,7 +495,8 @@ def _describe(scorer: Any) -> dict[str, Any]:
 
 def build_scorers(cfg: Any) -> tuple[Scorer | None, Scorer | None]:
     """Verifier and router from ``[planner]`` settings: ``verifier`` / ``router`` are an ONNX model directory,
-    ``llama:<base_url>`` (score label log-probabilities on a llama-server), or "" (verifier off / model picks)."""
+    ``llama:<base_url>`` (score label log-probabilities on a llama-server), ``trees:<dir>[+<encoder dir>]`` (the
+    feature-tree verifier, optionally stacked on an encoder), or "" (verifier off / model picks)."""
     from .cascade_models import ROUTER_QUESTION, VERIFIER_QUESTION, LlamaLabelScorer, onnx_scorer
 
     def make(spec: str, labels: tuple[str, ...], question: str) -> Scorer | None:
@@ -496,10 +504,18 @@ def build_scorers(cfg: Any) -> tuple[Scorer | None, Scorer | None]:
             return None
         if spec.startswith("llama:"):
             return LlamaLabelScorer(spec.removeprefix("llama:") or cfg.runtime.base_url, labels, question)
+        if spec.startswith("trees:"):
+            from .cascade_features import FeatureVerifier
+
+            trees, _, enc = spec.removeprefix("trees:").partition("+")
+            return FeatureVerifier(resolve(trees), onnx_scorer(resolve(enc)) if enc else None)
+        return onnx_scorer(resolve(spec))
+
+    def resolve(spec: str) -> str:
         path = Path(spec).expanduser()
         if not path.is_absolute() and cfg.source:  # relative to the repo root (planner/configs/<name>.toml)
             path = Path(cfg.source).resolve().parents[2] / path
-        return onnx_scorer(str(path))
+        return str(path)
 
     p = cfg.planner
     return make(p.verifier, ("no", "yes"), VERIFIER_QUESTION), make(p.router, ROUTER_LABELS, ROUTER_QUESTION)

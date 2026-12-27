@@ -80,6 +80,21 @@ def verifier_report(oof: list[dict[str, Any]], labels_rows: list[dict[str, Any]]
         pp, rr, a, b = pr_at(s, y, t)
         by_plat[plat] = {"precision": round(pp, 4), "recall": round(rr, 4), "tp": a, "fp": b, "positives": sum(y)}
     out["by_platform"] = by_plat
+    if labels_rows:
+        from .cascade import wants_value
+
+        goal_of = {r["id"]: r.get("goal", "") for r in labels_rows}
+        by_goal = {}
+        for name, want in (("value_goals", True), ("action_goals", False)):
+            sel = [x for x in oof if wants_value(goal_of.get(x["id"], "")) == want]
+            s2 = [x["scores"][1] for x in sel]
+            y2 = [int(x["label"]) for x in sel]
+            pp, rr, a, b = pr_at(s2, y2, t)
+            by_goal[name] = {"examples": len(sel), "positives": sum(y2), "precision": round(pp, 4), "recall": round(rr, 4),
+                             "tp": a, "fp": b, "average_precision": round(average_precision(s2, y2), 4),
+                             "recall_at_0.98": pick_threshold(s2, y2, 0.98)["recall"],
+                             "recall_at_0.9": pick_threshold(s2, y2, 0.9)["recall"]}
+        out["by_goal_type"] = by_goal
     # false-success negatives (the state before a done whose checker failed): how many would the verifier accept?
     fs = [x for x in oof if x.get("kind") == "false_success"]
     out["false_success_states"] = {"n": len(fs), "accepted": sum(1 for x in fs if x["scores"][1] >= t)}
