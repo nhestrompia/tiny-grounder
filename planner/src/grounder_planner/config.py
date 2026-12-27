@@ -73,6 +73,14 @@ class PlannerConfig:
     conventions: bool = True  # plain arm prompt v2: tiny-grounder's platform conventions verbatim (False = prompt v1)
     history_window: int = 0  # plain arm: latest receipts kept in full; older ones cut to stub_chars (0 = all)
     stub_chars: int = 120
+    # mode "cascade": rules, a goal-met verifier, a next-tool router and model-filled arguments (cascade.py).
+    # verifier/router: an exported ONNX model directory, "llama:<base_url>" (label log-probabilities on a
+    # llama-server; empty base_url = runtime.base_url), or "" (no verifier; the model picks the tool).
+    mode: str = ""
+    verifier: str = ""
+    router: str = ""
+    verifier_threshold: float = 0.9  # action goals
+    value_threshold: float = -1.0  # goals that ask for a value; < 0 = verifier_threshold
 
 
 @dataclass(frozen=True)
