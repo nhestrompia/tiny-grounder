@@ -207,7 +207,7 @@ the model picked matches the coverage table's sequence.
 | Haiku Windows dev (h2) | 30/30 | 22/30 (73%) | 0 | 24.4 | 39.4 | $0.24 | 24/30 |
 | Haiku Windows validation | 12/12 | 9/12 (75%) | 0 | 31.8 | 65.4 | $0.16 | 11/12 |
 | Haiku web (fixtures + live + rerecord) | 53/53 | 52/53 (98%) | 0 | 9.2 | 21.5 | $0.28 | 49/53 |
-| E2B Mac (g3; dev + validation + confirmation) | 22/30 | 2/22 (9%) | 2 | 19.5 | 13.5 | — | 5/21 |
+| E2B Mac (g3; dev + validation + confirmation; 1 pass relied on the QUESTION bug) | 22/30 | 2/22 (9%) | 2 | 19.5 | 13.5 | — | 5/21 |
 | E2B Mac (g4; dev + validation + confirmation, after the confirmation fix) | 22/30 | 0/22 (0%) | 0 | 11.3 | 13.1 | — | 5/21 |
 | E2B Mac validation (gv4) | 3/6 | 0/3 | 0 | 34.0 | 21.9 | — | 0/3 |
 | E2B Windows dev (g3) | 30/30 | 15/30 (50%) | 0 | 11.9 | 8.6 | — | 25/30 |
@@ -240,6 +240,29 @@ and ask_user finishes are not claims). The g3-round ones were fixed generically 
 | g7 Windows | wpf-ledger-total-1/2/3 | append_text appended a full copy of the document with the new total below the original instead of replacing the `TOTAL:` line; append_text verified "ends with the added text", save verified, finish allowed | skill check: an append that repeats existing lines is a rewrite and must not verify (or must be refused for replace_text) |
 | g6 Mac | textedit-nondefault-font | select_option on the toolbar typeface read back "Courier New", but nothing was selected, so the file's font table stayed Helvetica | skill check: a formatting control's readback is not the document's state |
 | g6 Mac | stickies-replace-note | create_new made a new note instead of replacing the seeded one; append_text verified there. The completed finish was then turned into `answered` because QUESTION matched "When" in the bench's boilerplate ("When the goal is reached, you MUST call done") | planner bug: QUESTION must run on goal_core(goal), not the full prompt; plus a wrong-item gap (the goal's "seeded note" vs a new one) |
+
+**Targeted rerun after be3d8266** (fixes for the causes above: QUESTION on goal_core, the append_text rewrite
+guard, formatting controls verified only by a document change, save allowed after a later change). One E2B
+run each of the 7 affected dev tasks: **0/7 pass, 6 false successes.** The fixed shapes are gone (the rewrite
+append was refused, the save repeat was allowed), but the model reached a false `completed` by another route:
+
+| task | route to the false claim | cause | class |
+|---|---|---|---|
+| wpf-ledger-total-1 | append refused, then replace_text(find "TOTAL: ???", text = the whole document) verified | the rewrite guard is not on replace_text | skill check |
+| wpf-ledger-total-2 | append_text("TOTAL: 453 + 132 + 271 + 387 = 1243") verified; "TOTAL: ???" stays | the goal says replace a line; an append is accepted | finish guard (goal intent) |
+| wpf-ledger-total-3 | replace_text("TOTAL: 1905") verified; the sum is 1995 | the model's arithmetic | model-limited (a compute step would take it over) |
+| libreoffice-writer-save-odt | typed into the Find & Replace dialog's field; save "verified" on the title "Find and Replace" | save accepts a window that is no document | skill check |
+| preview-arrow-markup | toolbar clicks verified on state changes; save verified on an unedited document | a save with nothing to save counts as verified | skill check |
+| stickies-replace-note | create_new made a new note, then append_text | the goal replaces the seeded note; a new note plus an append is accepted | finish guard (goal intent) |
+
+textedit-nondefault-font no longer claims success: select_option stays unverified without a selection, and
+the run stalls (no false success).
+
+**Earlier numbers that relied on the QUESTION bug:** 4 of 37 completed->answered conversions were on goals
+that ask nothing. E2B Mac g3 finder-search-select passed only through it (unverified text changes were still
+pending, which a completed finish refuses), so **E2B Mac g3 is 1/22, not 2/22**. notes-append-line (g6, sc6)
+had a verified change and nothing pending and would have passed as completed. stickies-replace-note (g6) is
+the false success above.
 
 Validation runs are scored and never diagnosed.
 
