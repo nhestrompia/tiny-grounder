@@ -446,8 +446,15 @@ async def test_save_checks_the_title_and_open_panels():
     assert (await check("save_file", {}, snap("note.rtf")))[0][0] is True
     assert (await check("save_file", {}, snap("note.rtf — Edited")))[0][0] is False
     assert (await check("save_file", {}, snap("*ledger.txt - Notepad"), platform="windows"))[0][0] is False
-    panel = [{"ref": "ax-t:r5:b", "role": "button", "label": "Save"}]
+    panel = [{"ref": "ax-t:r5:b", "role": "button", "label": "Save"}, {"ref": "ax-t:r5:c", "role": "button", "label": "Cancel"}]
     assert (await check("save_file", {}, snap("Untitled", panel)))[0][0] is False
+    # regression: a toolbar Save button alone is no prompt (it was read as one, and RETURN then typed a newline)
+    toolbar = [{"ref": "ax-t:r5:b", "role": "button", "label": "Save"}]
+    assert (await check("save_file", {}, snap("report.odt", toolbar)))[0][0] is True
+    # regression: Preview's "could not be saved" alert fails the save even though the title looks clean
+    alert = [{"ref": "ax-t:r5:d", "role": "text", "label": "The document \u201cflip-seed.png\u201d could not be saved."},
+             {"ref": "ax-t:r5:e", "role": "button", "label": "OK"}]
+    assert (await check("save_file", {}, snap("flip-seed.png", alert)))[0][0] is False
     assert (await check("save_as", {"path": "/a/b/out.rtf"}, snap("out.rtf")))[0][0] is True
     assert (await check("save_as", {"path": "/a/b/out.rtf"}, snap("Untitled")))[0][0] is False
 
@@ -755,3 +762,28 @@ async def test_move_rechecks_a_lagging_source_window():
     (verified, _), _ = await check("move_item", {"ref": "r", "target_window": "Finder::b"}, answer,
                                    memo={"file": "f.txt", "source_surface": "ax-finder-a", "target_surface": "ax-finder-b"})
     assert verified is True and seen["src"] == 2
+
+
+
+def test_names_file_is_not_a_substring_match():
+    from grounder_planner.procedures.postconditions import names_file
+    assert not names_file("Untitled - Notepad", "", "C:\\x\\note.txt")  # regression: "note" matched "Notepad"
+    assert names_file("note.txt - Notepad", "", "C:\\x\\note.txt")
+    assert names_file("note", "", "/a/note.txt") and not names_file("note.jpg", "", "/a/note.png")
+
+
+async def test_named_file_check_rejects_notepad_for_note():
+    def snap(title):
+        return lambda t, a: json.dumps({"surface": "uia-1", "revision": 2, "kind": "snapshot",
+                                        "data": {"surface": {"title": title}}})
+    assert (await check("save_as", {"path": "C:\\x\\note.txt"}, snap("Untitled - Notepad"), platform="windows"))[0][0] is False
+
+
+def test_changed_ignores_a_bare_readback():
+    from grounder_planner.procedures.postconditions import changed
+    # regression: a RETURN whose receipt only echoed the focused button (no value) counted as a change
+    bare = parse_receipt("act", json.dumps({"surface": "ax-t", "revision": 3, "kind": "act",
+                                            "data": {"steps": [{"op": "key"}], "readback": {"enabled": True}}}))
+    valued = parse_receipt("act", json.dumps({"surface": "ax-t", "revision": 3, "kind": "act",
+                                              "data": {"steps": [{"op": "type"}], "readback": {"value": "x"}}}))
+    assert bare.readback and changed(bare) == "" and changed(valued).startswith("readback")

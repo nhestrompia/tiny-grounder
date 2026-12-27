@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..common import real_change as changed
+from ...procedures.postconditions import changed
 from ..base import ALL, Attempt, Skill, SkillContext, arg
 from ..common import window_title
 

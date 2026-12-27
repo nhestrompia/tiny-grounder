@@ -10,7 +10,7 @@ from typing import Any
 
 from ..client import Receipt
 from ..procedures.macros import elem_label, elements_of, norm_label, node_of, open_destination
-from ..procedures.postconditions import changed, flat, readback_value
+from ..procedures.postconditions import flat, names_file, readback_value
 from .base import SkillContext, SkillStop
 from .ranker import INPUT_ROLES, has, role_of
 
@@ -290,21 +290,6 @@ def relative_folders(ctx: SkillContext, destination: str) -> list[str]:
     return parts
 
 
-def names_file(title: str, document: str, path: str) -> bool:
-    """The window title or document URL names the file: the full name, or its stem as a whole word when the title
-    shows no other extension for it ("out.png" is not "out.jpg"; "note.txt" is not "Notepad")."""
-    from urllib.parse import unquote
-
-    name = re.split(r"[\\/]", path.strip().rstrip("/\\"))[-1]
-    stem = name.rsplit(".", 1)[0] if "." in name else name
-    hay = norm_label(title + " " + unquote(document or ""))
-    if norm_label(name) and re.search(r"(?<![\w.-])" + re.escape(norm_label(name)) + r"(?![\w-])", hay):
-        return True
-    t = norm_label(title)
-    m = re.search(r"(?<![\w.-])" + re.escape(norm_label(stem)) + r"(?:\.(\w{1,5}))?(?![\w-])", t) if stem else None
-    return bool(m) and m.group(1) is None
-
-
 async def named_file_check(ctx: SkillContext, path: str) -> tuple[bool | None, str]:
     name = re.split(r"[\\/]", path.strip().rstrip("/\\"))[-1]
     where = ""
@@ -322,10 +307,3 @@ async def named_file_check(ctx: SkillContext, path: str) -> tuple[bool | None, s
     return False, f"{where} does not name {name}"
 
 
-def real_change(receipt: Receipt | None) -> str:
-    """Evidence that an act changed what the window shows ("" when not). Unlike procedures' changed(), a readback
-    without a value (selected=false, enabled=true) is no evidence."""
-    if receipt is not None and receipt.ok and not receipt.readback:
-        return changed(receipt)
-    ev = changed(receipt)
-    return "" if ev == "readback present" else ev

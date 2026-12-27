@@ -71,9 +71,10 @@ def changed(receipt: Receipt | None) -> str:
     for step in data.get("steps") or []:
         if isinstance(step, dict) and step.get("opened"):
             return "opened " + ", ".join(str(o.get("target") or o.get("window") or "") for o in step["opened"] if isinstance(o, dict))
-    if receipt.readback:
-        return f"readback {flat(readback_value(receipt))[:80]!r}" if readback_value(receipt) else "readback present"
-    return ""
+    value = readback_value(receipt) if receipt.readback else None
+    # a readback value is evidence; a bare readback (selected=false, enabled=true) is not: a RETURN that only
+    # echoed the focused button once counted as a change and cleared the unverified flag
+    return f"readback {flat(value)[:80]!r}" if value else ""
 
 
 def title_of(receipt: Receipt | None) -> tuple[str, str]:
@@ -111,13 +112,60 @@ async def editor_text(ctx: MacroContext, ref: str | None) -> str | None:
 # ---------------------------------------------------------------- per-macro checks
 
 
+SAVE_ERROR = re.compile(r"(?:could\s*n[o'\u2019]?t|can[\u2019']?t|cannot)\s+be\s+saved|\bsave failed\b|"
+                        r"don[\u2019']?t have permission", re.I)
+KEEP_FORMAT = re.compile(r"^(?:keep|use)\b.*\bformat\b|^keep current", re.I)
+
+
+def buttons(receipt: Receipt | None) -> dict[str, dict[str, Any]]:
+    return {norm_label(elem_label(e)): e for e in elements_of(receipt) if "button" in str(e.get("role", "")).casefold()} \
+        if receipt is not None else {}
+
+
+def save_error(receipt: Receipt | None) -> str:
+    """The text of an error alert a save raised ("The document ... could not be saved."), else ""."""
+    return next((elem_label(e) for e in elements_of(receipt) if SAVE_ERROR.search(elem_label(e))), "") if receipt else ""
+
+
+def prompt_open(receipt: Receipt | None) -> str:
+    """A save panel or an unanswered save/format prompt: a Save button together with Cancel or Don't Save, a
+    "Save As" name field, or a keep-format button. A lone toolbar Save button is no prompt."""
+    if receipt is None:
+        return ""
+    names = buttons(receipt)
+    fields = [e for e in elements_of(receipt) if any(r in str(e.get("role", "")).casefold() for r in ("text", "edit"))
+              and norm_label(elem_label(e)).rstrip(":") in ("save as", "export as")]
+    if fields or ("save" in names and ({"cancel", "don't save", "dont save"} & set(names))):
+        return "a save panel is open"
+    if any(KEEP_FORMAT.match(n) for n in names):
+        return "a format prompt is open"
+    return ""
+
+
+def names_file(title: str, document: str, path: str) -> bool:
+    """The window title or document URL names the file: the full name, or its stem as a whole word when the title
+    shows no other extension for it ("out.png" is not "out.jpg"; "note.txt" is not "Notepad")."""
+    from urllib.parse import unquote
+
+    name = re.split(r"[\\/]", path.strip().rstrip("/\\"))[-1]
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    hay = norm_label(title + " " + unquote(document or ""))
+    if norm_label(name) and re.search(r"(?<![\w.-])" + re.escape(norm_label(name)) + r"(?![\w-])", hay):
+        return True
+    t = norm_label(title)
+    m = re.search(r"(?<![\w.-])" + re.escape(norm_label(stem)) + r"(?:\.(\w{1,5}))?(?![\w-])", t) if stem else None
+    return bool(m) and m.group(1) is None
+
+
 async def v_save(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     receipt = await fresh(ctx)
     title, doc = title_of(receipt)
-    panel = [e for e in elements_of(receipt) if "button" in str(e.get("role", "")).casefold()
-             and norm_label(elem_label(e)) in ("save", "don't save", "dont save")]
-    if panel:
-        return False, f"a save panel or prompt is open (window {title!r}); the document is not saved yet"
+    err = save_error(receipt)
+    if err:
+        return False, f"saving failed: {err!r} (dismiss the alert; the document is not saved)"
+    why = prompt_open(receipt)
+    if why:
+        return False, f"{why} (window {title!r}); the document is not saved yet"
     if not title:
         return False, "the window title could not be read"
     if EDITED_RE.search(title):
@@ -129,11 +177,7 @@ async def v_named_file(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | Non
     name = posixpath.basename(a["path"].replace("\\", "/").rstrip("/"))
     receipt = await fresh(ctx)
     title, doc = title_of(receipt)
-    stem = norm_label(name.rsplit(".", 1)[0])
-    hay = norm_label(title + " " + doc.replace("%20", " "))
-    # the stem alone counts only when the title shows no other extension (a title "out.jpg" is not out.png)
-    other_ext = re.search(re.escape(stem) + r"\.(\w{1,5})\b", norm_label(title)) if stem else None
-    if norm_label(name) in hay or (stem and stem in norm_label(title) and not other_ext):
+    if names_file(title, doc, name):
         return True, f"window title {title!r}" + (f", document {doc}" if doc else "") + f" names {name}"
     return False, f"window title {title!r}" + (f", document {doc}" if doc else "") + f" does not name {name}"
 

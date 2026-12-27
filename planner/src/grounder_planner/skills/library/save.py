@@ -2,38 +2,11 @@
 document's own format."""
 from __future__ import annotations
 
-import re
 from typing import Any
 
-from ...procedures.macros import _menu, elem_label, elements_of, norm_label
-from ...procedures.postconditions import EDITED_RE, fresh, title_of
+from ...procedures.macros import _menu, elem_label
+from ...procedures.postconditions import EDITED_RE, KEEP_FORMAT, buttons, fresh, prompt_open, save_error, title_of
 from ..base import DESKTOP, Attempt, Skill, SkillContext, mod_key
-
-SAVE_ERROR = re.compile(r"(?:could\s*n[o'\u2019]?t|can[\u2019']?t|cannot)\s+be\s+saved|\bsave failed\b|don[\u2019']?t have permission", re.I)
-KEEP = re.compile(r"^(?:keep|use)\b.*\bformat\b|^keep current", re.I)
-
-
-def buttons(receipt: Any) -> dict[str, dict[str, Any]]:
-    return {norm_label(elem_label(e)): e for e in elements_of(receipt) if "button" in str(e.get("role", "")).casefold()}
-
-
-def save_error(receipt: Any) -> str:
-    """The text of an error alert the save raised ("The document ... could not be saved."), else ""."""
-    return next((elem_label(e) for e in elements_of(receipt) if SAVE_ERROR.search(elem_label(e))), "") if receipt else ""
-
-
-def prompt_open(receipt: Any) -> str:
-    """A save panel or an unanswered save/format prompt, from what the window shows: a Save button together with
-    Cancel or Don't Save, or a "Save As" name field. A lone toolbar Save button is no prompt."""
-    names = buttons(receipt)
-    fields = [e for e in elements_of(receipt) if any(r in str(e.get("role", "")).casefold() for r in ("text", "edit"))
-              and norm_label(elem_label(e)).rstrip(":") in ("save as", "export as")]
-    if fields or ("save" in names and ({"cancel", "don't save", "dont save"} & set(names))):
-        return "a save panel is open"
-    if any(KEEP.match(n) for n in names):
-        return "a format prompt is open"
-    return ""
-
 
 async def answer_format_prompt(ctx: SkillContext) -> None:
     """A "keep the current format?" prompt after saving: keep the document's own format (its own file type)."""
@@ -41,7 +14,7 @@ async def answer_format_prompt(ctx: SkillContext) -> None:
     names = buttons(receipt)
     title, _ = title_of(receipt)
     ext = title.rsplit(".", 1)[-1].casefold() if "." in title else ""
-    keep = [e for n, e in names.items() if KEEP.match(n) and (not ext or ext in n or "keep" in n or "odf" in n and ext.startswith("od"))]
+    keep = [e for n, e in names.items() if KEEP_FORMAT.match(n) and (not ext or ext in n or "keep" in n or "odf" in n and ext.startswith("od"))]
     if len(keep) == 1:
         await ctx.act({"op": "click", "ref": keep[0]["ref"]})
         ctx.notes.append(f"answered the format prompt with {elem_label(keep[0])!r}")

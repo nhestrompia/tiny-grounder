@@ -5,7 +5,7 @@ from typing import Any
 
 from ...procedures.macros import m_click_labels
 from ...procedures.postconditions import readback_value
-from ..common import real_change as changed
+from ...procedures.postconditions import changed
 from ..base import DESKTOP, Attempt, Skill, SkillContext, arg
 
 

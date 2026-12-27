@@ -96,8 +96,7 @@ async def windows_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
-    from ...procedures.postconditions import fresh
-    from .save import save_error
+    from ...procedures.postconditions import fresh, save_error
 
     err = save_error(await fresh(ctx))
     if err:
