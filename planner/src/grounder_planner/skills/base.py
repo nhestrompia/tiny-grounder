@@ -244,6 +244,5 @@ def arg(desc: str, type_: str = "string", **extra: Any) -> dict[str, Any]:
     spec: dict[str, Any] = {"type": type_, "description": desc, **extra}
     if type_ == "array":
         spec.setdefault("items", {"type": "string"})
-    if type_ == "string":
-        spec.setdefault("maxLength", 400)
+    # no maxLength: llama.cpp expands x{0,N} into N nested grammar rules per field; max_tokens bounds a reply anyway
     return spec

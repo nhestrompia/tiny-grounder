@@ -41,7 +41,7 @@ class Registry:
 def finish_schema() -> dict[str, Any]:
     return {"type": "object", "properties": {
         "status": {"enum": list(FINISH_STATUSES)},
-        "answer": {"anyOf": [{"type": "string", "maxLength": 300}, {"type": "null"}]}},
+        "answer": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
         "required": ["status", "answer"], "additionalProperties": False}
 
 
