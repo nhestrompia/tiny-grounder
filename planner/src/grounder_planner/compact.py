@@ -847,6 +847,12 @@ class CompactSession(PlannerSession):
             elif receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools and not recovered:
                 await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
                 self._drop_dead_target(call, receipt)
+            elif receipt.error_code == "unknown_collection" and call.tool == "read_rows":
+                # the handle died with the window it was read on (crew-roster asked for C3 eleven times after a
+                # window switch): forget it, and list the window again so its current handles show
+                state.collections.pop(str(call.arguments.get("collection") or ""), None)
+                if "snapshot" in self.client.tools:
+                    await self._auto_call("snapshot", {}, result, started, reason="recover from unknown_collection")
             elif receipt.error_code == "unknown_surface" and "open" in self.client.tools:
                 # the window closed (a dialog was dismissed): go back to the window it came from, or one still open
                 known = re.findall(r"'([^']+)'", (receipt.error_detail or "").split("known surfaces:", 1)[-1])

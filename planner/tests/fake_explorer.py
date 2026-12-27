@@ -28,8 +28,9 @@ def env(kind: str, data: dict) -> str:
 
 
 def listing() -> dict:
+    stale = [{"name": "Old View", "handle": "C7", "kind": "list", "fields": ["Name"]}] if "--stale" in sys.argv else []
     return {"collections": [{"name": "Items View", "handle": "C2", "kind": "list", "fields": ["Name"],
-                             "coverage": {"seen": len(TREE[STATE["folder"]]), "complete": True}}],
+                             "coverage": {"seen": len(TREE[STATE["folder"]]), "complete": True}}, *stale],
             "other_controls": [{"ref": "u01:03f", "role": "other", "label": "Items View"}] if EMPTY
             else [{"ref": "u01:02q", "role": "button", "label": "Paste"}],
             "windows": [{"surface": "uia-5", "title": "Explorer", "active": True, "path": STATE["folder"]}]}
@@ -43,6 +44,8 @@ def snapshot(surface: str | None = None, root: str | None = None, budget: int | 
 @app.tool(description="Read rows.")
 def read_rows(collection: str, scope: str | None = None, where: Any = None, measures: Any = None,
               sort: Any = None, limit: int | None = None) -> str:
+    if collection != "C2":
+        return json.dumps({"error": {"code": "unknown_collection", "detail": f"unknown collection {collection!r}"}})
     names = TREE[STATE["folder"]]
     return env("read_rows", {"collection": "list-2", "headers": ["name"], "row_count": len(names),
                              "rows": [[n] for n in names], "coverage": {"seen": len(names), "complete": True}})

@@ -673,3 +673,15 @@ def test_an_act_receipts_post_state_title_updates_the_state():
     st.observe(parse_receipt("act", json.dumps({"surface": "uia-1", "revision": 6, "kind": "act", "data": {
         "steps": [{"op": "click"}], "post_state": {"title": "harbor-station.txt - Notepad"}}})), "act")
     assert st.title == "harbor-station.txt - Notepad"
+
+
+async def test_an_unknown_collection_is_forgotten_and_the_window_listed_again(tmp_path):
+    turns = [{"op": "query", "query": {"collection": "C7"}, "reason": "list"}, {"op": "stop", "text": "x", "reason": "r"}]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py"), "--stale"]) as client:
+        session = CompactSession(client, provider, "Task: list the files.", "desktop", Limits(max_turns=3),
+                                 Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        await session.run()
+    calls = [json.loads(l) for l in open(tmp_path / "t.jsonl")]
+    assert any(c.get("type") == "call" and c.get("name") == "snapshot" and "unknown_collection" in str(c.get("auto"))
+               for c in calls), [(c.get("name"), c.get("auto")) for c in calls if c.get("type") == "call"]
