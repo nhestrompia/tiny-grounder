@@ -1051,16 +1051,22 @@ class CompactState:
         if self.platform != "desktop" or self.desktop_os != "windows":
             return ""
         goal = re.sub(r"[^a-z0-9]", "", goal_core(self.goal).lower())
+        best = None
         for key, el in self.elements.items():
             if key[0] != "readtext" or key[1] != self.surface or key[2] != "ocr":
                 continue
             m = re.match(r'^ocr "(.*)" @([-\d.]+),([-\d.]+)$', el.name)
-            text = re.sub(r"[^a-z0-9]", "", m.group(1).lower()) if m else ""
-            if len(text) >= 6 and text in goal:
-                return (f"The goal's line \"{m.group(1)}\" shows here at {m.group(2)},{m.group(3)}: edit it in one act: "
-                        f'click_at "{m.group(2)},{m.group(3)}", key HOME, key SHIFT+END, type (target null) the whole new '
-                        "line, key CTRL+S.")
-        return ""
+            if not m or re.fullmatch(r"\s*[\w-]+\.\w{1,4}\s*", m.group(1)):
+                continue  # a tab or title showing a file name ("gate.txt") is not a line to edit
+            text = re.sub(r"[^a-z0-9]", "", m.group(1).lower())
+            if len(text) >= 6 and text in goal and (best is None or len(text) > best[0]):
+                best = (len(text), m)
+        if not best:
+            return ""
+        m = best[1]
+        return (f"The goal's line \"{m.group(1)}\" shows here at {m.group(2)},{m.group(3)}: edit it in one act: "
+                f'click_at "{m.group(2)},{m.group(3)}", key HOME, key SHIFT+END, type (target null) the whole new '
+                "line, key CTRL+S.")
 
     def add_ocr_facts(self, surface: str, data: dict[str, Any]) -> int:
         """OCR lines as facts with their click_at centers ("text" @x,y), in reading order."""

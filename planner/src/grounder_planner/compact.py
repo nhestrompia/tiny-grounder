@@ -479,6 +479,34 @@ class CompactSession(PlannerSession):
             label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
             state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt), label)
 
+    async def _undo_doubled_typing(self, call: Call, data: dict[str, Any], result: SessionResult, started: float) -> None:
+        """uia types into a Scintilla pane (Notepad++) twice: Unicode input lands and the key fallback repeats it (every
+        ref-less type in the code-transfer traces read back "ACCESS CODE: S8ACCESS CODE: S8"). When the readback shows
+        the text doubled and only a save follows, delete the second copy with BACKSPACE and save again."""
+        acts = call.arguments.get("actions") or [call.arguments.get("action")]
+        steps = data.get("steps") if isinstance(data.get("steps"), list) else []
+        for i, (a, s) in enumerate(zip(acts, steps)):
+            if not (isinstance(a, dict) and a.get("op") == "type" and not a.get("ref") and isinstance(s, dict)):
+                continue
+            text = str(a.get("text") or "")
+            name = str((s.get("focus_readback") or {}).get("name") or "")
+            before = str(((steps[i - 1] or {}).get("focus_readback") or {}).get("name") or "") if i and isinstance(steps[i - 1], dict) else ""
+            if len(text) < 4 or "\n" in text or "\r" in text or a.get("submit") or (text + text) not in name \
+                    or (text + text) in before:
+                continue
+            rest = [b for b in acts[i + 1:] if isinstance(b, dict)]
+            saves = [b for b in rest if b.get("op") == "key" and str(b.get("chord") or "").upper() == "CTRL+S"]
+            if len(saves) != len(rest):  # other input after the type moved the caret: a blind delete could hit other text
+                return
+            keys: list[dict[str, Any]] = [{"op": "key", "chord": "BACKSPACE", "amount": min(n, 100)}
+                                          for n in range(len(text), 0, -100)]
+            if saves:
+                keys.append({"op": "key", "chord": "CTRL+S"})
+            await self._auto_call("act", {"actions": keys}, result, started,
+                                  reason=f"the typed text went in twice: deleted the second {short(text, 40)!r}"
+                                         + (" and saved again" if saves else ""))
+            return
+
     async def _auto_call(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, reason: str) -> Receipt | None:
         result.auto_calls += 1
         receipt = await self._send(tool, args, result, started, auto=reason)
@@ -811,6 +839,8 @@ class CompactSession(PlannerSession):
                 refresh = receipt.surface != before_surface or retitled or len(actionable) == 0
             else:
                 refresh = navigated or len(actionable) < 3
+            if self.platform == "desktop" and state.desktop_os == "windows":
+                await self._undo_doubled_typing(call, data, result, started)
             opened = [w for w in data.get("windows_opened") or [] if isinstance(w, dict) and w.get("active")
                       and w.get("surface") and w.get("surface") != state.surface] \
                 if isinstance(data.get("windows_opened"), list) else []

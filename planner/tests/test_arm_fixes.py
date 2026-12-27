@@ -465,7 +465,8 @@ async def test_a_closed_dialog_window_goes_back_to_the_window_it_came_from(tmp_p
 def test_an_ocr_line_the_goal_names_says_how_to_edit_it():
     st = CompactState("Task: Replace the line ACCESS CODE: ??? in gate.txt with ACCESS CODE: S8, then save.", "desktop")
     st.desktop_os, st.surface = "windows", "uia-7"
-    st.add_ocr_facts("uia-7", {"lines": ['"Gate log for Russet site" @165,113', '"ACCESS CODE :" @115.5,129',
+    st.add_ocr_facts("uia-7", {"lines": ['"gate.txt" @51,92.5', '"Gate log for Russet site" @165,113',
+                                         '"ACCESS CODE :" @115.5,129',
                                          '"File" @20,40']})
     text = st.render()
     assert 'The goal\'s line "ACCESS CODE :" shows here at 115.5,129' in text
@@ -480,3 +481,30 @@ def test_text_read_from_an_editor_names_its_file():
     st = CompactState("Task: copy the code.", "desktop")
     st.add_text_facts("uia-1", "Visitor pass\nAccess code: S8", "pass.txt")
     assert any(el.name == "pass.txt line 2: Access code: S8" for el in st.elements.values())
+
+
+async def test_text_typed_twice_into_a_pane_loses_its_second_copy_and_is_saved_again():
+    from types import SimpleNamespace
+    from grounder_planner.decisions import Call
+    sent = []
+
+    async def auto(tool, args, result, started, reason):
+        sent.append((tool, args, reason))
+
+    me = SimpleNamespace(_auto_call=auto)
+    text = "ACCESS CODE: S8-AY-5677"
+    acts = [{"op": "click_at", "x": 1, "y": 2}, {"op": "key", "chord": "HOME"}, {"op": "key", "chord": "SHIFT+END"},
+            {"op": "type", "text": text}, {"op": "key", "chord": "CTRL+S"}]
+    pane = lambda name: {"focus_readback": {"role": "pane", "name": name, "value_unavailable": True}}
+    data = {"steps": [{"op": "click_at"}, pane("log\r\nACCESS CODE: ???"), pane("log\r\nACCESS CODE: ???"),
+                      pane("log\r\n" + text + text), pane("log\r\n" + text + text)]}
+    await CompactSession._undo_doubled_typing(me, Call("act", {"actions": acts}), data, None, 0.0)
+    assert sent == [("act", {"actions": [{"op": "key", "chord": "BACKSPACE", "amount": len(text)},
+                                         {"op": "key", "chord": "CTRL+S"}]},
+                     f"the typed text went in twice: deleted the second {text!r} and saved again")]
+    sent.clear()  # once typed, or other input after the type: nothing to undo
+    once = {"steps": data["steps"][:3] + [pane("log\r\n" + text), pane("log\r\n" + text)]}
+    await CompactSession._undo_doubled_typing(me, Call("act", {"actions": acts}), once, None, 0.0)
+    moved = acts[:4] + [{"op": "key", "chord": "ENTER"}]
+    await CompactSession._undo_doubled_typing(me, Call("act", {"actions": moved}), data, None, 0.0)
+    assert sent == []
