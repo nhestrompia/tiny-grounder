@@ -70,6 +70,14 @@ class PlannerConfig:
     include_server_instructions: bool = True
     arm: str = "plain"  # plain: model picks MCP tool calls; compact: validated JSON decisions over a compact state
     max_elements: int = 40  # compact arm: salient elements shown per step
+    # mode "cascade": rules, a goal-met verifier, a next-tool router and model-filled arguments (cascade.py).
+    # verifier/router: an exported ONNX model directory, "llama:<base_url>" (label log-probabilities on a
+    # llama-server; empty base_url = runtime.base_url), or "" (no verifier; the model picks the tool).
+    mode: str = ""
+    verifier: str = ""
+    router: str = ""
+    verifier_threshold: float = 0.9  # action goals
+    value_threshold: float = -1.0  # goals that ask for a value; < 0 = verifier_threshold
 
 
 @dataclass(frozen=True)
