@@ -260,6 +260,9 @@ def goal_constraints(goal: str) -> list[Constraint]:
     core = goal_core(goal)
     # Examples of an answer format are not constraints ("for example $123.00").
     core = re.sub(r"\b(?:for example|e\.g\.|such as)\s+[^.;,]+", " ", core, flags=re.I)
+    # A start URL is where to go, not a value to find: its host and port ("127.0", "60200") never show on the page,
+    # so as constraints they stay unresolved and the planner keeps verifying (fx-catalog-ask stalled on them).
+    core = re.sub(r"\b(?:https?|file)://\S+|\b(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:/\S*)?", " ", core)
     seen: dict[str, Constraint] = {}
     for pattern in VALUE_PATTERNS:
         for m in re.finditer(pattern, core):

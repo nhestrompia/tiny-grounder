@@ -589,3 +589,11 @@ def test_a_whole_field_replace_on_a_read_document_is_refused():
     whole = CompactState("Task: replace the whole text of the note with juniper.", "desktop")
     whole.__dict__.update({k: v for k, v in st.__dict__.items() if k != "goal"})
     validate(Decision("act", steps=(Step(doc, "replace", "juniper"),)), whole)
+
+
+def test_a_start_url_gives_no_constraints():
+    from grounder_planner.state import goal_constraints
+    goal = ("Task: Open http://127.0.0.1:60200/fx/catalog-ask/1/ and add the steel cutting board to the cart.\n\n"
+            "Also at 127.0.0.1:60200 there are 2 boards.")
+    values = [c.value for c in goal_constraints(goal)]
+    assert not any("127" in v or "60200" in v for v in values), values
