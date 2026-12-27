@@ -237,6 +237,7 @@ class PlannerSession:
         self.state: tuple[str, Any] = ("", None)
         self.card_apps: set[str] = set()  # apps whose procedure card the model has already been given
         self.unverified = ""  # evidence of the last macro whose postcondition did not hold ("" = none pending)
+        self.last_listing: Any = None  # the latest receipt that listed refs: macros read labels (file names) from it
 
     def _gate_stops(self, where: str, turn: int) -> bool:
         if self.gate is None or not self.gate.should_stop():
@@ -491,6 +492,8 @@ class PlannerSession:
                 # The first call ran before any state was known; it observed the state its receipt reports.
                 self.seen[call_key(call, receipt.state_key)] = content
             self.state = receipt.state_key
+            if receipt.ok and receipt.refs:
+                self.last_listing = receipt
         self._reply(call, call_id, content + self.surface_card(receipt.surface))
         if receipt.done:
             result.done_called = True
@@ -549,13 +552,15 @@ class PlannerSession:
                              elapsed_ms=round(receipt.elapsed_ms, 1), done=receipt.done, receipt=receipt.text)
             if receipt.surface:
                 self.state = receipt.state_key
+                if receipt.ok and receipt.refs:
+                    self.last_listing = receipt
                 card = self.surface_card(receipt.surface)
                 if card:
                     cards.append(card)
             ran.append((tool, args, receipt))
             return receipt
 
-        ctx = MacroContext(platform_key(self.platform, self.resolve_desktop_os()), run_one)
+        ctx = MacroContext(platform_key(self.platform, self.resolve_desktop_os()), run_one, last=self.last_listing)
         error = ""
         verified: bool | None = None
         evidence = ""

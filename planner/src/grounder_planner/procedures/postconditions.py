@@ -33,7 +33,7 @@ import re
 from typing import Any, Awaitable, Callable
 
 from ..client import Receipt
-from .macros import WINDOWS, MacroContext, elements_of, norm_label
+from .macros import WINDOWS, MacroContext, elem_label, elements_of, norm_label
 
 Check = Callable[[MacroContext, dict[str, Any]], Awaitable[tuple[bool | None, str]]]
 EDITED_RE = re.compile(r"(^\*|\bEdited\b|\bunsaved\b|•)", re.IGNORECASE)
@@ -89,7 +89,7 @@ async def fresh(ctx: MacroContext) -> Receipt | None:
 async def found(ctx: MacroContext, text: str) -> bool:
     receipt = await ctx.run("find", {"text": text}, stop_on_error=False)
     want = norm_label(text)
-    return any(norm_label(e.get("label", e.get("name", ""))) == want for e in elements_of(receipt))
+    return any(norm_label(elem_label(e)) == want for e in elements_of(receipt))
 
 
 async def editor_text(ctx: MacroContext, ref: str | None) -> str | None:
@@ -114,7 +114,7 @@ async def v_save(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str
     receipt = await fresh(ctx)
     title, doc = title_of(receipt)
     panel = [e for e in elements_of(receipt) if "button" in str(e.get("role", "")).casefold()
-             and norm_label(e.get("label", "")) in ("save", "don't save", "dont save")]
+             and norm_label(elem_label(e)) in ("save", "don't save", "dont save")]
     if panel:
         return False, f"a save panel or prompt is open (window {title!r}); the document is not saved yet"
     if not title:
@@ -230,7 +230,7 @@ async def found_on(ctx: MacroContext, text: str, surface: str) -> bool:
         args["surface"] = surface
     receipt = await ctx.run("find", args, stop_on_error=False)
     want = norm_label(text)
-    return any(norm_label(e.get("label", e.get("name", ""))) == want for e in elements_of(receipt))
+    return any(norm_label(elem_label(e)) == want for e in elements_of(receipt))
 
 
 async def v_move(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
@@ -259,18 +259,21 @@ async def v_tag(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]
     name, tag = ctx.memo.get("file", ""), norm_label(a["tag"])
     receipt = await ctx.run("find", {"text": name}, stop_on_error=False) if name else await fresh(ctx)
     for e in elements_of(receipt):
-        if name and norm_label(e.get("label", "")) != norm_label(name):
+        if name and norm_label(elem_label(e)) != norm_label(name):
             continue
         shown = norm_label(json.dumps({k: v for k, v in e.items() if k not in ("ref",)}, ensure_ascii=False))
         if tag and tag in shown:
             return True, f"{name!r} row shows the {a['tag']} tag"
+    checked = ctx.memo.get("checked_label", "")
+    if checked and tag in norm_label(checked) and ctx.memo.get("checked_readback"):
+        return True, f"the tag control {checked!r} reads checked for {name!r}"
     return False, f"unverified: no row for {name!r} shows the {a['tag']} tag"
 
 
 async def v_palette(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     expect = a.get("expect") or a["command"].lstrip(">").split(":")[-1].strip()
     receipt = await ctx.run("find", {"text": expect}, stop_on_error=False)
-    hits = [e for e in elements_of(receipt) if norm_label(expect) in norm_label(e.get("label", ""))
+    hits = [e for e in elements_of(receipt) if norm_label(expect) in norm_label(elem_label(e))
             and "textbox" not in str(e.get("role", "")) and "text field" not in str(e.get("role", ""))]
     if hits:
         return True, f"{expect!r} shows as {hits[0].get('role', 'an element')} {hits[0].get('label', '')!r}"

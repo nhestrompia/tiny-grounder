@@ -11,6 +11,7 @@ Macros carry no task knowledge: every value comes from the model's arguments or 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import posixpath
 import re
@@ -27,6 +28,19 @@ class MacroStop(Exception):
     """A macro step failed; the receipts so far go back to the model."""
 
 
+def covered_first_click(receipt: Receipt, actions: list[dict[str, Any]]) -> bool:
+    """The batch stopped at step 0, a click, because another window covers the target (nothing was dispatched)."""
+    if receipt.ok or receipt.error_code != "invalid_bounds" or not actions or actions[0].get("op") != "click":
+        return False
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    if data.get("stopped_at") not in (0, None):
+        return False
+    details = [receipt.error_detail] + [str((e.get("error") or e).get("detail", "")) for e in receipt.step_errors
+                                        if isinstance(e, dict)]
+    details += [str((st.get("error") or {}).get("detail", "")) for st in data.get("steps") or [] if isinstance(st, dict)]
+    return any("covered by" in d for d in details)
+
+
 @dataclass
 class MacroContext:
     """What a macro sees: the platform, the latest receipt and a ``call`` that runs one tiny-grounder call."""
@@ -36,6 +50,7 @@ class MacroContext:
     last: Receipt | None = None
     notes: list[str] = field(default_factory=list)
     memo: dict[str, Any] = field(default_factory=dict)  # what a run saw before acting, for its postcondition check
+    cover_wait: float = 5.0  # seconds to let a covering notification banner go before one retry
 
     @property
     def mod(self) -> str:
@@ -50,7 +65,17 @@ class MacroContext:
         return receipt
 
     async def act(self, *steps: dict[str, Any], stop_on_error: bool = True) -> Receipt:
-        return await self.run("act", {"actions": [dict(s) for s in steps]}, stop_on_error=stop_on_error)
+        args = {"actions": [dict(s) for s in steps]}
+        receipt = await self.run("act", args, stop_on_error=False)
+        if covered_first_click(receipt, args["actions"]):
+            # a transient window (a notification banner) covered the first click target, so nothing ran yet;
+            # banners leave on their own, so wait once and rerun the batch
+            self.notes.append("the target was covered by another window; waited and retried once")
+            await asyncio.sleep(self.cover_wait)
+            receipt = await self.run("act", args, stop_on_error=False)
+        if stop_on_error and not receipt.ok:
+            raise MacroStop(receipt.error_code or "error")
+        return receipt
 
     async def elements(self, refresh: bool = False) -> list[dict[str, Any]]:
         """Labelled elements of the latest receipt; a snapshot when there are none (or ``refresh``)."""
@@ -115,6 +140,14 @@ def elements_of(receipt: Receipt) -> list[dict[str, Any]]:
     return out
 
 
+def elem_label(e: dict[str, Any]) -> str:
+    """An element's visible name: receipts use label (or name); find matches use text."""
+    for key in ("label", "name", "text"):
+        if isinstance(e.get(key), str) and e[key]:
+            return e[key]
+    return ""
+
+
 def norm_label(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "").replace("…", "").replace("...", "")).strip().casefold()
 
@@ -126,10 +159,13 @@ def pick(elements: list[dict[str, Any]], label: str, roles: tuple[str, ...] = ()
     pool = [e for e in elements if not roles or any(r in str(e.get("role", "")).casefold() for r in roles)]
     for exact in (True, False):
         for e in pool:
-            have = norm_label(e.get("label", e.get("name", e.get("text", ""))))
+            have = norm_label(elem_label(e))
             if (have == want) if exact else (want and have.startswith(want)):
                 return e
-    return None
+    # last, the one element that names it as a whole word ('Add “Orange” label' for "Orange")
+    word = re.compile(r"(?<!\w)" + re.escape(want) + r"(?!\w)") if want else None
+    hits = {e.get("ref"): e for e in pool if word and word.search(norm_label(elem_label(e)))}
+    return next(iter(hits.values())) if len(hits) == 1 else None
 
 
 def text_fields(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -250,7 +286,7 @@ def label_of(ctx: MacroContext, ref: str) -> str:
         return ""
     for e in elements_of(ctx.last):
         if e.get("ref") == ref or (node_of(e.get("ref", "")) == node_of(ref) and node_of(ref)):
-            return str(e.get("label") or e.get("value") or "")
+            return str(elem_label(e) or e.get("value") or "")
     return ""
 
 
@@ -324,6 +360,12 @@ async def m_context_menu(ctx: MacroContext, a: dict[str, Any]) -> None:
         raise MacroStop("not_found")
     if option:  # a row property: select_option on the submenu ref with the exact option
         await ctx.act({"op": "select_option", "ref": hit["ref"], "values": [option]})
+    elif any(r in str(hit.get("role", "")).casefold() for r in ("radio", "checkbox")):
+        # Finder's tag circles are radio items ('Add “Orange” label'): they take set_checked, not a click
+        ctx.memo["checked_label"] = elem_label(hit)
+        done = await ctx.act({"op": "set_checked", "ref": hit["ref"], "checked": True})
+        backs = list(done.readback) + [((done.data or {}) if isinstance(done.data, dict) else {}).get("readback") or {}]
+        ctx.memo["checked_readback"] = any(isinstance(b, dict) and b.get("checked") is True for b in backs)
     else:
         await ctx.act({"op": "click", "ref": hit["ref"]})
 
@@ -420,14 +462,25 @@ async def m_tag_item(ctx: MacroContext, a: dict[str, Any]) -> None:
     await m_context_menu(ctx, {"ref": a["ref"], "item": a["tag"]})
 
 
+def palette_field(receipt: Receipt | None) -> dict[str, Any] | None:
+    if receipt is None:
+        return None
+    return next((e for e in text_fields(elements_of(receipt)) if "command" in norm_label(elem_label(e))), None)
+
+
 async def m_command_palette(ctx: MacroContext, a: dict[str, Any]) -> None:
-    """Editors with a command palette (VS Code and other Electron apps): open it, type the command, run it."""
+    """Editors with a command palette (VS Code and other Electron apps): open it, type the command on the palette's
+    own field (the receipt focus, e.g. "Type the name of a command to run"), then RETURN."""
     await ctx.act({"op": "key", "chord": f"{ctx.mod}+SHIFT+P"})
-    field_ = next((e for e in text_fields(elements_of(ctx.last)) if "command" in norm_label(e.get("label", ""))), None) if ctx.last else None
-    step: dict[str, Any] = {"op": "type", "text": ">" + a["command"].lstrip(">"), "replace": True, "submit": True}
-    if field_:
-        step["ref"] = field_["ref"]
-    await ctx.act(step)
+    field_ = palette_field(ctx.last)
+    if field_ is None:  # the first chord can be swallowed by a welcome or sign-in view; press it once more
+        await ctx.act({"op": "key", "chord": f"{ctx.mod}+SHIFT+P"})
+        field_ = palette_field(ctx.last)
+    if field_ is None:
+        ctx.notes.append("the command palette field did not take focus; snapshot and type on its ref")
+        raise MacroStop("not_found")
+    await ctx.act({"op": "type", "ref": field_["ref"], "text": ">" + a["command"].lstrip(">"), "replace": True},
+                  {"op": "key", "chord": "RETURN"})
 
 
 S = {"type": "string"}

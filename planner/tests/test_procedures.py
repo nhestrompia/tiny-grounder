@@ -576,3 +576,125 @@ def test_new_cards_retrieved_by_app_name_and_surface():
     assert [c.app for c in pc.cards_for_goal("In Paint, draw a box and save it", "desktop", "windows")] == ["paint"]
     finder = pc.load("mac", "finder").text
     assert "move_item" in finder and "trash_item" in finder and "tag_item" in finder
+
+
+COVERED = json.dumps({"surface": "ax-finder", "revision": 1, "kind": "act", "data": {
+    "status": "stopped", "stopped_at": 0, "record_diff": {"changed": False},
+    "steps": [{"index": 0, "status": "failed", "error": {"code": "invalid_bounds",
+               "detail": "the referenced element is covered by UserNotificationCenter; next: raise the target window"}}]}})
+
+
+@pytest.mark.asyncio
+async def test_click_covered_by_banner_waits_and_retries_once():
+    # recorded: a notification banner covered the Finder row, every trash_item click failed with invalid_bounds
+    seen = {"act": 0}
+
+    def answer(tool, args):
+        if tool == "act":
+            seen["act"] += 1
+            return COVERED if seen["act"] == 1 else env("act", {"status": "completed"}, "ax-finder", 2)
+        return ok(tool, args)
+
+    script = Script(answer)
+    ctx = MacroContext("macos", script, cover_wait=0)
+    await BY_NAME["trash_item"].run(ctx, {"ref": "ax-finder:r1:ax37"})
+    assert seen["act"] == 2 and any("covered" in n for n in ctx.notes)
+
+
+@pytest.mark.asyncio
+async def test_covered_retry_only_once_and_not_for_other_errors():
+    script = Script(lambda tool, args: COVERED if tool == "act" else ok(tool, args))
+    ctx = MacroContext("macos", script, cover_wait=0)
+    with pytest.raises(MacroStop):
+        await BY_NAME["trash_item"].run(ctx, {"ref": "ax-finder:r1:ax37"})
+    assert sum(1 for t, _ in script.calls if t == "act") == 2
+    script = Script(lambda tool, args: err("invalid_bounds") if tool == "act" else ok(tool, args))
+    ctx = MacroContext("macos", script, cover_wait=0)
+    with pytest.raises(MacroStop):
+        await BY_NAME["trash_item"].run(ctx, {"ref": "ax-finder:r1:ax37"})
+    assert sum(1 for t, _ in script.calls if t == "act") == 1
+
+
+async def test_session_macro_reads_labels_from_the_last_listing(tmp_path):
+    # recorded: trash_item ran with no receipt in its context, so its check said "the file's name was not known"
+    turns = [("snapshot", {}), ("trash_item", {"ref": "ax-finder:r1:f4"}), ("done", {"result": {"blocked": "x"}})]
+    result, provider, events, state = await run_session(turns, tmp_path, goal="In Finder, move offsite-agenda.txt to the Trash.")
+    checks = [e for e in events if e["type"] == "call" and e.get("macro") == "trash_item" and e["name"] == "find"]
+    assert checks and checks[0]["args"]["text"] == "offsite-agenda.txt"
+    macro = [e for e in events if e["type"] == "macro"][0]
+    assert "not known" not in macro["evidence"]
+
+
+# ---------------------------------------------------------------- real receipt shapes (Haiku runs, Dec 27)
+
+
+def find_hits(*hits: tuple[str, str, str], surface: str = "ax-finder") -> str:
+    """A real find receipt: matches carry text (not label), role and ref."""
+    return env("find", {"status": "ok", "query": "q", "matches": [
+        {"type": "control", "text": text, "role": role, "ref": ref, "score": 85.0} for text, role, ref in hits]}, surface)
+
+
+async def test_find_checks_read_the_text_field_of_find_matches():
+    still = find_hits(("ash-archive.txt", "image", "ax-finder:r2:ax37"))
+    script = Script(lambda tool, args: still if tool == "find" else ok(tool, args))
+    ctx = MacroContext("macos", script, memo={"file": "ash-archive.txt"})
+    assert (await verify("trash_item", ctx, {"ref": "ax-finder:r1:ax37"}))[0] is False
+    gone = env("find", {"status": "ok", "query": "q", "matches": []})
+    script = Script(lambda tool, args: (find_hits(("agenda-final.txt", "image", "ax-finder:r2:ax9"))
+                                        if args.get("text") == "agenda-final.txt" else gone) if tool == "find" else ok(tool, args))
+    ctx = MacroContext("macos", script, memo={"old": "offsite-agenda.txt"})
+    assert (await verify("rename_item", ctx, {"ref": "ax-finder:r1:ax9", "name": "agenda-final.txt"}))[0] is True
+
+
+async def test_tag_item_sets_the_tag_radio_and_verifies_from_its_readback():
+    menu = env("act", {"status": "completed", "handles": {"controls": [
+        {"label": "Move to Trash", "ref": "ax-finder:r2:ax42", "role": "menuitem", "operations": ["click"]},
+        {"label": "Add “Orange” label", "ref": "ax-finder:r2:ax63", "role": "radio", "operations": ["set_checked"]},
+        {"label": "Add “Red” label", "ref": "ax-finder:r2:ax61", "role": "radio", "operations": ["set_checked"]}]}},
+        "ax-finder", 2)
+    checked = env("act", {"status": "completed", "readback": {"checked": True}}, "ax-finder", 3)
+    listing = env("snapshot", {"rows": [{"label": "harvest-report.txt", "ref": "ax-finder:r1:ax37", "role": "image"}]}, "ax-finder", 1)
+
+    def answer(tool, args):
+        acts = args.get("actions") or []
+        if tool == "act" and acts and acts[0]["op"] == "context_menu":
+            return menu
+        if tool == "act" and acts and acts[0]["op"] == "set_checked":
+            return checked
+        return find_hits(("harvest-report.txt", "image", "ax-finder:r3:ax37")) if tool == "find" else ok(tool, args)
+
+    script = Script(answer)
+    ctx = MacroContext("macos", script, last=parse_receipt("snapshot", listing))
+    await BY_NAME["tag_item"].run(ctx, {"ref": "ax-finder:r1:ax37", "tag": "Orange"})
+    assert script.calls[-1][1]["actions"] == [{"op": "set_checked", "ref": "ax-finder:r2:ax63", "checked": True}]
+    verified, evidence = await verify("tag_item", ctx, {"ref": "ax-finder:r1:ax37", "tag": "Orange"})
+    assert verified is True and "checked" in evidence
+
+
+async def test_command_palette_types_on_the_focused_palette_field_then_returns():
+    swallowed = env("act", {"status": "settled", "focus": {"ref": "ax-code:r1:ax12", "role": "button",
+                                                           "label": "Continue with GitHub"}}, "ax-code", 1)
+    opened = env("act", {"status": "settled", "focus": {"ref": "ax-code:r2:ax351", "role": "textbox",
+                                                        "label": "Type the name of a command to run.", "value": ">"}},
+                 "ax-code", 2)
+    keys = {"n": 0}
+
+    def answer(tool, args):
+        if tool == "act" and args["actions"][0].get("chord") == "CMD+SHIFT+P":
+            keys["n"] += 1
+            return swallowed if keys["n"] == 1 else opened
+        if tool == "find":  # the palette echo is a textbox; the opened editor tab is not
+            return find_hits(("Keyboard Shortcuts", "textbox", "ax-code:r3:ax351"),
+                             ("Keyboard Shortcuts", "tab", "ax-code:r3:ax500"), surface="ax-code")
+        return ok(tool, args)
+
+    script = Script(answer)
+    ctx = MacroContext("macos", script)
+    await BY_NAME["command_palette"].run(ctx, {"command": "Preferences: Open Keyboard Shortcuts"})
+    assert keys["n"] == 2
+    assert script.calls[-1][1]["actions"] == [
+        {"op": "type", "ref": "ax-code:r2:ax351", "text": ">Preferences: Open Keyboard Shortcuts", "replace": True},
+        {"op": "key", "chord": "RETURN"}]
+    verified, evidence = await verify("command_palette", ctx, {"command": "Preferences: Open Keyboard Shortcuts",
+                                                                "expect": "Keyboard Shortcuts"})
+    assert verified is True and "tab" in evidence
