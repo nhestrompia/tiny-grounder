@@ -71,7 +71,8 @@ BASELINES = {
 
 def load_suite(root: Path, suite: str) -> list[dict]:
     if suite != "web":
-        return [json.loads(line) for line in (root / suite / "results.jsonl").read_text().splitlines() if line.strip()]
+        with (root / suite / "results.jsonl").open(encoding="utf-8") as results:
+            return [json.loads(line) for line in results if line.strip()]
     records = []
     for repeat in range(REPEATS[suite]):
         path = root / f"web-{repeat + 1}"

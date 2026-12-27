@@ -29,7 +29,7 @@ def test_frozen_schedules(suite, size):
         bench.measure(suite, rows[:-1] + [dict(rows[0], launch_id="new")])
     if suite != "web":
         filename = {"mac": "macapps/tasks", "world": "macapps/macosworld", "win": "winapps/devset"}[suite]
-        tasks = json.loads(Path(f"demo/{filename}.json").read_text())["tasks"]
+        tasks = json.loads(Path(f"demo/{filename}.json").read_text(encoding="utf-8"))["tasks"]
         available = {task["id"] for task in tasks if task.get("available", True)}
         assert set(bench.TASKS[suite].split()) <= available
 
@@ -47,6 +47,14 @@ def test_bad_attempt_cannot_pass(invalid):
     rows[0].update(invalid)
     with pytest.raises(ValueError):
         bench.measure("win", rows)
+
+
+def test_desktop_results_preserve_non_ascii_checker_details(tmp_path):
+    folder = tmp_path / "world"
+    folder.mkdir()
+    row = dict(attempts("world")[0], checker_message="UI text 日本語")
+    (folder / "results.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert bench.load_suite(tmp_path, "world") == [row]
 
 
 def test_failed_attempt_is_in_denominator_and_cost():
