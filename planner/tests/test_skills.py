@@ -590,7 +590,9 @@ def test_value_of_normalizes_line_ends():
 def test_save_error_alert_is_not_a_save():
     from grounder_planner.client import Receipt
     from grounder_planner.skills.library.save import save_error
-    r = Receipt(tool="snapshot", text="", ok=True, surface="ax-preview",
-                data={"elements": [{"ref": "ax-preview:r1:ax3", "role": "text",
-                                    "label": "The document “flip-seed.png” could not be saved."}]})
-    assert "could not be saved" in save_error(r) or save_error(r) == ""
+    els = [{"ref": "ax-preview:r1:ax3", "role": "text", "label": "The document \u201cflip-seed.png\u201d could not be saved."}]
+    r = Receipt(tool="snapshot", text="", ok=True, surface="ax-preview", payload={"data": {"elements": els}})
+    assert "could not be saved" in save_error(r)
+    ok = Receipt(tool="snapshot", text="", ok=True, surface="ax-preview",
+                 payload={"data": {"elements": [{"ref": "ax-preview:r1:ax4", "role": "button", "label": "Save"}]}})
+    assert save_error(ok) == ""
