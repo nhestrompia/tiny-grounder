@@ -11,7 +11,7 @@ Every check uses existing tiny-grounder calls only, and reads what the app shows
 | macro | postcondition |
 |---|---|
 | save_file | the window title has no unsaved marker ("Edited", a leading "*") and no save panel is open |
-| save_as, open_file | the window title or document URL names the file |
+| save_as, open_file | the window title or document URL names the file, with the same extension |
 | rename_item | find(new name) has an exact match; find(old name) has none |
 | replace_all_text | the act's readback.value (or read_text on Windows) equals the text |
 | append_text | readback.value (or read_text) ends with the text |
@@ -20,9 +20,14 @@ Every check uses existing tiny-grounder calls only, and reads what the app shows
 | find_replace_all | read_text no longer holds the old word and holds the new one |
 | replace_in_text | read_text holds the new text |
 | copy_into_folder | find(file name) in the destination folder has an exact match |
+| move_item | find(file) matches in the target window and no longer in the source (else "copied, not moved") |
+| trash_item | find(file) no longer lists the item |
+| tag_item | the file's row shows the tag name in its fields |
+| command_palette | a non-textbox element names the command's result (the palette's own echo does not count) |
 """
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 from typing import Any, Awaitable, Callable
@@ -125,7 +130,9 @@ async def v_named_file(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | Non
     title, doc = title_of(receipt)
     stem = norm_label(name.rsplit(".", 1)[0])
     hay = norm_label(title + " " + doc.replace("%20", " "))
-    if norm_label(name) in hay or (stem and stem in norm_label(title)):
+    # the stem alone counts only when the title shows no other extension (a title "out.jpg" is not out.png)
+    other_ext = re.search(re.escape(stem) + r"\.(\w{1,5})\b", norm_label(title)) if stem else None
+    if norm_label(name) in hay or (stem and stem in norm_label(title) and not other_ext):
         return True, f"window title {title!r}" + (f", document {doc}" if doc else "") + f" names {name}"
     return False, f"window title {title!r}" + (f", document {doc}" if doc else "") + f" does not name {name}"
 
@@ -217,6 +224,59 @@ async def v_copy_into(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None
     return False, f"find({name!r}) found nothing in the destination"
 
 
+async def found_on(ctx: MacroContext, text: str, surface: str) -> bool:
+    args: dict[str, Any] = {"text": text}
+    if surface:
+        args["surface"] = surface
+    receipt = await ctx.run("find", args, stop_on_error=False)
+    want = norm_label(text)
+    return any(norm_label(e.get("label", e.get("name", ""))) == want for e in elements_of(receipt))
+
+
+async def v_move(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    name = ctx.memo.get("file", "")
+    if not name:
+        return False, "the moved file's name was not known; check both windows"
+    if not await found_on(ctx, name, ctx.memo.get("target_surface", "")):
+        return False, f"find({name!r}) found nothing in {a['target_window']}"
+    src = ctx.memo.get("source_surface", "")
+    if src and await found_on(ctx, name, src):
+        return False, f"{name!r} is in {a['target_window']} but still in the source window: it was copied, not moved"
+    return True, f"{name!r} is in {a['target_window']} and gone from the source"
+
+
+async def v_trash(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    name = ctx.memo.get("file", "")
+    if not name:
+        return False, "the file's name was not known; check the folder listing"
+    if await found(ctx, name):
+        return False, f"{name!r} is still listed in this folder"
+    return True, f"{name!r} is no longer listed in this folder"
+
+
+async def v_tag(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    """The tag must show on the file's own row (label, value or tags); a menu click alone proves nothing."""
+    name, tag = ctx.memo.get("file", ""), norm_label(a["tag"])
+    receipt = await ctx.run("find", {"text": name}, stop_on_error=False) if name else await fresh(ctx)
+    for e in elements_of(receipt):
+        if name and norm_label(e.get("label", "")) != norm_label(name):
+            continue
+        shown = norm_label(json.dumps({k: v for k, v in e.items() if k not in ("ref",)}, ensure_ascii=False))
+        if tag and tag in shown:
+            return True, f"{name!r} row shows the {a['tag']} tag"
+    return False, f"unverified: no row for {name!r} shows the {a['tag']} tag"
+
+
+async def v_palette(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
+    expect = a.get("expect") or a["command"].lstrip(">").split(":")[-1].strip()
+    receipt = await ctx.run("find", {"text": expect}, stop_on_error=False)
+    hits = [e for e in elements_of(receipt) if norm_label(expect) in norm_label(e.get("label", ""))
+            and "textbox" not in str(e.get("role", "")) and "text field" not in str(e.get("role", ""))]
+    if hits:
+        return True, f"{expect!r} shows as {hits[0].get('role', 'an element')} {hits[0].get('label', '')!r}"
+    return False, f"unverified: nothing outside the palette shows {expect!r}"
+
+
 async def v_none(ctx: MacroContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     return None, ""
 
@@ -225,6 +285,7 @@ CHECKS: dict[str, Check] = {
     "save_file": v_save, "save_as": v_named_file, "open_file": v_named_file, "menu_path": v_changed,
     "rename_item": v_rename, "copy_paste": v_copy_paste, "replace_all_text": v_replace_all, "append_text": v_append,
     "context_menu_pick": v_context_menu, "click_labels": v_changed, "read_rows_answer": v_none,
+    "move_item": v_move, "trash_item": v_trash, "tag_item": v_tag, "command_palette": v_palette,
     "find_replace_all": v_find_replace, "replace_in_text": v_replace_in_text, "copy_into_folder": v_copy_into,
 }
 

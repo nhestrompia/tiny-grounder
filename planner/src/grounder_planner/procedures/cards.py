@@ -32,6 +32,7 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "clock": ("Clock",),
         "vlc": ("VLC",),
         "libreoffice": ("LibreOffice",),
+        "vscode": ("Visual Studio Code", "VS Code", "Electron editor", "code editor"),
     },
     "windows": {
         "explorer": ("File Explorer", "Explorer"),
@@ -41,12 +42,13 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "vlc": ("VLC",),
         "libreoffice": ("LibreOffice",),
         "calculator": ("Calculator",),
+        "paint": ("Paint", "MS Paint"),
     },
     "web": {},
 }
 # macOS AX surface ids (ax-<slug>) that differ from the card slug
 SURFACE_SLUGS = {"ax-systempreferences": "system-settings", "ax-system-preferences": "system-settings",
-                 "ax-vlc-media-player": "vlc", "ax-soffice": "libreoffice"}
+                 "ax-vlc-media-player": "vlc", "ax-soffice": "libreoffice", "ax-code": "vscode"}
 
 
 @dataclass(frozen=True)

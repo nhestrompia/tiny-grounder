@@ -497,3 +497,82 @@ async def test_postconditions_off_runs_no_checks_and_no_gate(tmp_path):
                                       Limits(procedures=True, postconditions=False), Trace(tmp_path / "t.jsonl"),
                                       desktop_os="macos").run()
     assert result.calls == 3 and result.done_refused == 0 and result.macros_unverified == 0 and result.outcome == "done"
+
+
+# ---------------------------------------------------------------- recorded false dones (native-v2 Haiku), as checks
+
+
+def finder_rows(surface, *names):
+    return env("find", {"matches": [{"ref": f"{surface}:r3:ax{i}", "role": "image", "label": n} for i, n in enumerate(names)]},
+               surface=surface)
+
+
+async def test_move_that_only_copied_is_caught():
+    """Recorded: CMD+C then CMD+X (Finder cannot cut files), paste in the target: the file is in both windows."""
+    rows = {"ax-finder-src": ["doc.txt"], "ax-finder-dst": ["doc.txt"]}
+    answer = lambda t, a: finder_rows(a.get("surface", ""), *rows.get(a.get("surface", ""), []))  # noqa: E731
+    (ok_, ev), _ = await check("move_item", {"ref": "x", "target_window": "Finder::dst"}, answer,
+                               memo={"file": "doc.txt", "source_surface": "ax-finder-src", "target_surface": "ax-finder-dst"})
+    assert ok_ is False and "copied, not moved" in ev
+    rows["ax-finder-src"] = []
+    (ok_, _), _ = await check("move_item", {"ref": "x", "target_window": "Finder::dst"}, answer,
+                              memo={"file": "doc.txt", "source_surface": "ax-finder-src", "target_surface": "ax-finder-dst"})
+    assert ok_ is True
+
+
+async def test_move_item_uses_copy_then_move_paste_on_the_mac():
+    def answer(tool, args):
+        if tool == "open":
+            return env("open", {}, surface="ax-finder-dst")
+        return env("act", {}, surface="ax-finder-src")
+    script = Script(answer)
+    ctx = MacroContext("macos", script)
+    ctx.last = parse_receipt("snapshot", finder_rows("ax-finder-src", "doc.txt"))
+    await BY_NAME["move_item"].run(ctx, {"ref": "ax-finder-src:r3:ax0", "target_window": "Finder::dst"})
+    assert [s["chord"] for c in script.calls if c[0] == "act" for s in c[1]["actions"] if s["op"] == "key"] == ["CMD+C", "CMD+OPTION+V"]
+    assert ctx.memo == {"file": "doc.txt", "source_surface": "ax-finder-src", "target_surface": "ax-finder-dst"}
+
+
+async def test_trash_with_the_file_still_listed_is_caught():
+    (ok_, ev), _ = await check("trash_item", {"ref": "x"}, lambda t, a: finder_rows("ax-finder", "old.txt"), memo={"file": "old.txt"})
+    assert ok_ is False and "still listed" in ev
+    (ok_, _), _ = await check("trash_item", {"ref": "x"}, lambda t, a: finder_rows("ax-finder"), memo={"file": "old.txt"})
+    assert ok_ is True
+
+
+async def test_tag_typed_into_the_tag_editor_is_not_proof():
+    """Recorded: the tag editor read back only an object-replacement character; the row never showed the tag."""
+    plain_row = lambda t, a: finder_rows("ax-finder", "report.txt")  # noqa: E731
+    (ok_, ev), _ = await check("tag_item", {"ref": "x", "tag": "Orange"}, plain_row, memo={"file": "report.txt"})
+    assert ok_ is False and ev.startswith("unverified")
+    tagged = lambda t, a: env("find", {"matches": [{"ref": "ax-finder:r3:ax1", "label": "report.txt", "tags": ["Orange"]}]})  # noqa: E731
+    assert (await check("tag_item", {"ref": "x", "tag": "Orange"}, tagged, memo={"file": "report.txt"}))[0][0] is True
+
+
+async def test_save_as_with_the_wrong_name_or_type_is_caught():
+    """Recorded (Paint): done after a save that left the canvas untitled / not a PNG."""
+    def title(t):
+        return lambda tool, a: json.dumps({"surface": "uia-1", "revision": 2, "kind": "snapshot",
+                                           "data": {"surface": {"title": t}}})
+    assert (await check("save_as", {"path": "C:\\out\\canvas.png"}, title("Untitled - Paint"), platform="windows"))[0][0] is False
+    assert (await check("save_as", {"path": "C:\\out\\canvas.png"}, title("canvas.jpg - Paint"), platform="windows"))[0][0] is False
+    assert (await check("save_as", {"path": "C:\\out\\canvas.png"}, title("canvas.png - Paint"), platform="windows"))[0][0] is True
+    assert (await check("save_as", {"path": "C:\\out\\canvas.png"}, title("canvas - Paint"), platform="windows"))[0][0] is True
+
+
+async def test_command_palette_needs_visible_evidence():
+    """Recorded (VS Code): the palette textbox echoed the command, but the UI it opens never appeared."""
+    echo = lambda t, a: env("find", {"matches": [{"ref": "ax-code:r9:ax1", "role": "textbox", "label": "Open Settings Panel"}]})  # noqa: E731
+    (ok_, ev), _ = await check("command_palette", {"command": "Preferences: Open Settings Panel"}, echo)
+    assert ok_ is False and ev.startswith("unverified")
+    tab = lambda t, a: env("find", {"matches": [{"ref": "ax-code:r9:ax2", "role": "tab", "label": "Open Settings Panel"}]})  # noqa: E731
+    assert (await check("command_palette", {"command": "Preferences: Open Settings Panel"}, tab))[0][0] is True
+
+
+def test_new_cards_retrieved_by_app_name_and_surface():
+    from grounder_planner.procedures import cards as pc
+    assert [c.app for c in pc.cards_for_goal("In the installed Electron editor, open its palette", "desktop", "mac")] == ["vscode"]
+    assert pc.card_for_surface("ax-code", "desktop", "mac").app == "vscode"
+    assert [c.app for c in pc.cards_for_goal("In Paint, draw a box and save it", "desktop", "windows")] == ["paint"]
+    finder = pc.load("mac", "finder").text
+    assert "move_item" in finder and "trash_item" in finder and "tag_item" in finder

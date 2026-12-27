@@ -399,6 +399,37 @@ async def m_copy_into_folder(ctx: MacroContext, a: dict[str, Any]) -> None:
     await ctx.act({"op": "key", "chord": "CTRL+V"})
 
 
+async def m_move_item(ctx: MacroContext, a: dict[str, Any]) -> None:
+    """Move a listed file to another window. Finder has no cut for files: copy, then CMD+OPTION+V moves it."""
+    ctx.memo["file"] = label_of(ctx, a["ref"])
+    ctx.memo["source_surface"] = ctx.last.surface if ctx.last else ""
+    await ctx.act({"op": "click", "ref": a["ref"]}, {"op": "key", "chord": f"{ctx.mod}+{'C' if ctx.platform == MAC else 'X'}"})
+    await ctx.run("open", {"destination": open_destination(a["target_window"])})
+    ctx.memo["target_surface"] = ctx.last.surface if ctx.last else ""
+    await ctx.act({"op": "key", "chord": "CMD+OPTION+V" if ctx.platform == MAC else "CTRL+V"})
+
+
+async def m_trash_item(ctx: MacroContext, a: dict[str, Any]) -> None:
+    ctx.memo["file"] = label_of(ctx, a["ref"])
+    await ctx.act({"op": "click", "ref": a["ref"]}, {"op": "key", "chord": "CMD+DELETE" if ctx.platform == MAC else "DELETE"})
+
+
+async def m_tag_item(ctx: MacroContext, a: dict[str, Any]) -> None:
+    """Finder: the row context menu lists the colour tags as items; choosing one applies it."""
+    ctx.memo["file"] = label_of(ctx, a["ref"])
+    await m_context_menu(ctx, {"ref": a["ref"], "item": a["tag"]})
+
+
+async def m_command_palette(ctx: MacroContext, a: dict[str, Any]) -> None:
+    """Editors with a command palette (VS Code and other Electron apps): open it, type the command, run it."""
+    await ctx.act({"op": "key", "chord": f"{ctx.mod}+SHIFT+P"})
+    field_ = next((e for e in text_fields(elements_of(ctx.last)) if "command" in norm_label(e.get("label", ""))), None) if ctx.last else None
+    step: dict[str, Any] = {"op": "type", "text": ">" + a["command"].lstrip(">"), "replace": True, "submit": True}
+    if field_:
+        step["ref"] = field_["ref"]
+    await ctx.act(step)
+
+
 S = {"type": "string"}
 B = {"type": "boolean"}
 L = {"type": "array", "items": {"type": "string"}}
@@ -445,6 +476,18 @@ MACROS: tuple[Macro, ...] = (
           {"collection": _p("collection name or id from the receipt", S),
            "count": _p("return the row count instead of rows", B)},
           ("collection",), frozenset({MAC, WINDOWS, WEB}), m_read_rows_answer),
+    Macro("move_item", "Move a listed file into another open window (not a copy: it leaves the source).",
+          {"ref": _p("the file's ref", S), "target_window": _p("exact target window, e.g. Finder::<title>", S)},
+          ("ref", "target_window"), DESKTOP, m_move_item),
+    Macro("trash_item", "Move a listed file to the Trash (Recycle Bin).", {"ref": _p("the file's ref", S)}, ("ref",),
+          DESKTOP, m_trash_item),
+    Macro("tag_item", "Apply a colour tag to a listed file in Finder.",
+          {"ref": _p("the file's ref", S), "tag": _p("tag name, e.g. Red or Orange", S)}, ("ref", "tag"),
+          frozenset({MAC}), m_tag_item),
+    Macro("command_palette", "Run a command from an editor's command palette (VS Code and similar).",
+          {"command": _p("the command's name as the palette lists it", S),
+           "expect": _p("text that shows once it ran, e.g. the tab or panel title", S)}, ("command",), DESKTOP,
+          m_command_palette),
     Macro("find_replace_all", "Replace every occurrence of a word in the open editor through its Replace dialog, then save.",
           {"find": _p("text to find", S), "replace": _p("replacement text", S), "save": _p("save afterwards (default true)", B)},
           ("find", "replace"), frozenset({WINDOWS}), m_find_replace_all),
