@@ -210,11 +210,55 @@ another agent had used it. Result records as of 06:45 on Dec 27; the recorder is
   Windows wpf-code-transfer-2/3 (stalled loops). `v2-libreoffice-calc-sum` is logged `text_only_unsolved`
   (0/3, the ODS file was missing).
 - **False-success dones:** 0.
-- **native-v2 status:** native-v2 has not been built or trained (round 3 isn't started without a go).
+- **native-v2 status:** built (below), not trained. Round 3 isn't started without a go.
+
+### native-v2 (built Dec 27, not trained)
+
+Recording ended at $7.22 of the $8 cap. Windows ran out of tasks: every one was covered or skipped. Mac was stopped
+at 20:07 to give the skills agent's Mac gate the VM.
+
+The final yield was **Mac 89 and Windows 77 successful prompt-v2 runs that pass selection, over 33 and 36 tasks**.
+- **Excluded:** 114 records that weren't successful, and 3 explorer-count-large runs that have no family in the
+  data freeze.
+- **Skipped as unavailable on the VM:** numbers-table-csv (Numbers isn't installed) and
+  systemsettings-key-repeat-fast (System Settings setup fails). These are logged `skipped_infra`.
+
+| | native-v1 | native-v2 |
+|---|---|---|
+| train examples (after split_guard) | 1550 | 2171 (1467 pool episodes + 704 from 135 prompt-v2 recordings) |
+| train families | 71 | 84 |
+| largest family share | 10.7% | **6.4%** (now under the 10% target) |
+| split_guard dropped (train) / final failing | 274 / 0 | 427 / 0 |
+| valid | 323 | the same 323 examples; only the system prompt changes, to v2 |
+| prompt | v1 | v2 everywhere |
+
+How it was built (`grounder_planner.distill.native`):
+
+1. **Prompt and schemas.** `schemas-v2` takes the current tool schemas and prompt from the prompt-v2 traces.
+   Web has no prompt-v2 trace, so `to_prompt_v2` inserts the conventions block into the v1 prompt. On Mac and
+   Windows that insertion reproduces the recorded v2 prompt exactly, which checks it. The tool schemas are
+   unchanged from native-v1.
+2. **Recordings.** `--runs` reads the planner trace's `transcript` event. Parallel calls are split in order, and
+   the same screenshot cut, failed-call and schema rules apply as for v1. A run is kept only if:
+   - it succeeded, was valid, called done and had no nudge;
+   - it is prompt v2;
+   - every ledger row of its task says split dev, and its rights are clear. Desktop tasks are "ours".
+3. **Valid set.** `--valid-from` reuses native-v1's valid set verbatim, so v1 and v2 checkpoints are scored on the
+   same examples.
+
+**Relabelling manifest:** `runs/planner-ft/rec-v2/manifest.json` (local, written by
+`planner/finetune/v2_manifest.py` with the builder's own selection). For each platform and task it gives the family
+and every successful run. For each run:
+- the run directory;
+- the planner trace: `transcript` holds the full conversation, `session_start` the prompt and tool schemas;
+- the bench result and the server log;
+- launch id, call count, wall time and the checker message.
+
 
 ## Cost
 
-Haiku 5.5 at normal speed through the Claude CLI. Total so far: **$9.59 of the $20 budget**.
+Haiku 5.5 at normal speed through the Claude CLI. Total at the Step 4 report: $9.59 of the $20 budget. The
+native-v2 recording later reached **$7.22 of its $8 cap**, which brings the total to **$14.91**.
 
 | item | spend |
 |---|---|
