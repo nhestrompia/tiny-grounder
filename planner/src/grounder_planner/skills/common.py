@@ -54,14 +54,47 @@ DOC_WORDS = re.compile(r"^\s*(?:the\s+)?(?:open\s+|main\s+)?(?:document|editor|t
                        r"page|note|content)(?:\s+(?:body|area|text|window))?\s*$", re.I)
 
 
-async def editor(ctx: SkillContext, target: str | None) -> dict[str, Any] | None:
-    """The element a text skill writes to: the named field, else the main editor (None: type at the focus)."""
+TAB_STATE = re.compile(r"[.\s]+(?:un)?modified\.?\s*$", re.I)
+DOC_NAME = re.compile(r"^[\w .()-]+\.[A-Za-z0-9]{1,5}$")
+
+
+def document_name(target: str | None) -> str:
+    """The file name a target means when it names an open document by its tab or title ("memo.md. Modified.",
+    "*memo.md - Editor"), else ""."""
+    name = TAB_STATE.sub("", APP_SUFFIX.sub("", str(target or "").strip())).strip().lstrip("*").strip()
+    return name if DOC_NAME.match(name) else ""
+
+
+async def bring_document(ctx: SkillContext, target: str | None) -> bool:
+    """Bring forward the open document a target names (its window, else its tab). True when it is in front now."""
+    name = document_name(target)
+    if not name:
+        return False
+    if names_file(current_title(ctx), "", name):
+        return True
+    wins = [t for t in ctx.window_targets if names_file(t, "", name)]
+    if len(wins) == 1:
+        try:
+            await switch_to(ctx, "", wins[0])
+            return True
+        except SkillStop:
+            pass
+    if len(wins) > 1:
+        raise SkillStop("ambiguous", f"{len(wins)} open windows show {name!r}: " + ", ".join(repr(t) for t in wins[:5]), final=True)
+    return await select_tab(ctx, name)
+
+
+async def editor(ctx: SkillContext, target: str | None, documents: bool = True) -> dict[str, Any] | None:
+    """The element a text skill writes to: the named field, else the main editor (None: type at the focus). With
+    ``documents``, a target that names an open document (its tab or window) means that document's editor."""
     if target:
         try:
             return await ctx.resolve(target, "field")
         except SkillStop as stop:
             # "document", "the editor", "text area": a generic name for the open document's editor, not a label
-            if stop.code != "not_found" or not DOC_WORDS.search(target):
+            if stop.code != "not_found":
+                raise
+            if not DOC_WORDS.search(target) and not (documents and await bring_document(ctx, target)):
                 raise
     found = pick_editor(elements_of(ctx.last)) if ctx.last is not None else None
     if found is None:

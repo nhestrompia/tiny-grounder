@@ -8,7 +8,7 @@ from typing import Any
 
 from ...procedures.macros import elem_label, elements_of, norm_label
 from ..base import ALL, EVIDENCE_CHARS, Attempt, Skill, SkillContext, SkillStop, arg
-from ..common import data_of, editor, lines_of, read_text, select_tab, window_title
+from ..common import bring_document, data_of, document_name, editor, lines_of, read_text, select_tab, window_title
 
 
 FILE_NAME = re.compile(r"^[\w .-]+\.[A-Za-z0-9]{1,5}$")
@@ -67,6 +67,9 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     if query and not ctx.web and FILE_NAME.match(query.strip()):
         # a file's name as the query finds only its tab and title: the reader wants the document itself
         target, query = target or query, None
+    if target and not ctx.web and document_name(target) and await bring_document(ctx, target):
+        # the target names an open document: read in its window or tab, not the one in front
+        ctx.memo["tab"], target = document_name(target), None
     if query:
         receipt = await ctx.run("find", {"text": query, "k": 12}, stop_on_error=False)
         found = match_lines(receipt, query) if receipt.ok else []

@@ -210,6 +210,7 @@ class SkillsSession(PlannerSession):
         self.result: SessionResult | None = None
         self.started = 0.0
         self.calls_in_skill: list[str] = []
+        self.failed_at: dict[str, Any] = {}  # decision key -> where it last failed (refused as a repeat there)
         self.verified_at: dict[str, Any] = {}  # decision key -> where it verified (a moved page may redo it)
         self.pending_commit: list[dict[str, Any]] = []  # a key-only commit the last act's receipt asks for
 
@@ -391,6 +392,22 @@ class SkillsSession(PlannerSession):
                 prior = next((r for r in reversed(self.history) if r.skill == name and r.args == {k: v for k, v in args.items() if v is not None}), None)
                 same_read = (prior is not None and prior.ok and skill.kind == "read" and self.history[-1] is prior
                              and self.verified_at.get(key) == self.place())
+                failed_here = (prior is not None and not prior.ok and self.history[-1] is prior and name not in SWITCHES
+                               and self.failed_at.get(key) == self.place())
+                if failed_here:
+                    result.repeats += 1
+                    self.rejected.append(
+                        f"{name} with these arguments just failed here ({prior.error[:120]}) and nothing has changed since: "
+                        "change an argument (a field or editor's own label from the result, or omit the target for the "
+                        "main editor; to move one value between documents, read_value it there, then replace_text "
+                        "or type_into here) or choose another skill.")
+                    self.trace.write("repeat", turn=result.turns, skill=name, args=args, failed=True)
+                    repeat_count = repeat_count + 1 if key == last_key else 1
+                    last_key = key
+                    if repeat_count > REPEAT_CAP:
+                        result.outcome = "stalled"
+                        break
+                    continue
                 if same_read or (prior is not None and prior.ok and prior.verified is True and skill.kind == "act"
                                  and name not in SWITCHES and self.verified_at.get(key) == self.place()):
                     result.repeats += 1
@@ -534,6 +551,8 @@ class SkillsSession(PlannerSession):
                 pass
         self.history.append(res)
         result.skill_calls += 1
+        if not res.ok:
+            self.failed_at[decision_key(skill.name, args)] = self.place()
         if (skill.kind == "act" and not res.ok and res.error.startswith("ambiguous")
                 and (skill.name in DESTRUCTIVE or "the goal fits several" in res.error)):
             # the goal's item fits several: never pick one by retrying (a vague click description may retry)

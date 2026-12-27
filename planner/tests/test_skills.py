@@ -427,6 +427,53 @@ async def test_session_stalls_on_the_same_failing_skill(tmp_path):
     assert result.outcome == "stalled"
 
 
+def test_document_name_reads_tab_and_title_forms():
+    from grounder_planner.skills.common import document_name
+    assert document_name("ledger.txt. Modified.") == "ledger.txt"
+    assert document_name("harbor-station.txt. Unmodified.") == "harbor-station.txt"
+    assert document_name("*pass.txt - Notepad") == "pass.txt"
+    assert document_name("Text editor") == "" and document_name("ACCESS CODE:") == ""
+
+
+async def test_read_value_reads_the_named_document_not_the_front_one():
+    # regression (E2B Windows dev wpf-code-transfer): the query ran on gate.txt in front, not on pass.txt
+    app = MiniDesktop(platform="windows", title="gate.txt - Notepad++", editor="Gate log\nACCESS CODE: ???\n",
+                      windows={"pass.txt - Notepad": Window("pass.txt - Notepad", editor="ACCESS CODE: 4821\n")})
+    res, _ = await run("read_value", {"query": "ACCESS CODE:", "target": "pass.txt"}, app)
+    assert res.ok and "4821" in res.evidence and "???" not in res.evidence
+
+
+async def test_write_target_naming_the_front_document_means_its_editor():
+    # regression (E2B Windows dev wpf-ledger-total): append_text target "ledger.txt. Modified." was not_found x3
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor="badges: 355\n")
+    res, _ = await run("append_text", {"text": "TOTAL: 355", "target": "ledger.txt. Modified.", "new_line": True}, app)
+    assert res.ok and app.editor.rstrip().endswith("TOTAL: 355")
+
+
+async def test_copy_text_does_not_pick_its_source_document_by_name():
+    # a whole-document copy from a document chosen by name could paste the wrong text and still verify
+    app = MiniDesktop(platform="windows", title="gate.txt - Notepad++", editor="ACCESS CODE: ???",
+                      windows={"pass.txt - Notepad": Window("pass.txt - Notepad", editor="ACCESS CODE: 4821")})
+    res, _ = await run("copy_text", {"target_app": "Notepad++", "source": "pass.txt", "part": "all", "new_item": False}, app)
+    assert not res.ok and app.editor == "ACCESS CODE: ???"
+
+
+async def test_session_refuses_an_identical_failed_call_with_a_hint(tmp_path):
+    app = MiniDesktop(items=["draft.txt"])
+    bad = turn("rename", item="missing.txt", new_name="x.txt")
+    result, provider, events = await session(app, [bad] * 5, tmp_path, goal="Task: rename missing.txt to x.txt.")
+    assert result.outcome == "stalled" and result.skill_calls == 1  # only the first one ran
+    assert "just failed here" in provider.prompts[2][-1]["content"]
+    assert [e for e in events if e.get("type") == "repeat" and e.get("failed")]
+
+
+def test_replace_text_refuses_a_no_op():
+    # regression (E2B Windows dev wpf-ledger-total-3): find="TOTAL: ???" text="TOTAL: ???" verified as a change
+    skill = REG.get("replace_text")
+    assert "nothing would change" in skill.validate({"text": "TOTAL: ???", "find": "TOTAL: ???"})
+    assert skill.validate({"text": "TOTAL: 1995", "find": "TOTAL: ???"}) == ""
+
+
 def test_names_file_needs_the_whole_name():
     from grounder_planner.skills.common import names_file
 

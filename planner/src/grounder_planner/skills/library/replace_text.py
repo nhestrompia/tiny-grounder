@@ -169,6 +169,14 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
     return False, f"the document reads {flat(text)[:100]!r}, without the change"
 
 
+def no_op(a: dict[str, Any]) -> str:
+    """Replacing a passage with itself changes nothing and would still read back as expected."""
+    find, text = a.get("find"), a.get("text")
+    if isinstance(find, str) and isinstance(text, str) and find.strip() and find.strip() == text.strip():
+        return "replace_text: text equals find, so nothing would change; text must be the new passage (e.g. the line with the value filled in)"
+    return ""
+
+
 SKILL = Skill(
     "replace_text", "Change text in the open document: find=exact old passage (a line or a word) -> text; every=true "
     "replaces every occurrence; no find replaces the whole content.",
@@ -177,4 +185,4 @@ SKILL = Skill(
      "target": arg("the editor's label; omit for the main editor")},
     ("text",), (Attempt("whole", whole), Attempt("replace_op", server_replace, frozenset({WINDOWS})),
                 Attempt("replace_dialog", dialog, frozenset({WINDOWS})), Attempt("rewrite", rewrite)),
-    check, platforms=DESKTOP, preconditions=(wrong_document,), retry_unverified=True)
+    check, platforms=DESKTOP, preconditions=(wrong_document,), retry_unverified=True, rule=no_op)

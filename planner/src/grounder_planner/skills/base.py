@@ -124,6 +124,7 @@ class Skill:
     kind: str = "act"  # act (changes the app) | read (returns evidence) | terminal (ends the run)
     retry_unverified: bool = False  # idempotent: an unverified attempt may hand over to the next attempt
     done_tag: str = ""  # terminal skills: the done result tag (blocked | not_found)
+    rule: Callable[[dict[str, Any]], str] | None = None  # a decision this skill refuses before running (why, else "")
 
     def args_schema(self) -> dict[str, Any]:
         """Every declared key is required in the grammar (optional keys take null): a small model then never skips
@@ -178,7 +179,7 @@ class Skill:
             enum = self.properties[key].get("enum")
             if enum and value not in enum:
                 return f"{self.name}.{key} must be one of {', '.join(map(str, enum))}"
-        return ""
+        return self.rule(args) if self.rule else ""
 
     def line(self) -> str:
         """The one-line entry the model sees: name(args) - description."""

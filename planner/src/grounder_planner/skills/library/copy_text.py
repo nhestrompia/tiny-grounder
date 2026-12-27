@@ -16,7 +16,8 @@ def part_of(text: str, part: str) -> str:
 
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
-    src = await editor(ctx, a.get("source"))
+    # strict: a whole-document copy out of a document picked by name could paste the wrong text and still verify
+    src = await editor(ctx, a.get("source"), documents=False)
     if src is None:
         ctx.fail("not_found", "no text to copy in this window", final=True)
     text = await read_text(ctx, src)

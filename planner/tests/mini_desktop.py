@@ -18,6 +18,7 @@ from grounder_planner.client import parse_receipt
 class Window:
     title: str
     items: list[str] = field(default_factory=list)
+    editor: str | None = None
 
 
 @dataclass
@@ -143,8 +144,8 @@ class MiniDesktop:
                 return self.env("open", {"status": "arrived"})
             if title in self.windows:
                 other = self.windows.pop(title)
-                self.windows[self.title] = Window(self.title, self.items)
-                self.title, self.items = other.title, other.items
+                self.windows[self.title] = Window(self.title, self.items, self.editor)
+                self.title, self.items, self.editor = other.title, other.items, other.editor
                 self.revision += 1
                 return self.env("open", {"status": "arrived"})
             if title == self.title:
