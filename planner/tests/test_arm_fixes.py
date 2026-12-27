@@ -615,3 +615,28 @@ def test_done_so_far_names_the_clicked_control():
     assert named == 'click "Add Blue Steel Kettle to cart"'
     st.note_done(named)
     assert 'Done so far (acts that took effect): click "Add Blue Steel Kettle to cart"' in st.render()
+
+
+def test_a_whole_macos_snapshot_drops_a_closed_sheets_controls():
+    def snap(rev, controls, omitted=None):
+        data = {"surface": {"id": "ax-textedit", "title": "cedar-memo.rtf"},
+                "other_controls": [{"ref": f"ax-textedit:r{rev}:{r}", "role": role, "label": label} for r, role, label in controls]}
+        if omitted:
+            data["omitted"] = omitted
+        return parse_receipt("snapshot", json.dumps({"surface": "ax-textedit", "revision": rev, "kind": "snapshot", "data": data}))
+    st = CompactState("Task: save the memo as plain text.", "desktop")
+    st.desktop_os = "macos"
+    body = ("ax0", "textbox", "The cedar inventory counts nine resin boxes.")
+    st.observe(snap(7, [body, ("ax151", "button", "Save"), ("ax154", "button", "Use .rtf")]), "snapshot")
+    st.observe(snap(9, [body], omitted={"other_controls": 4}), "snapshot")
+    assert '"Use .rtf"' in st.render()  # a snapshot that left controls out says nothing about them
+    st.observe(snap(10, [body]), "snapshot")
+    text = st.render()
+    assert '"Use .rtf"' not in text and '"Save"' not in text and "cedar inventory" in text
+
+
+def test_a_named_menu_is_no_constraint():
+    from grounder_planner.state import goal_constraints
+    values = [c.value for c in goal_constraints("Task: The document is rich text. Use the Format menu to convert it, "
+                                                "keeping it named Comet and save.")]
+    assert "Format" not in values and "Comet" in values, values

@@ -274,7 +274,8 @@ def goal_constraints(goal: str) -> list[Constraint]:
                 continue
             seen[value.casefold()] = Constraint(value)
     # Single capitalised words after a value-ish verb ("Express shipping", "named Comet").
-    for m in re.finditer(r"(?<=[a-z,] )([A-Z][a-z]{2,})(?= [a-z])", core):
+    # A control named in the goal ("the Format menu", "the Save button") is a way there, not a value to see.
+    for m in re.finditer(r"(?<=[a-z,] )([A-Z][a-z]{2,})(?= [a-z])(?! (?:menu|button|tab|window|pane|panel|key|field|dialog)s?\b)", core):
         value = m.group(1)
         if value.casefold() not in seen and not any(value.casefold() in c for c in seen):
             seen[value.casefold()] = Constraint(value)
@@ -648,7 +649,12 @@ class CompactState:
             self.windows = {str(w.get("title")): str(w.get("surface")) for w in data["windows"]
                             if isinstance(w, dict) and w.get("title") and w.get("surface") and w.get("title") != "Taskbar"}
         self._walk(payload.get("data") if receipt.ok else payload.get("error"))
-        if receipt.ok and self.desktop_os == "windows" and self._full_listing(receipt, data):
+        om = data.get("omitted") if isinstance(data.get("omitted"), dict) else {}
+        whole_mac = self.desktop_os == "macos" and tool == "snapshot" and receipt.kind == "snapshot" \
+            and not any(isinstance(v, int) and v > 0 for v in om.values())
+        # A macOS snapshot that left nothing out lists the whole window: a closed sheet's controls are gone with it
+        # (textedit-plain-replica had saved, then stalled re-observing the Save sheets it still listed).
+        if receipt.ok and (whole_mac or self.desktop_os == "windows" and self._full_listing(receipt, data)):
             # A Windows snapshot (or an act receipt's "then" snapshot) lists the current controls: anything on this
             # surface it no longer lists is gone, and its old alias would only come back as stale_ref.
             for key, el in list(self.elements.items()):
