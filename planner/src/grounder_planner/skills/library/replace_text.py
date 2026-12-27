@@ -107,7 +107,11 @@ async def dialog(ctx: SkillContext, a: dict[str, Any]) -> None:
     said += [str(line) for line in (snap.payload.get("lines") or [] if isinstance(snap.payload, dict) else [])
              if REPLACED.search(str(line))]
     ctx.memo["dialog_said"] = said[0] if said else ""
-    await ctx.act({"op": "key", "chord": "ESCAPE"})
+    closed = await ctx.act({"op": "key", "chord": "ESCAPE"})
+    # closing the dialog focuses the editor again; its readback name is the document text when values are hidden
+    ctx.memo["editor_after"] = " ".join(
+        f"{(st.get('focus_readback') or {}).get('name') or ''} {(st.get('focus_readback') or {}).get('value') or ''}"
+        for st in data_of(closed).get("steps") or [] if isinstance(st, dict) and isinstance(st.get("focus_readback"), dict))
     ctx.memo["dialog"] = True
 
 
@@ -132,8 +136,14 @@ async def dialog_check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | Non
     if m:
         n = int(m.group(1) or m.group(2))
         return (n > 0), f"the Replace dialog says: {said!r}"
+    doc = ctx.memo.get("editor_after", "")
+    if a["text"] in doc and a["find"] not in doc:
+        line = next((ln for ln in doc.splitlines() if a["text"] in ln), a["text"]).strip()
+        return True, f"the editor now reads {line!r}"
     after = await ctx.run("find", {"text": a["find"], "k": 4}, stop_on_error=False)
     gone = after.ok and not mentions(after, a["find"])
+    if gone and mentions(await ctx.run("find", {"text": a["text"], "k": 4}, stop_on_error=False), a["text"]):
+        return True, f"{a['find']!r} is gone and {a['text']!r} is in the document"
     if ctx.memo.get("seen_before") and gone:
         return True, f"{a['find']!r} was found before Replace All and is gone now"
     return False, "Replace All ran, but neither the dialog nor a search confirms the change"

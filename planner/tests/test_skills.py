@@ -577,3 +577,11 @@ def test_pin_front_only_refless_batches():
     assert all(a["surface"] == "uia-9" for a in pin_front(args, "uia-9")["actions"])
     mixed = {"actions": [{"op": "click", "ref": "u01:002"}, {"op": "key", "chord": "RETURN"}]}
     assert pin_front(mixed, "uia-9") == mixed
+
+
+def test_value_of_normalizes_line_ends():
+    from grounder_planner.client import Receipt
+    from grounder_planner.skills.common import value_of
+    r = Receipt(tool="act", text="", ok=True, surface="uia-1",
+                data={"steps": [{"op": "read_text", "text": "Casey\rHarper\r\nRowan"}]})
+    assert value_of(r) == "Casey\nHarper\nRowan"

@@ -66,7 +66,13 @@ async def editor(ctx: SkillContext, target: str | None) -> dict[str, Any] | None
 
 
 def value_of(receipt: Receipt | None, ref: str = "") -> str | None:
-    """The text a receipt reports for ``ref`` (readback, a read_text result, or the element's value)."""
+    """The text a receipt reports for ``ref`` (readback, a read_text result, or the element's value), with line
+    ends as \n (Windows editors read back \r or \r\n)."""
+    text = raw_value(receipt, ref)
+    return text.replace("\r\n", "\n").replace("\r", "\n") if isinstance(text, str) else text
+
+
+def raw_value(receipt: Receipt | None, ref: str = "") -> str | None:
     if receipt is None:
         return None
     data = data_of(receipt)
