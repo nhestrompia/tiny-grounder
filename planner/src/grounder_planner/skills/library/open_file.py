@@ -5,9 +5,10 @@ import asyncio
 import re
 from typing import Any
 
-from ...procedures.macros import MacroStop, _open_panel, elem_label, elements_of, m_open_file, pick
-from ..base import DESKTOP, MAC, Attempt, Skill, SkillContext, arg
-from ..common import named_file_check
+from ...procedures.macros import MacroStop, _menu, _open_panel, elem_label, elements_of, m_open_file, pick
+from ..base import DESKTOP, MAC, WINDOWS, Attempt, Skill, SkillContext, arg
+from ...procedures.macros import text_fields
+from ..common import data_of, named_file_check
 
 
 async def mac_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
@@ -50,6 +51,28 @@ async def windows_panel(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.fail("path_refused", f"the Open dialog refused the path: {said!r}", final=True)
 
 
+async def windows_refs(ctx: SkillContext, a: dict[str, Any]) -> None:
+    """File > Open, then the dialog's File name box and Open button by their refs: for a window that refuses
+    keyboard focus (element actions need none)."""
+    path = a["path"].strip()
+    if not WIN_ABSOLUTE.match(path):
+        ctx.fail("not_absolute", f"{path!r} is not a complete Windows path", final=True)
+    opened = await _menu(ctx, ["File", "Open..."])
+    surface = next((str(w.get("surface")) for w in (data_of(opened).get("windows_opened") or [])
+                    if isinstance(w, dict) and w.get("surface")), "")
+    if not surface:
+        surface = next((str(w.get("surface")) for w in (data_of(opened).get("windows") or [])
+                        if isinstance(w, dict) and w.get("active") and "open" in str(w.get("title", "")).casefold()), "")
+    snap = await ctx.run("snapshot", {"budget": 1500, **({"surface": surface} if surface else {})}, stop_on_error=False)
+    els = elements_of(snap) if snap.ok else []
+    name_box = pick(text_fields(els), "File name")
+    button = pick(els, "Open", ("button",))
+    if not (name_box and button):
+        ctx.fail("no_panel", "the Open dialog's File name box or Open button was not found", final=True)
+    await ctx.act({"op": "type", "ref": name_box["ref"], "text": path, "replace": True},
+                  {"op": "click", "ref": button["ref"]})
+
+
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     if ctx.platform == MAC:
         await mac_panel(ctx, a)
@@ -62,4 +85,5 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
 
 
 SKILL = Skill("open_file", "Open a file in the front app through its Open panel, by its complete path (on the Mac ~ is allowed; on Windows C:\\...).",
-              {"path": arg("the file's complete path")}, ("path",), (Attempt("open_panel", run),), check, platforms=DESKTOP)
+              {"path": arg("the file's complete path")}, ("path",), (Attempt("open_panel", run), Attempt("file_menu", windows_refs, frozenset({WINDOWS}))), check,
+              platforms=DESKTOP)
