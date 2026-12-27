@@ -579,6 +579,10 @@ def run_agent(cmd: list[str], cwd: Path, timeout: int, env: dict[str, str],
               server_log: Path | None = None) -> tuple[str, str, int | None, bool]:
     """(stdout, stderr, returncode, timed_out). Runs in its own process group; the group and the MCP server are
     killed on timeout, and reading the output after that is bounded too (a stray child may hold the pipes)."""
+    if server_log is not None:
+        # Reserve the launch before the agent can consume usage. The MCP server
+        # appends its own events later. An empty trace is never proof of readiness.
+        server_log.touch(exist_ok=False)
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:

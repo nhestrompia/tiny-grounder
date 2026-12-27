@@ -25,6 +25,25 @@ FIXTURES = Path(__file__).parent / "fixtures" / "demo"
 CHECK = {"url_contains": "install.html"}
 
 
+def test_interrupted_launch_before_mcp_startup_blocks_resume(tmp_path, monkeypatch):
+    from demo.benchmark_attempts import resume_attempt
+
+    log = tmp_path / "run__launch.server.jsonl"
+
+    def interrupt(*args, **kwargs):
+        assert log.read_bytes() == b""
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli_bench.subprocess, "Popen", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cli_bench.run_agent(["fake"], tmp_path, 10, {}, log)
+    assert cli_bench.server_ready_at(log) is None
+    with pytest.raises(RuntimeError, match="run__launch"):
+        resume_attempt(tmp_path / "run.json")
+    with pytest.raises(FileExistsError):
+        cli_bench.run_agent(["fake"], tmp_path, 10, {}, log)
+
+
 def test_jsonl_keeps_unicode_separators_inside_events(tmp_path):
     value = "one\u2028two\u2029three\u0085four"
 
