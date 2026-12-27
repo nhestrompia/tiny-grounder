@@ -134,6 +134,18 @@ def commit_actions(receipt: Receipt) -> list[dict[str, Any]]:
     return []
 
 
+CHANGE_KINDS = {"save": "save", "save_as": "save", "type_into": "text", "replace_text": "text", "append_text": "text",
+                "copy_text": "text", "copy_files": "files", "move_item": "files", "rename": "rename"}
+
+
+def change_kind(name: str, args: dict[str, Any]) -> str:
+    """What an effectful skill changes: an unverified change is cleared only by a verified skill of the same kind
+    (a verified button click does not make an unsaved document saved)."""
+    if name == "shortcut" and str(args.get("keys") or "").upper().replace(" ", "") in ("MOD+S", "CMD+S", "CTRL+S"):
+        return "save"
+    return CHANGE_KINDS.get(name, name + ":" + json.dumps({k: v for k, v in args.items() if v is not None}, sort_keys=True))
+
+
 def decision_key(name: str, args: dict[str, Any]) -> str:
     return json.dumps([name, {k: v for k, v in args.items() if v is not None}], sort_keys=True)
 
@@ -148,13 +160,13 @@ class SkillsSession(PlannerSession):
         self.window_targets: dict[str, Any] = {}
         self.history: list[SkillResult] = []
         self.rejected: list[str] = []  # one-turn notices (invalid decisions, refused finishes)
-        self.pending = ""  # the last effectful skill that did not verify ("" = none)
+        self.pending: dict[str, str] = {}  # change kind -> the effectful skill of that kind that did not verify
         self.verified_any = False
         self.result: SessionResult | None = None
         self.started = 0.0
         self.calls_in_skill: list[str] = []
-        self.verified_at: dict[str, Any] = {}
-        self.pending_commit: list[dict[str, Any]] = []  # a key-only commit the last act's receipt asks for  # decision key -> where it verified (a moved page may redo it)
+        self.verified_at: dict[str, Any] = {}  # decision key -> where it verified (a moved page may redo it)
+        self.pending_commit: list[dict[str, Any]] = []  # a key-only commit the last act's receipt asks for
 
     # ---------------------------------------------------------------- tiny-grounder calls
 
@@ -444,7 +456,7 @@ class SkillsSession(PlannerSession):
         if skill.kind == "act":
             if res.ok and res.verified is True:
                 result.skills_verified += 1
-                self.pending = ""
+                self.pending.pop(change_kind(skill.name, args), None)
                 self.verified_any = True
                 self.verified_at[decision_key(skill.name, args)] = where
             elif res.ok and res.verified is None:
@@ -455,7 +467,7 @@ class SkillsSession(PlannerSession):
                 else:
                     result.skills_failed += 1
                 if effectful:
-                    self.pending = res.line()
+                    self.pending[change_kind(skill.name, args)] = res.line()
         elif not res.ok:
             result.skills_failed += 1
         self.trace.write("skill", turn=result.turns, **res.record(), effectful=effectful, notes=res.notes,
@@ -469,7 +481,7 @@ class SkillsSession(PlannerSession):
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
         status = args["status"]
         if status == "completed":
-            why = self.pending and f"the last change is not verified ({self.pending})"
+            why = self.pending and ("a change is not verified (" + "; ".join(self.pending.values()) + ")")
             if not why and not self.verified_any:
                 why = "no skill result is verified yet"
             payload = {"completed": True}

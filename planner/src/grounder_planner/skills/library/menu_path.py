@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...procedures.macros import _menu
-from ...procedures.postconditions import changed
+from ..common import real_change as changed
 from ..base import DESKTOP, Attempt, Skill, SkillContext, arg
 from ..common import data_of, window_title
 
@@ -23,7 +23,7 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
         return True, f"window title is now {title!r}"
     if any("opened" in str(c) or "window" in str(c) for c in data_of(ctx.last).get("changed") or []):
         return True, "a window opened"
-    return False, "the menu command reported no visible change; check the result with read_value or find_and_select"
+    return None, "sent; the menu command shows no visible change (check its effect with read_value or find_and_select)"
 
 
 SKILL = Skill("menu_path", "Choose a menu-bar command by its path, e.g. [\"Format\", \"Make Plain Text\"].",

@@ -10,7 +10,7 @@ from typing import Any
 
 from ..client import Receipt
 from ..procedures.macros import elem_label, elements_of, norm_label, node_of, open_destination
-from ..procedures.postconditions import flat, readback_value
+from ..procedures.postconditions import changed, flat, readback_value
 from .base import SkillContext, SkillStop
 from .ranker import INPUT_ROLES, has, role_of
 
@@ -294,3 +294,12 @@ async def named_file_check(ctx: SkillContext, path: str) -> tuple[bool | None, s
         if names_file(title, doc, path):
             return True, f"{where} names {name}"
     return False, f"{where} does not name {name}"
+
+
+def real_change(receipt: Receipt | None) -> str:
+    """Evidence that an act changed what the window shows ("" when not). Unlike procedures' changed(), a readback
+    without a value (selected=false, enabled=true) is no evidence."""
+    if receipt is not None and receipt.ok and not receipt.readback:
+        return changed(receipt)
+    ev = changed(receipt)
+    return "" if ev == "readback present" else ev

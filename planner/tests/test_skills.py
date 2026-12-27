@@ -561,3 +561,11 @@ def test_commit_actions_takes_only_key_commits():
     assert commit_actions(rec({"actions": [{"op": "key", "chord": "CMD+ENTER"}]})) == [{"op": "key", "chord": "CMD+ENTER"}]
     assert commit_actions(rec({"actions": [{"op": "type", "ref": "a", "text": "<notes>"}]})) == []
     assert commit_actions(rec({"tool": "snapshot", "arguments": {}})) == []
+
+
+def test_change_kinds_pair_saves_and_text_edits():
+    from grounder_planner.skills_session import change_kind
+
+    assert change_kind("save", {}) == change_kind("save_as", {"path": "x"}) == change_kind("shortcut", {"keys": "MOD+S"})
+    assert change_kind("type_into", {"text": "a"}) == change_kind("replace_text", {"text": "b"})
+    assert change_kind("press_buttons", {"labels": ["Save"]}) != change_kind("save", {})

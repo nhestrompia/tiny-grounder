@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ...procedures.postconditions import changed
+from ..common import real_change as changed
 from ..base import ALL, Attempt, Skill, SkillContext, arg
 from ..common import window_title
 
@@ -33,7 +33,7 @@ async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]
     title = window_title(ctx.last)
     if title and title != ctx.memo.get("title"):
         return True, f"window title is now {title!r}"
-    return False, "the key press reported no visible change"
+    return None, "sent; the key press shows no visible change (check its effect with a read)"
 
 
 SKILL = Skill("shortcut", "Press a key chord such as MOD+S, F2, RETURN or SPACE (MOD is CMD on the Mac, CTRL on Windows).",

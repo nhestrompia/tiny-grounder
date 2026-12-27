@@ -4,7 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from ...procedures.macros import m_click_labels
-from ...procedures.postconditions import changed, readback_value
+from ...procedures.postconditions import readback_value
+from ..common import real_change as changed
 from ..base import DESKTOP, Attempt, Skill, SkillContext, arg
 
 
@@ -14,7 +15,7 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:
     value = readback_value(ctx.last)
-    if value is not None:
+    if value:  # a display that reads back a value (a keypad's result); a bare readback flag proves nothing
         return True, f"after the last press the window reads back {value[:60]!r}"
     evidence = changed(ctx.last)
     return (True, evidence) if evidence else (False, "the presses reported no change")
