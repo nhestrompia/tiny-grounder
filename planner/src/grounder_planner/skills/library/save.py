@@ -19,7 +19,7 @@ def other_extension(goal: str, title: str, document: str) -> tuple[str, str] | N
 
     from ..common import document_name
 
-    # the document URL's file name, else the title's ("ledger.txt - Notepad", "*memo.rtf — Edited")
+    # the document URL's file name, else the title's ("memo.txt - Editor", "*memo.rtf — Edited")
     current = document_name(unquote(document).rstrip("/").rsplit("/", 1)[-1] if document else "") \
         or document_name(title.split(" \u2014 ")[0].strip())
     if not current:
