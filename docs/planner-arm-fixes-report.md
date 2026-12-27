@@ -12,7 +12,7 @@ The gauge is the one from [planner-gap-analysis.md](planner-gap-analysis.md): Ha
 | platform | tasks | before: old compact arm | round 1 (first fixes) | **final** | native Haiku (target) |
 |---|---|---|---|---|---|
 | macOS | 22 shared families | 20/43 (47%), 17.2 calls/run | 17/20 valid, 9.8 calls | **21/21 valid (100%), 10.2 calls/run** | 20/22 (91%), 8.8 calls |
-| Windows | 10 families, 30 tasks | 29/63 (46%), 22.0 calls/run | 13/30, 15.2 calls | **26/30 (87%), 8.1 calls/run** | 30/33 (91%), 14.9 calls |
+| Windows | 10 families, 30 tasks | 29/63 (46%), 22.0 calls/run | 13/30, 15.2 calls | **27/30 (90%), 8.2 calls/run** | 30/33 (91%), 14.9 calls |
 | web | 29 families, 53 tasks | 101/130 (78%), 9.3 calls/run | 38/53, 10.1 calls | **52/53 (98%), 7.5 calls/run** | 102/112 (91%), 5.2 calls |
 
 | platform | cost per run, round 1 → final | guard events (false success, wrong target, decoy touch), round 1 → final |
@@ -30,10 +30,10 @@ to its planner step.
   are 1.2× native, against 2.0× before.
 - **Web: passes the gate.** 52/53 against 48.3/53 at the native rate. The miss is `fx-booking-stop-2` (1 of 3 in the
   family). Calls are 1.4× native, against 1.8× before.
-- **Windows: below the gate by one family.** 26/30 against a native rate of 27.3/30. Three of the four misses are
-  `wpf-extract-replace`: in 7-Zip File Manager, clicking the archive row does not select it, so Extract answers "You
-  must select one or more files", and Haiku re-observes the error box. The fourth is `wpf-crew-roster-3`. It ran
-  before the folder-listing fix (0f84efd9), and its rerun is queued (see "Not yet rerun"). Calls are 0.54× native.
+- **Windows: at the native rate, not above it.** 27/30 against 27.3/30 for native Haiku (30/33 scaled), so it is
+  level rather than ahead. All three misses are `wpf-extract-replace`. In 7-Zip File Manager, clicking the archive row
+  does not select it, so Extract answers "You must select one or more files", and Haiku keeps re-observing the error
+  box. Calls are 0.55× native.
 
 Spend: $5.4 of the $10 Haiku budget ($2.7 web, $2.7 VMs).
 
@@ -77,8 +77,8 @@ Losses found while gating, each fixed with a test in `planner/tests/test_arm_fix
 
 ## Not yet rerun on the VM
 
-- `0f84efd9` (folder listing names its files): `wpf-crew-roster-3`'s rerun is queued behind the fine-tune agent's
-  Windows lock hold. crew-roster-1 and -2 passed on the fix before it (d5744404 + 60cc4329).
+- `0f84efd9` (folder listing names its files): only `wpf-crew-roster-3` was rerun on it (pass, 11 calls).
+  crew-roster-1 and -2 passed on the fixes before it (d5744404 + 60cc4329).
 - `5631e14a` (a collection's string `fields` no longer split into letters): display only, no VM rerun.
 
 ## Remaining gaps
