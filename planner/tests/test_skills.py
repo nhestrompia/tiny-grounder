@@ -496,6 +496,10 @@ def test_save_is_not_the_goal_file_when_a_conversion_renamed_it():
     assert other_extension(goal, "memo.txt", "file:///x/memo.txt") == ("memo.txt", "memo.rtf")
     assert other_extension(goal, "memo.rtf", "file:///x/memo.rtf") is None
     assert other_extension("Save memo.txt as memo.rtf too.", "memo.txt", "") is None  # the goal names both
+    # regression (E2B Windows dev g5): a Windows title carries the app name and there is no document URL
+    assert other_extension("Fix the total and save the file memo.txt.", "memo.txt - Notepad", "") is None
+    assert other_extension("Fix the total and save the file memo.txt.", "*memo.txt - Notepad", "") is None
+    assert other_extension(goal, "memo.txt - Notepad", "") == ("memo.txt", "memo.rtf")
 
 
 def test_truncated_display_text_is_refused_as_an_argument():

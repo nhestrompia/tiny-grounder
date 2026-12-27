@@ -17,8 +17,12 @@ def other_extension(goal: str, title: str, document: str) -> tuple[str, str] | N
     cedar.txt): (the document's name, the goal's name), else None."""
     from urllib.parse import unquote
 
-    current = (unquote(document).rstrip("/").rsplit("/", 1)[-1] if document else "") or title.split(" — ")[0].strip()
-    if "." not in current:
+    from ..common import document_name
+
+    # the document URL's file name, else the title's ("ledger.txt - Notepad", "*memo.rtf — Edited")
+    current = document_name(unquote(document).rstrip("/").rsplit("/", 1)[-1] if document else "") \
+        or document_name(title.split(" \u2014 ")[0].strip())
+    if not current:
         return None
     stem, ext = current.rsplit(".", 1)
     for name in FILE_TOKEN.findall(goal or ""):
