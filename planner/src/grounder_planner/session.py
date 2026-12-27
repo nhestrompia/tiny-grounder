@@ -20,7 +20,11 @@ from typing import Any
 from .client import GrounderClient, GrounderError, Receipt
 from .conventions import PROMPT_VERSION, conventions_for
 from .history import window_messages
+from .textcalls import parse_text_call
 from .platforms import detect_desktop_os, surface_label
+from .procedures import cards as proc_cards
+from .procedures.postconditions import verify as verify_macro
+from .procedures.macros import BY_NAME as MACROS_BY_NAME, MacroContext, MacroStop, describe_result, macros_for, platform_key
 from .providers.base import Provider, ProviderError, ProviderTurn, ToolCall
 
 BASE_PROMPT = (
@@ -43,14 +47,25 @@ REPEAT_NOTE = (
 )
 
 
-def system_prompt(platform: str, instructions: str = "", desktop_os: str = "", conventions: bool = False) -> str:
+PROCEDURES_NOTE = ("Planner macros: the extra tools save_file, save_as, menu_path, rename_item, copy_paste and the like "
+                   "each run a whole sub-procedure as real tiny-grounder calls and return every receipt. Prefer a "
+                   "macro when one fits the step; use the plain tools otherwise.")
+
+
+def system_prompt(platform: str, instructions: str = "", desktop_os: str = "", conventions: bool = False,
+                  cards: str = "", macros: bool = False) -> str:
     """Prompt v1 is the base prompt plus the server's instructions. Prompt v2 (conventions=True) also carries
-    tiny-grounder's platform conventions verbatim, unless the server's own instructions already contain them."""
+    tiny-grounder's platform conventions verbatim, unless the server's own instructions already contain them.
+    With procedures on, the app procedure cards (and a note on the macro tools) follow the conventions block."""
     surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
     text = BASE_PROMPT.format(surface=surface)
     conv = conventions_for(platform, desktop_os) if conventions else ""
     if conv and conv not in instructions:
         text += f"\n\ntiny-grounder conventions:\n{conv}"
+    if macros:
+        text += f"\n\n{PROCEDURES_NOTE}"
+    if cards.strip():
+        text += f"\n\nApp procedure cards:\n{cards.strip()}"
     return f"{text}\n\nServer instructions:\n{instructions.strip()}" if instructions.strip() else text
 
 
@@ -132,6 +147,9 @@ class Limits:
     conventions: bool = True  # plain arm prompt v2: add tiny-grounder's platform conventions (False = prompt v1)
     history_window: int = 0  # plain arm: keep this many latest receipts in full, stub older ones (0 = full history)
     stub_chars: int = 120
+    procedures: bool = False  # plain arm: per-app procedure cards in the prompt plus the planner-run macro tools
+    text_calls: bool = False  # plain arm: dispatch the first tool call a model wrote as text (see textcalls.py)
+    postconditions: bool = True  # with procedures: check each macro's effect and refuse done completed while unverified
 
 
 @dataclass
@@ -164,6 +182,12 @@ class SessionResult:
     rejections_by_code: dict[str, int] = field(default_factory=dict)
     auto_calls: int = 0  # compact arm: planner-initiated observations (initial, refresh, recovery)
     handback: str = ""  # compact arm: the question (ask) or reason (stop) handed back to the user
+    macro_calls: int = 0  # plain arm with procedures: macros the model called (each expands to several calls)
+    macros_verified: int = 0  # ... whose postcondition check passed
+    macros_unverified: int = 0  # ... whose check failed or found no evidence
+    done_refused: int = 0  # done completed refused because the last macro was unverified
+    done_unverified: int = 0  # done completed let through after the refusal cap, still unverified
+    text_calls: int = 0  # tool calls recovered from the model's text (limits.text_calls)
 
     @property
     def cache_hit_rate(self) -> float:
@@ -213,6 +237,9 @@ class PlannerSession:
         self.messages: list[dict[str, Any]] = []
         self.seen: dict[str, str] = {}
         self.state: tuple[str, Any] = ("", None)
+        self.card_apps: set[str] = set()  # apps whose procedure card the model has already been given
+        self.unverified = ""  # evidence of the last macro whose postcondition did not hold ("" = none pending)
+        self.last_listing: Any = None  # the latest receipt that listed refs: macros read labels (file names) from it
 
     def _gate_stops(self, where: str, turn: int) -> bool:
         if self.gate is None or not self.gate.should_stop():
@@ -230,20 +257,43 @@ class PlannerSession:
                                                 tools.values() if isinstance(tools, dict) else tools)
         return self.desktop_os
 
+    def macro_tools(self) -> list[dict[str, Any]]:
+        if not self.limits.procedures:
+            return []
+        return [m.openai() for m in macros_for(self.platform, self.resolve_desktop_os()) if m.name not in self.client.tools]
+
     def initial_messages(self) -> list[dict[str, Any]]:
         instructions = self.client.instructions if self.include_instructions else ""
-        return [{"role": "system", "content": system_prompt(self.platform, instructions, self.resolve_desktop_os(), self.limits.conventions)},
-                {"role": "user", "content": self.goal}]
+        cards = ""
+        if self.limits.procedures:
+            picked = proc_cards.cards_for_goal(self.goal, self.platform, self.resolve_desktop_os())
+            self.card_apps.update(c.app for c in picked)
+            cards = proc_cards.render(picked)
+        prompt = system_prompt(self.platform, instructions, self.resolve_desktop_os(), self.limits.conventions,
+                               cards=cards, macros=bool(self.macro_tools()))
+        return [{"role": "system", "content": prompt}, {"role": "user", "content": self.goal}]
+
+    def surface_card(self, surface: str) -> str:
+        """The procedure card of a newly seen app surface (once per app), to append to that receipt."""
+        if not self.limits.procedures or not surface:
+            return ""
+        card = proc_cards.card_for_surface(surface, self.platform, self.resolve_desktop_os())
+        if card is None or card.app in self.card_apps:
+            return ""
+        self.card_apps.add(card.app)
+        self.trace.write("card_added", app=card.app, surface=surface)
+        return f"\n\nApp procedure card (from the planner):\n{card.text}"
 
     async def run(self) -> SessionResult:
         result = SessionResult(outcome="running")
-        tools = self.client.openai_tools()
+        tools = self.client.openai_tools() + self.macro_tools()
         self.messages = self.initial_messages()
         started = time.monotonic()
         self.trace.write("session_start", goal=self.goal, platform=self.platform, desktop_os=self.resolve_desktop_os(),
                          tools=[t["function"]["name"] for t in tools], tool_schemas=tools,
                          history_window=self.limits.history_window, stub_chars=self.limits.stub_chars,
                          prompt_version=PROMPT_VERSION if self.limits.conventions else "v1",
+                         procedures=self.limits.procedures, cards=sorted(self.card_apps),
                          system_prompt=self.messages[0]["content"], limits=asdict(self.limits))
         no_call_streak = 0
         stalls = 0
@@ -264,6 +314,8 @@ class PlannerSession:
                     break
                 if result.first_step_ms is None:
                     result.first_step_ms = round((time.monotonic() - started) * 1000, 1)
+                if not turn.tool_calls and self.limits.text_calls:
+                    turn = self._recover_text_call(turn, tools, result)
                 if not turn.tool_calls:
                     no_call_streak += 1
                     if no_call_streak >= 2:
@@ -346,17 +398,42 @@ class PlannerSession:
         self.messages.append(message)
         return replace(turn, tool_calls=calls)
 
+    def _recover_text_call(self, turn: ProviderTurn, tools: list[dict[str, Any]], result: SessionResult) -> ProviderTurn:
+        schemas = {t["function"]["name"]: t["function"].get("parameters") or {} for t in tools}
+        call = parse_text_call(turn.content, schemas, call_id=f"call_{result.turns}_text")
+        if call is None:
+            return turn
+        result.text_calls += 1
+        self.trace.write("text_call", turn=result.turns, name=call.name, args=call.arguments, content=turn.content)
+        # the transcript shows the structured call in place of the text, so the model sees the format it should use
+        self.messages[-1] = {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call.id, "type": "function",
+             "function": {"name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False)}}]}
+        return replace(turn, tool_calls=[call])
+
     def _reply(self, call: ToolCall, index_id: str, content: str) -> None:
         self.messages.append({"role": "tool", "tool_call_id": index_id, "name": call.name, "content": content})
 
     async def _dispatch(self, call: ToolCall, result: SessionResult, started: float) -> str:
         call_id = call.id
+        if not call.invalid and call.name not in self.client.tools and self.limits.procedures and call.name in MACROS_BY_NAME:
+            return await self._dispatch_macro(call, result, started)
         if call.invalid or call.name not in self.client.tools:
             reason = call.invalid or f"unknown tool {call.name!r}; available: {', '.join(self.client.tools)}"
             result.invalid_calls += 1
             self.trace.write("invalid_call", turn=result.turns, name=call.name, reason=reason)
             self._reply(call, call_id, f"Invalid tool call: {reason}")
             return "invalid"
+        if call.name == "done" and self.unverified and claims_completed(call.arguments):
+            if result.done_refused < DONE_REFUSAL_CAP:
+                result.done_refused += 1
+                self.trace.write("done_refused", turn=result.turns, args=call.arguments, evidence=self.unverified)
+                self._reply(call, call_id, DONE_REFUSED.format(evidence=self.unverified))
+                return "refused"
+            result.done_unverified += 1
+            self.trace.write("done_unverified", turn=result.turns, args=call.arguments, evidence=self.unverified)
+        if call.name == "act" and self.unverified:
+            self.unverified = ""  # the model acted again: the last effect is no longer the unverified macro
         send = call
         if call.name == "screenshot" and not (self.images and getattr(self.provider, "accepts_images", False)):
             # A text-only model gets nothing from an image: read the same surface's text with ocr instead.
@@ -417,13 +494,123 @@ class PlannerSession:
                 # The first call ran before any state was known; it observed the state its receipt reports.
                 self.seen[call_key(call, receipt.state_key)] = content
             self.state = receipt.state_key
-        self._reply(call, call_id, content)
+            if receipt.ok and receipt.refs:
+                self.last_listing = receipt
+        self._reply(call, call_id, content + self.surface_card(receipt.surface))
         if receipt.done:
             result.done_called = True
             result.done_args = call.arguments
             result.answer = done_answer(receipt, call.arguments)
             return "done"
         return "ok"
+
+
+    async def _dispatch_macro(self, call: ToolCall, result: SessionResult, started: float) -> str:
+        """Expand a planner macro into real tiny-grounder calls, run them in order (stopping at the first failure)
+        and reply with every receipt. Each expanded call is counted and traced like a model call."""
+        macro = MACROS_BY_NAME[call.name]
+        problem = macro.check(call.arguments)
+        if problem or platform_key(self.platform, self.resolve_desktop_os()) not in macro.platforms:
+            reason = problem or f"{call.name} is not available on this platform"
+            result.invalid_calls += 1
+            self.trace.write("invalid_call", turn=result.turns, name=call.name, reason=reason)
+            self._reply(call, call.id, f"Invalid tool call: {reason}")
+            return "invalid"
+        key = call_key(call, self.state)
+        if key in self.seen:
+            result.repeats += 1
+            self.trace.write("repeat", turn=result.turns, name=call.name, args=call.arguments, state=list(self.state))
+            self._reply(call, call.id, REPEAT_NOTE + self.seen[key])
+            return "repeat"
+        if self._gate_stops("before_dispatch", result.turns):
+            self.trace.write("not_dispatched", turn=result.turns, name=call.name, args=call.arguments)
+            return "stopped"
+        if result.first_dispatch_ms is None:
+            result.first_dispatch_ms = round((time.monotonic() - started) * 1000, 1)
+        ran: list[tuple[str, dict[str, Any], Receipt]] = []
+        cards: list[str] = []
+
+        async def run_one(tool: str, args: dict[str, Any]) -> Receipt:
+            if self._gate_stops("before_dispatch", result.turns):
+                raise MacroStop("stopped")
+            try:
+                receipt = await self.client.call(tool, args)
+            except GrounderError as exc:
+                result.calls += 1
+                result.error_calls += 1
+                result.errors_by_code[exc.code] = result.errors_by_code.get(exc.code, 0) + 1
+                self.trace.write("call", turn=result.turns, name=tool, args=args, macro=call.name, ok=False,
+                                 error_code=exc.code, error_detail=exc.detail)
+                raise MacroStop("transport" if exc.code == "transport" else exc.code) from exc
+            result.calls += 1
+            result.receipts.append(receipt.text)
+            if not receipt.ok:
+                result.error_calls += 1
+                code = receipt.error_code or "server_error"
+                result.errors_by_code[code] = result.errors_by_code.get(code, 0) + 1
+            self.trace.write("call", turn=result.turns, name=tool, args=args, macro=call.name, ok=receipt.ok,
+                             kind=receipt.kind, surface=receipt.surface, revision=receipt.revision,
+                             error_code=receipt.error_code, partial=receipt.partial, refs=len(receipt.refs),
+                             elapsed_ms=round(receipt.elapsed_ms, 1), done=receipt.done, receipt=receipt.text)
+            if receipt.surface:
+                self.state = receipt.state_key
+                if receipt.ok and receipt.refs:
+                    self.last_listing = receipt
+                card = self.surface_card(receipt.surface)
+                if card:
+                    cards.append(card)
+            ran.append((tool, args, receipt))
+            return receipt
+
+        ctx = MacroContext(platform_key(self.platform, self.resolve_desktop_os()), run_one, last=self.last_listing, settle_wait=2.0)
+        error = ""
+        verified: bool | None = None
+        evidence = ""
+        result.macro_calls += 1
+        try:
+            await macro.run(ctx, dict(call.arguments))
+        except MacroStop as exc:
+            error = str(exc) or "error"
+        if not error and self.limits.postconditions:
+            try:
+                verified, evidence = await verify_macro(call.name, ctx, dict(call.arguments))
+            except MacroStop as exc:  # the check's own call hit a transport fault or the stop gate
+                error = str(exc) or "error"
+        if not self.limits.postconditions:
+            pass  # ablation: no checks and no done gate
+        elif error:
+            self.unverified = f"{call.name} stopped at an error ({error})"
+        elif verified is True:
+            result.macros_verified += 1
+            self.unverified = ""
+        elif verified is False:
+            result.macros_unverified += 1
+            self.unverified = f"{call.name}: {evidence}"
+        self.trace.write("macro", turn=result.turns, name=call.name, args=call.arguments, calls=len(ran), error=error,
+                         notes=ctx.notes, verified=verified, evidence=evidence)
+        content = truncate(describe_result(call.name, ran, ctx.notes, error, verified=verified, evidence=evidence),
+                           self.limits.result_chars) + "".join(cards)
+        self.seen[key] = content
+        self._reply(call, call.id, content)
+        if error == "transport":
+            return "fatal"
+        if error == "stopped":
+            return "stopped"
+        return "error" if error else "ok"
+
+
+DONE_REFUSAL_CAP = 2
+DONE_REFUSED = ("done was not sent: the last macro's result is not verified ({evidence}). Check the app with a read "
+                "(find, snapshot, read_text) or redo the step, then call done; if the goal cannot be met, call done "
+                "with blocked or not_found.")
+
+
+def claims_completed(args: dict[str, Any]) -> bool:
+    """A done that claims the goal is met by an action (not an answer, a refusal or a not-found)."""
+    res = args.get("result") if isinstance(args.get("result"), dict) else args
+    if not isinstance(res, dict):
+        return True
+    return not ({"answered", "answer", "blocked", "not_found"} & set(res))
 
 
 def done_answer(receipt: Receipt, args: dict[str, Any]) -> Any:

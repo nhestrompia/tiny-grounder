@@ -78,6 +78,9 @@ class PlannerConfig:
     conventions: bool = True  # plain arm prompt v2: tiny-grounder's platform conventions verbatim (False = prompt v1)
     history_window: int = 0  # plain arm: latest receipts kept in full; older ones cut to stub_chars (0 = all)
     stub_chars: int = 120
+    procedures: bool = False  # plain arm: app procedure cards in the prompt plus the planner-run macro tools
+    postconditions: bool = True  # with procedures: macro postcondition checks and the done gate
+    text_calls: bool = False  # plain arm: dispatch the first tool call the model wrote as text
     # mode "cascade": rules, a goal-met verifier, a next-tool router and model-filled arguments (cascade.py).
     # verifier/router: an exported ONNX model directory, "llama:<base_url>" (label log-probabilities on a
     # llama-server; empty base_url = runtime.base_url), or "" (no verifier; the model picks the tool).
