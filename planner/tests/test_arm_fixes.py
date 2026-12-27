@@ -534,3 +534,17 @@ async def test_a_macos_window_title_that_is_no_app_opens_as_a_window_of_the_app_
     assert server["calls"] == [{"app": "harbor-source"}, {"window": "Finder::harbor-source"}]
     assert session.cstate.surface == "ax-finder-harbor-source"
     assert "harbor-source file.txt" in provider.prompts[1][1]["content"]
+
+
+def test_an_edit_into_a_document_pane_reads_the_file_back_and_ends_the_ocr_hint():
+    from types import SimpleNamespace
+    st = CompactState("Task: Replace the line ACCESS CODE: ??? in gate.txt with ACCESS CODE: S8, then save.", "desktop")
+    st.desktop_os, st.surface = "windows", "uia-7"
+    st.title = "C:\\tg\\gate.txt - Notepad++ [Administrator]"
+    st.add_ocr_facts("uia-7", {"lines": ['"ACCESS :" @115.5,129', '"ss-AY-S6771" @213.5,129.5']})
+    assert "The goal's line" in st.render()
+    receipt = parse_receipt("act", json.dumps({"surface": "uia-7", "revision": 7, "kind": "act", "data": {"steps": [
+        {"op": "key", "focus_readback": {"role": "pane", "name": "Gate log\r\nACCESS CODE: S8\r\n"}}]}}))
+    CompactSession._pane_text_facts(SimpleNamespace(cstate=st), receipt)
+    text = st.render()
+    assert "gate.txt line 2: ACCESS CODE: S8" in text and "The goal's line" not in text

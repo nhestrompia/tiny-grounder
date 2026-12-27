@@ -481,7 +481,22 @@ class CompactSession(PlannerSession):
             label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
             state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt), label)
 
-    async def _undo_doubled_typing(self, call: Call, data: dict[str, Any], result: SessionResult, started: float) -> None:
+    def _pane_text_facts(self, receipt: Receipt) -> None:
+        """An act that typed into a document pane (Notepad++) reads the whole document back: its lines become the
+        file's facts, the true text that OCR garbles ("ss-AY-S6771" for S8-AY-5677 made Haiku redo a done edit)."""
+        data = receipt.data if isinstance(receipt.data, dict) else {}
+        steps = data.get("steps") if isinstance(data.get("steps"), list) else []
+        back = next((s["focus_readback"] for s in reversed(steps) if isinstance(s, dict)
+                     and isinstance(s.get("focus_readback"), dict)), None)
+        name = str((back or {}).get("name") or "")
+        if not back or norm(str(back.get("role") or "")) not in ("pane", "document", "edit") or "\n" not in name:
+            return
+        state = self.cstate
+        label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
+        state.add_text_facts(receipt.surface or state.surface, name, label)
+
+    async def _undo_doubled_typing(self, call: Call, data: dict[str, Any], result: SessionResult,
+                                   started: float) -> Receipt | None:
         """uia types into a Scintilla pane (Notepad++) twice: Unicode input lands and the key fallback repeats it (every
         ref-less type in the code-transfer traces read back "ACCESS CODE: S8ACCESS CODE: S8"). When the readback shows
         the text doubled and only a save follows, delete the second copy with BACKSPACE and save again."""
@@ -511,8 +526,9 @@ class CompactSession(PlannerSession):
                                                      + (" and saved again" if saves else "")
                                               if n == len(batches) - 1 else "delete the doubled text")
                 if fixed is None or not fixed.ok:
-                    return
-            return
+                    return None
+            return fixed
+        return None
 
     async def _auto_call(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, reason: str) -> Receipt | None:
         result.auto_calls += 1
@@ -864,7 +880,8 @@ class CompactSession(PlannerSession):
             else:
                 refresh = navigated or len(actionable) < 3
             if self.platform == "desktop" and state.desktop_os == "windows":
-                await self._undo_doubled_typing(call, data, result, started)
+                fixed = await self._undo_doubled_typing(call, data, result, started)
+                self._pane_text_facts(fixed if fixed is not None else receipt)
             opened = [w for w in data.get("windows_opened") or [] if isinstance(w, dict) and w.get("active")
                       and w.get("surface") and w.get("surface") != state.surface] \
                 if isinstance(data.get("windows_opened"), list) else []

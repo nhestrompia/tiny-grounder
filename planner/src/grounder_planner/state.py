@@ -1050,6 +1050,8 @@ class CompactState:
         read the line, then went back and forth between the windows re-checking instead of editing (code-transfer)."""
         if self.platform != "desktop" or self.desktop_os != "windows":
             return ""
+        if any(k[0] == "readtext" and k[1] == self.surface and k[2] != "ocr" for k in self.elements):
+            return ""  # the window's real text is in the facts (read_text or an edit's readback): no OCR recipe
         goal = re.sub(r"[^a-z0-9]", "", goal_core(self.goal).lower())
         best = None
         for key, el in self.elements.items():
@@ -1096,7 +1098,10 @@ class CompactState:
         return len(out)
 
     def add_text_facts(self, surface: str, text: str, source: str = "text") -> int:
-        """Lines of text read from an editor (read_text) as facts the model can cite."""
+        """Lines of text read from an editor (read_text) as facts the model can cite. A re-read replaces the lines
+        read before from the same source."""
+        for key in [k for k in self.elements if k[0] == "readtext" and k[1] == surface and k[2] == source]:
+            self._drop(key)
         n = 0
         for i, line in enumerate(str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")):
             if line.strip() and n < 40:
