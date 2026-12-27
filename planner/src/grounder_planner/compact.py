@@ -1096,11 +1096,24 @@ class CompactSession(PlannerSession):
 
         if "snapshot" in self.client.tools:
             await auto("snapshot", {"budget": 1500}, f"list {dest_folders[-1]}")
-        # the command bar's Paste works whatever has focus; CTRL+V after typing a path can land in the address bar
-        tries = [{"op": "click", "ref": ref} for ref in [paste_button()] if ref] + [{"op": "key", "chord": "CTRL+V"}]
+        if not paste_button() and "find" in self.client.tools:
+            # the command bar is often among a snapshot's omitted controls: look the button up by name
+            await auto("find", {"text": "Paste", "k": 4}, "find the command bar's Paste button")
+
+        def items_view_ref() -> str:
+            return next((el.ref for el in state.elements.values() if el.surface == state.surface and not el.is_fact
+                         and el.ref and norm(el.name) == "items view"), "")
+
+        # the command bar's Paste works whatever has focus; CTRL+V after typing a path can land in the address bar,
+        # and in an empty folder on its "This folder is empty." text (copy-into: nothing pasted), so the view is
+        # clicked first
+        view = items_view_ref()
+        tries: list[dict[str, Any]] = [{"action": {"op": "click", "ref": ref}} for ref in [paste_button()] if ref]
+        tries.append({"actions": [{"op": "click", "ref": view}, {"op": "key", "chord": "CTRL+V"}]} if view
+                     else {"action": {"op": "key", "chord": "CTRL+V"}})
         listed: bool | None = None
         for step in tries:
-            paste = await auto("act", {"action": step}, f"paste {name}")
+            paste = await auto("act", step, f"paste {name}")
             if paste is None or not paste.ok:
                 continue
             listed = await listed_here()

@@ -3,6 +3,7 @@ subfolder level only, and the address bar (CTRL+L, type, ENTER) goes to any fold
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -11,6 +12,9 @@ app = FastMCP("fake-explorer", instructions="Fake Explorer for arm tests. Finish
 ROOT = "C:\\work"
 TREE: dict[str, list[str]] = {ROOT: ["onyx-summary.txt", "reports"], ROOT + "\\reports": ["2024"],
                               ROOT + "\\reports\\2024": ["November"], ROOT + "\\reports\\2024\\November": []}
+# --empty: the command bar's Paste is omitted from snapshots (find lists it, and its click pastes), and CTRL+V pastes
+# only when the act clicked the Items View first (in an empty folder the focus sits on "This folder is empty.")
+EMPTY = "--empty" in sys.argv
 STATE: dict[str, Any] = {"revision": 1, "folder": ROOT, "selected": [], "clipboard": [], "address": None, "calls": []}
 
 
@@ -24,7 +28,8 @@ def env(kind: str, data: dict) -> str:
 def listing() -> dict:
     return {"collections": [{"name": "Items View", "handle": "C2", "kind": "list", "fields": ["Name"],
                              "coverage": {"seen": len(TREE[STATE["folder"]]), "complete": True}}],
-            "other_controls": [{"ref": "u01:02q", "role": "button", "label": "Paste"}],
+            "other_controls": [{"ref": "u01:03f", "role": "other", "label": "Items View"}] if EMPTY
+            else [{"ref": "u01:02q", "role": "button", "label": "Paste"}],
             "windows": [{"surface": "uia-5", "title": "Explorer", "active": True, "path": STATE["folder"]}]}
 
 
@@ -61,12 +66,21 @@ def act(action: dict | None = None, actions: list[dict] | None = None) -> str:
                 STATE["revision"] += 1
             STATE["address"] = None
         elif op == "key" and step["chord"] == "CTRL+V":
+            if EMPTY and not any(s.get("ref") == "u01:03f" for s in steps):
+                continue
             TREE[STATE["folder"]] += [n for _, n in STATE["clipboard"]]
             STATE["revision"] += 1
         elif op == "copy_files":
             return json.dumps({"surface": "uia-5", "revision": STATE["revision"], "error": {
                 "code": "not_found", "detail": f"the destination folder '{step['destination']}' is not in the view"}})
     return env("act", {"status": "settled", "changed": ["page content changed"]})
+
+
+if EMPTY:
+    @app.tool(description="Find.")
+    def find(text: str, k: int = 8, surface: str | None = None) -> str:
+        hits = [{"type": "control", "ref": "u01:02q", "role": "button", "text": "Paste"}] if text == "Paste" else []
+        return env("find", {"status": "ok" if hits else "absent", "matches": hits})
 
 
 @app.tool(description="Finish.")

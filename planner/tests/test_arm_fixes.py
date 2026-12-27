@@ -267,7 +267,8 @@ def test_an_aggregate_read_reports_its_value_not_one_row():
     assert detail == "result count_rows=5 over 5 matching rows, seen 21 complete" and "1 rows" not in detail
 
 
-async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path):
+@pytest.mark.parametrize("mode", [[], ["--empty"]])
+async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path, mode):
     sent = []
 
     def copy(messages):  # one decision, aimed at the file item the state lists
@@ -282,7 +283,7 @@ async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path)
     turns = [{"op": "query", "query": {"collection": "C2"}, "reason": "list the files"}, copy,
              {"op": "finish", "tag": "completed", "answer": None, "evidence": [], "reason": "copied"}]
     provider = FakeProvider(turns)
-    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py")]) as client:
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py"), *mode]) as client:
         session = CompactSession(client, provider, "Task: copy onyx-summary.txt into reports, then 2024, then November.",
                                  "desktop", Limits(max_turns=6), Trace(tmp_path / "t.jsonl"), desktop_os="windows")
         result = await session.run()
