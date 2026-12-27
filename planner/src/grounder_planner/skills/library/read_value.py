@@ -1,12 +1,17 @@
 """read_value: read what a document, field or page section says, as evidence for an answer."""
 from __future__ import annotations
 
+import re
+
 import json
 from typing import Any
 
 from ...procedures.macros import elem_label, elements_of, norm_label
 from ..base import ALL, EVIDENCE_CHARS, Attempt, Skill, SkillContext, SkillStop, arg
 from ..common import data_of, editor, lines_of, read_text, select_tab, window_title
+
+
+FILE_NAME = re.compile(r"^[\w .-]+\.[A-Za-z0-9]{1,5}$")
 
 
 def match_lines(receipt: Any, query: str, cap: int = 12) -> list[str]:
@@ -59,6 +64,9 @@ def page_text(receipt: Any, cap: int = EVIDENCE_CHARS) -> str:
 
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     query, target = a.get("query"), a.get("target")
+    if query and not ctx.web and FILE_NAME.match(query.strip()):
+        # a file's name as the query finds only its tab and title: the reader wants the document itself
+        target, query = target or query, None
     if query:
         receipt = await ctx.run("find", {"text": query, "k": 12}, stop_on_error=False)
         found = match_lines(receipt, query) if receipt.ok else []

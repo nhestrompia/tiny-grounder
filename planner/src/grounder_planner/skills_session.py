@@ -150,6 +150,16 @@ def change_kind(name: str, args: dict[str, Any]) -> str:
     return CHANGE_KINDS.get(name, name + ":" + json.dumps({k: v for k, v in args.items() if v is not None}, sort_keys=True))
 
 
+def answer_core(answer: str, supported: Any) -> str:
+    """The single supported value inside a sentence answer: a quoted part, the text after "is"/":", or a number."""
+    cands: list[str] = re.findall(r"[\"'\u201c\u2018]([^\"'\u201d\u2019]{1,80})[\"'\u201d\u2019]", answer)
+    for m in re.finditer(r"(?:\bis|\bare|\bwas|:)\s+(.+?)\s*[.!]?\s*$", answer):
+        cands.append(m.group(1).strip())
+    cands += re.findall(r"-?\d+(?:[.,]\d+)*", answer)
+    found = list(dict.fromkeys(c for c in cands if c and c != answer and supported(c)))
+    return found[0] if len(found) == 1 or (found and all(f in found[0] for f in found[1:])) else ""
+
+
 def pin_front(args: dict[str, Any], surface: str) -> dict[str, Any]:
     """Ref-less actions of an act call aimed at ``surface`` (the window open() just brought forward)."""
     acts = args.get("actions")
@@ -523,12 +533,17 @@ class SkillsSession(PlannerSession):
 
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
         status = args["status"]
-        if (status == "completed" and isinstance(args.get("answer"), str) and args["answer"].strip()
-                and QUESTION.search(self.goal)):
-            # a completion that carries a value read on screen is an answer (small models pick "completed" for
-            # questions); a filler note ("Message sent") stays a completion
-            evidence = [t for r in self.history for t in r.texts]
-            if answer_support(args["answer"], result.receipts, evidence):
+        evidence = [t for r in self.history for t in r.texts]
+        if isinstance(args.get("answer"), str) and args["answer"].strip() and (status == "answered" or QUESTION.search(self.goal)):
+            if not answer_support(args["answer"], result.receipts, evidence):
+                # a sentence around the value ("The port ... is 6570."): the one part of it that was read
+                core = answer_core(args["answer"], lambda c: bool(answer_support(c, result.receipts, evidence)))
+                if core:
+                    self.trace.write("answer_core", answer=args["answer"], core=core)
+                    args = {**args, "answer": core}
+            if status == "completed" and answer_support(args["answer"], result.receipts, evidence):
+                # a completion that carries a value read on screen is an answer (small models pick "completed"
+                # for questions); a filler note ("Message sent") stays a completion
                 status = "answered"
                 self.trace.write("completed_as_answer", answer=args["answer"])
         if status == "completed":
