@@ -50,10 +50,19 @@ def pick_editor(elements: list[dict[str, Any]]) -> dict[str, Any] | None:
     return max(editors, key=lambda e: len(str(e.get("value") or "")))
 
 
+DOC_WORDS = re.compile(r"^\s*(?:the\s+)?(?:open\s+|main\s+)?(?:document|editor|text\s*(?:area|view|editor)?|body|"
+                       r"page|note|content)(?:\s+(?:body|area|text|window))?\s*$", re.I)
+
+
 async def editor(ctx: SkillContext, target: str | None) -> dict[str, Any] | None:
     """The element a text skill writes to: the named field, else the main editor (None: type at the focus)."""
     if target:
-        return await ctx.resolve(target, "field")
+        try:
+            return await ctx.resolve(target, "field")
+        except SkillStop as stop:
+            # "document", "the editor", "text area": a generic name for the open document's editor, not a label
+            if stop.code != "not_found" or not DOC_WORDS.search(target):
+                raise
     found = pick_editor(elements_of(ctx.last)) if ctx.last is not None else None
     if found is None:
         snap = await ctx.run("snapshot", {}, stop_on_error=False)
