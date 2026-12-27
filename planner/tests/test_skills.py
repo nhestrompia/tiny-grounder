@@ -662,3 +662,10 @@ def test_row_filters_keep_the_end_the_goal_or_pattern_names():
         mode = pattern_mode(raw, given, goal if raw == ".csv" else "")
         assert [r for r in rows if matches(r, literal(raw), mode)] == ["name: a.csv | size: 10"], raw
     assert pattern_mode(".csv", "contains", "list the csv files") == "contains"
+
+
+def test_date_fields_take_dates_not_phrases():
+    from grounder_planner.skills.library.type_into import DATE_TEXT, date_field
+    assert date_field({"role": "textbox", "label": "Add Date"}) and not date_field({"role": "textbox", "label": "Notes"})
+    assert not DATE_TEXT.search("two days from today") and DATE_TEXT.search("12/29/2026")
+    assert DATE_TEXT.search("December 29, 2026") and DATE_TEXT.search("tomorrow")

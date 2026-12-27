@@ -1,15 +1,32 @@
 """type_into: type exact text into a named field (search box, form field, name field), replacing what it holds."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from ...procedures.macros import elem_label
 from ..base import ALL, Attempt, Skill, SkillContext, arg
 from ..common import contains_text, editor, field_value, read_text, same_text
 from ..guards import check_overwrite, wrong_document
 
 
+DATE_FIELD = re.compile(r"\b(?:date|due|deadline|day|today|tomorrow|yesterday|time|alarm)\b|^\d{1,4}[/.-]\d{1,2}", re.I)
+DATE_TEXT = re.compile(r"\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
+                       r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|^(?:today|tomorrow)$", re.I)
+
+
+def date_field(el: dict[str, Any] | None) -> bool:
+    if el is None:
+        return False
+    role = str(el.get("role") or "").casefold()
+    return "date" in role or "time" in role or bool(DATE_FIELD.search(f"{el.get('label') or ''} {el.get('value') or ''}"))
+
+
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     el = await editor(ctx, a.get("target")) if a.get("target") else None
+    if date_field(el) and not DATE_TEXT.search(a["text"].strip()):
+        ctx.fail("not_a_date", f"{elem_label(el)!r} is a date/time field; type a date (e.g. 12/29/2026 or "
+                 "December 29, 2026), computed from the goal's dates, not a phrase", final=True)
     replace = a.get("replace", True)
     if el is not None and replace and len(str(el.get("value") or "").splitlines()) >= 2:
         check_overwrite(ctx, str(el.get("value") or ""), a["text"])
