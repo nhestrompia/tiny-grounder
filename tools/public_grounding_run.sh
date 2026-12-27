@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline public-grounding study: stock E2B and three LoRA arms (public share 0%, 20%, 40%), equal step budgets.
+# Offline public-grounding study: stock E2B and LoRA arms at public shares SHARES (default 0% and 30%), equal steps.
 #
 #   MLX_PY=<venv with mlx_lm>/bin/python TRAINER=<planner/finetune/train_mlx.py> tools/public_grounding_run.sh
 #
@@ -67,14 +67,14 @@ train() {  # share-tag
 
 evaluate stock "" "$EVAL/native-valid-act-ref.jsonl" native-act-ref
 evaluate stock "" "$EVAL/public-eval.jsonl" public
-for share in 00 20 40; do
+for share in ${SHARES:-00 30}; do
   [ -s "$OUT/mix-$share/train.jsonl" ] || uv run python -m tools.public_grounding_convert mix --share "0.$share" --out "$OUT/mix-$share"
   train "$share"
   evaluate "pg$share" "$OUT/train/e2b-pg$share" "$EVAL/native-valid-act-ref.jsonl" native-act-ref
   evaluate "pg$share" "$OUT/train/e2b-pg$share" "$EVAL/public-eval.jsonl" public
 done
-if [ "${FULL_NATIVE:-1}" = 1 ]; then
-  for arm in stock pg00 pg20 pg40; do
+if [ "${FULL_NATIVE:-0}" = 1 ]; then
+  for arm in stock $(for s in ${SHARES:-00 30}; do echo pg$s; done); do
     adapter=""
     [ "$arm" != stock ] && adapter=$OUT/train/e2b-$arm
     evaluate "$arm" "$adapter" runs/planner-sft/native-v1/valid.jsonl native-full
