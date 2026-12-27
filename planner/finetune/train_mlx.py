@@ -146,7 +146,8 @@ def main() -> int:
         raise MemoryCritical(f"host memory pressure level {pressure_level()} >= {abort_at}; not starting")
     model, tok = load(cfg["base"])  # for QLoRA, a 4-bit MLX copy of the base (prepare_base.sh); LoRA stays bf16
     train_set, train_stats = load_rows(Path(cfg["data"]) / "train.jsonl", tok, cfg["max_seq_length"])
-    val_set, val_stats = load_rows(Path(cfg["data"]) / "valid.jsonl", tok, cfg["max_seq_length"])
+    # val_file: a fixed validation file (e.g. valid-cap25.jsonl) scored in full each eval, so losses compare across evals
+    val_set, val_stats = load_rows(Path(cfg["data"]) / cfg.get("val_file", "valid.jsonl"), tok, cfg["max_seq_length"])
     print(json.dumps({"train": train_stats, "valid": val_stats}), flush=True)
     model.freeze()
     linear_to_lora_layers(model, cfg["lora_layers"], {"rank": cfg["rank"], "scale": cfg["scale"], "dropout": cfg["dropout"],

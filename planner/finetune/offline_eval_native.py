@@ -38,7 +38,32 @@ def norm(v: Any) -> Any:
     return v
 
 
+GEMMA_STR = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.S)
+JSON_STR = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+
+def parse_gemma_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    """Gemma 4: <|tool_call>call:NAME{key:value,...}<tool_call|>, strings quoted as <|"|>...<|"|>, keys bare."""
+    m = re.search(r"<\|tool_call>\s*call:([\w.-]+)\s*(\{.*?\})\s*<tool_call\|>", text, re.S)
+    if not m:
+        return None
+    body = GEMMA_STR.sub(lambda g: json.dumps(g.group(1)), m.group(2))
+    out, last = [], 0
+    for sm in JSON_STR.finditer(body):  # quote bare keys only outside string literals
+        out.append(re.sub(r"([{,]\s*)([A-Za-z_][\w-]*)\s*:", r'\1"\2":', body[last:sm.start()]))
+        out.append(sm.group(0))
+        last = sm.end()
+    out.append(re.sub(r"([{,]\s*)([A-Za-z_][\w-]*)\s*:", r'\1"\2":', body[last:]))
+    try:
+        args = json.loads("".join(out))
+    except json.JSONDecodeError:
+        return m.group(1), {}
+    return m.group(1), args if isinstance(args, dict) else {}
+
+
 def parse_text_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    if "<|tool_call>" in text:
+        return parse_gemma_call(text)
     m = re.search(r"<function=([\w.-]+)>(.*?)</function>", text, re.S)
     if m:
         args: dict[str, Any] = {}
