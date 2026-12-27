@@ -1,0 +1,41 @@
+# Step 4 round 1: Gemma 4 E2B + QLoRA on compact decisions (planner/finetune/configs/e2b-r1.json), fused, GGUF Q4_0.
+# Local artifact, never uploaded: build it with docs/planner-finetune-report.md (Reproduce). Same arm, runtime and sampling as compact-e2b.toml.
+name = "compact-e2b-ft1"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "google/gemma-4-E2B-it"
+revision = "4adf15748de9e1a0097b6274cee9c15836c41c37"
+file = "e2b-r1-Q4_0.gguf"
+path = "runs/planner-ft/gguf/e2b-r1-Q4_0.gguf"
+sha256 = "332a8af6f9859d08d45d739a05f0ec77eeaa185a83fc147ba47369d69bb74510"
+quant = "Q4_0"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 32768
+gpu_layers = 99
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+arm = "compact"
+max_elements = 40
+
+[server]
+profile = "small"
