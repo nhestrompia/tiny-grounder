@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import io
 import json
 import os
 import re
@@ -365,7 +366,7 @@ def parse_claude(stdout: str) -> dict[str, Any]:
     no_usage = True
     limited = False
     per_message: dict[str, dict[str, int]] = {}
-    for line in stdout.splitlines():
+    for line in io.StringIO(stdout):
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
@@ -441,7 +442,7 @@ def parse_codex(stdout: str) -> dict[str, Any]:
     tokens = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
               "reasoning_output_tokens": 0}
     turns, tools, error = 0, set(), ""
-    for line in stdout.splitlines():
+    for line in io.StringIO(stdout):
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
@@ -487,7 +488,7 @@ def run_overhead(summary, calls, wall):
 def server_ready_at(server_log: Path) -> float | None:
     """Epoch time at which the MCP server had finished startup and registered its tools."""
     try:
-        lines = server_log.read_text(encoding="utf-8").splitlines()
+        lines = server_log.read_text(encoding="utf-8").split("\n")
     except OSError:
         return None
     for line in lines:
@@ -503,7 +504,7 @@ def read_server_log(path: Path) -> tuple[dict[str, Any] | None, list[dict[str, A
     """(summary or None, call events) of a server log."""
     summary, calls = None, []
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").split("\n"):
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
@@ -534,7 +535,7 @@ def kill_group(proc: subprocess.Popen) -> None:
 
 def server_log_has_summary(server_log: Path) -> bool:
     try:
-        lines = server_log.read_text().splitlines()
+        lines = server_log.read_text(encoding="utf-8").split("\n")
     except OSError:
         return False
     for line in lines:

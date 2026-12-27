@@ -559,7 +559,7 @@ def cmd_score(args: argparse.Namespace) -> None:
         # reusable run stem cannot prove what happened during this launch.
         has_har = not launch_id and har.is_file()
         if net.is_file():
-            entries = [json.loads(x) for x in net.read_text().splitlines() if x.strip()]
+            entries = [json.loads(x) for x in net.read_text(encoding="utf-8").split("\n") if x.strip()]
             has_har = bool(entries)
             if has_har:
                 atomic_write_text(har, json.dumps({"log": {
@@ -585,7 +585,7 @@ def cmd_score(args: argparse.Namespace) -> None:
         raise SystemExit(f"official WebArena evaluator failed with exit {out.returncode}")
     expected = {job["run"] for job in jobs}
     seen = set()
-    for line in out.stdout.splitlines():
+    for line in out.stdout.split("\n"):
         if line.lstrip().startswith("{"):
             r = json.loads(line)
             run = r.get("run")

@@ -560,6 +560,34 @@ def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
     assert calls == ["System Settings"] * 3
 
 
+@pytest.mark.parametrize(("app", "ready_at", "expected"), [
+    ("System Settings", 25, True),
+    ("System Settings", 120, False),
+    ("TextEdit", 25, False),
+])
+def test_prelaunch_window_wait_is_bounded(monkeypatch, app, ready_at, expected) -> None:
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def dump(name):
+        if elapsed < ready_at:
+            raise RuntimeError("no accessible window")
+        return {"elements": []}
+
+    monkeypatch.setattr(remote.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(remote.time, "sleep", advance)
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: None)
+    monkeypatch.setattr(remote, "axdump", dump)
+    ok, message = remote.ui_ready({"app": app})
+    assert ok is expected
+    assert elapsed <= (40 if app == "System Settings" else 3)
+    if not ok:
+        assert "no accessible window" in message
+
+
 def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None:
     quits = []
     inspections = []

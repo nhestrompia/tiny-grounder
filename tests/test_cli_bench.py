@@ -25,6 +25,25 @@ FIXTURES = Path(__file__).parent / "fixtures" / "demo"
 CHECK = {"url_contains": "install.html"}
 
 
+def test_jsonl_keeps_unicode_separators_inside_events(tmp_path):
+    value = "one\u2028two\u2029three\u0085four"
+
+    def stream(*events):
+        return "".join(json.dumps(event, ensure_ascii=False) + "\r\n" for event in events)
+
+    path = tmp_path / "server.jsonl"
+    call = {"type": "call", "text": value}
+    summary = {"type": "summary", "answer": value}
+    path.write_bytes(stream({"type": "ready", "wall_time": 1, "note": value}, call, summary).encode())
+    assert cli_bench.server_ready_at(path) == 1
+    assert cli_bench.read_server_log(path) == (summary, [call])
+    assert cli_bench.server_log_has_summary(path)
+    result = {"type": "tool_result", "content": value}
+    user = {"type": "user", "message": {"content": [result]}}
+    assert cli_bench.parse_claude(stream(user))["model_visible_chars"] == len(value)
+    assert cli_bench.parse_codex(stream({"type": "error", "message": value}))["agent_error"] == value
+
+
 @pytest.fixture(scope="module")
 def site() -> str:
     class Quiet(http.server.SimpleHTTPRequestHandler):

@@ -81,7 +81,7 @@ def read_scores(path: str | Path) -> dict[str, dict[str, Any]]:
     scores: dict[str, dict[str, Any]] = {}
     duplicates: list[str] = []
     score_path = Path(path)
-    for line_number, line in enumerate(score_path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(score_path.read_text(encoding="utf-8").split("\n"), 1):
         if not line.strip():
             continue
         try:
