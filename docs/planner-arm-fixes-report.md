@@ -49,10 +49,27 @@ a model turn's state reports "screenshot attached for your next turn".
 | Windows | 30 | 3 | 1 (wpf-code-transfer-2; both wpf-extract-replace runs failed) | 26 of 27 passes |
 | web | 53 | 0 | — | 52 of 52 passes |
 
-The 16 macOS passes made without an image are the floor we know for a text-only model on this arm, and they are
-below the native rate (20/22). The other 5 passes may or may not have needed the image. Before the Mac result is
-read as a text-only gauge, rerun those 5 with images turned off (they would get OCR text, as the plain arm does).
-Windows (26 of 30 with no image) and web (52 of 53, none used an image) are not affected in practice.
+**Text-only Mac rerun.** The 5 macOS tasks that used an image were rerun twice each with `planner.compact_images =
+false` (config `compact-haiku-text`; screenshot is not offered, OCR stays), one task per Mac lock hold, $0.19:
+
+| task | with images | text-only, 2 attempts |
+|---|---|---|
+| clock-create-alarm | pass | 1/2 |
+| finder-copy-three-windows | pass | 2/2 |
+| libreoffice-writer-save-odt | pass | 1/2 |
+| preview-arrow-markup | pass | 0/2 (red markup pixels 204 and 387; the checker wants a drawn arrow) |
+| textedit-open-read | pass | 1/2 (the miss answered the first line plus the decoy second line) |
+
+| macOS gate (21 valid tasks) | pass per attempt | calls/run |
+|---|---|---|
+| compact Haiku with images | 21/21 (100%) | 10.2 |
+| **compact Haiku, text-only** (16 image-free passes + the 5 tasks at their text-only rate) | **18.5/21 (88%)** | 9.7 |
+| native Haiku | 20/22 (91%) | 8.8 |
+
+Text-only, the Mac arm is just under the native rate (88% against 91%), and preview-arrow-markup is the one task it
+cannot do without an image. The 10 text-only attempts had no guard events: no false success, wrong target or decoy
+touch. Windows (26 of 27 passes made with no image) and web (52 of 52, none used an image) are not affected in
+practice.
 
 The plain arm stays screenshot → OCR whatever the provider. It sends images only when `planner.plain_images = true`
 (default false), so its recorded training data is unchanged.
