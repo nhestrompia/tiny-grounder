@@ -652,3 +652,13 @@ def test_clean_turns_placeholders_into_null():
     rr = load().get("read_rows")
     assert rr.clean({"collection": "Items", "match": ".csv", "and_match": "true", "linked": "false", "mode": "contains"}) \
         == {"collection": "Items", "match": ".csv", "and_match": None, "linked": None, "mode": "contains"}
+
+
+def test_row_filters_keep_the_end_the_goal_or_pattern_names():
+    from grounder_planner.skills.library.read_rows import literal, matches, pattern_mode
+    rows = ["name: a.csv | size: 10", "name: b.csv.bak | size: 8", "name: c.txt | size: 3"]
+    goal = "Count the files whose names end in .csv and report the count."
+    for raw, given in ((".*\\.csv$", "contains"), ("*.csv", "contains"), (".csv", "contains")):
+        mode = pattern_mode(raw, given, goal if raw == ".csv" else "")
+        assert [r for r in rows if matches(r, literal(raw), mode)] == ["name: a.csv | size: 10"], raw
+    assert pattern_mode(".csv", "contains", "list the csv files") == "contains"

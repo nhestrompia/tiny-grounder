@@ -80,6 +80,23 @@ def literal(needle: str) -> str:
     return out.replace("\\.", ".").replace("\\", "")
 
 
+def pattern_mode(raw: str, given: str, goal: str) -> str:
+    """The match mode a pattern or the goal implies: an anchored or glob pattern (".*\\.csv$", "*.csv", "^Open")
+    keeps its anchor, and "contains" for a text the goal says names "end in" / "start with" takes that end."""
+    text = literal(raw)
+    if raw.strip().endswith("$") or re.match(r"^\s*(?:\.\*|\*)", raw) and not re.search(r"(?:\.\*|\*)\s*$", raw):
+        return "ends_with"
+    if raw.strip().startswith("^") or re.search(r"(?:\.\*|\*)\s*$", raw) and not re.match(r"^\s*(?:\.\*|\*)", raw):
+        return "starts_with"
+    if given == "contains" and text:
+        t = re.escape(text.strip())
+        if re.search(r"\b(?:end|ends|ending)\s+(?:in|with)\s+[\"'\u201c]?" + t + r"(?![\w.])", goal, re.I):
+            return "ends_with"
+        if re.search(r"\b(?:start|starts|starting|begin|begins|beginning)\s+with\s+[\"'\u201c]?" + t + r"(?![\w.])", goal, re.I):
+            return "starts_with"
+    return given
+
+
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     handle = collection_name(ctx, a.get("collection"))
     if not handle:
@@ -96,9 +113,13 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     total = len(rows)
     if linked:
         rows = linked_rows(data) or []
-    needles = [literal(n) for n in (a.get("match"), a.get("and_match")) if n and literal(n)]
-    mode = a.get("mode") or "contains"
+    given = a.get("mode") or "contains"
+    raw = [n for n in (a.get("match"), a.get("and_match")) if n and literal(n)]
+    modes = {literal(n): pattern_mode(n, given, ctx.goal) for n in raw}
+    needles = list(modes)
+    mode = modes[needles[0]] if needles else given
     for needle in needles:
+        mode = modes[needle]
         kept = [r for r in rows if matches(r, needle, mode)]
         if not kept and rows and ctx.web and not linked and data.get("link_hint"):
             # the text is in no cell, but each row links to its own page: look for it there
@@ -107,7 +128,7 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
             if again.ok:
                 data = data_of(again)
                 done = needles[:needles.index(needle)]  # the filters already applied, re-applied to the new rows
-                kept = [r for r in linked_rows(data) or [] if all(matches(r, n, mode) for n in done)]
+                kept = [r for r in linked_rows(data) or [] if all(matches(r, n, modes[n]) for n in done)]
                 ctx.notes.append(f"{needle!r} is in no row's cells; checked each row's linked page for it")
         rows = kept
     coverage = data.get("coverage") or {}
@@ -115,7 +136,7 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     ctx.data.update(count=len(rows), rows=rows, complete=complete)
     head = f"{len(rows)} row(s)" + (f" whose linked page mentions {linked!r}" if linked else "")
     if needles:
-        head += " matching " + " and ".join(repr(n) for n in needles) + f" ({a.get('mode') or 'contains'})"
+        head += " matching " + " and ".join(f"{n!r} ({modes[n]})" for n in needles)
         head += f", out of {total} row(s)"
     if complete is False:
         head += " (coverage incomplete: more rows may exist)"
