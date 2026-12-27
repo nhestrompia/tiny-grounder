@@ -1,0 +1,43 @@
+# Step 4 second base (Qwen3.5's gated-delta layers do not train in MLX): stock Qwen3-4B-Instruct-2507 Q4_K_M (Apache-2.0,
+# full attention) on the plain arm, prompt v2, with the windowed history the native fine-tunes use (last 3 receipts in
+# full, older ones cut to 120-character stubs). Same runtime and sampling as plain-qwen35-4b-w3.toml.
+name = "plain-qwen3-4b-2507-w3"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+revision = "a06e946bb6b655725eafa393f4a9745d460374c9"
+file = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+quant = "Q4_K_M"
+sha256 = "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 32768
+gpu_layers = 99
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+arm = "plain"
+history_window = 3
+stub_chars = 120
+max_elements = 40
+
+[server]
+profile = "small"

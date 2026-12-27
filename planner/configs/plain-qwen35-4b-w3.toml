@@ -1,0 +1,43 @@
+# Step 4 round 2 control: stock Qwen3.5 4B Q4_K_M on the plain arm (native MCP tool calls) with the windowed history
+# the native-call fine-tune is trained on (last 3 receipts in full, older ones cut to 120-character stubs).
+# Same model, runtime and sampling as compact-qwen35-4b.toml; only [planner] differs.
+name = "plain-qwen35-4b-w3"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "ggml-org/Qwen3.5-4B-GGUF"
+revision = "8d43d974efc48399cb58957ad49c8b26bf5a109c"
+file = "Qwen3.5-4B-Q4_K_M.gguf"
+quant = "Q4_K_M"
+sha256 = "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 32768
+gpu_layers = 99
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+arm = "plain"
+history_window = 3
+stub_chars = 120
+max_elements = 40
+
+[server]
+profile = "small"
