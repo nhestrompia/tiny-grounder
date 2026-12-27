@@ -497,7 +497,9 @@ class CompactSession(PlannerSession):
         if receipt is not None and receipt.ok:
             # label the lines with the window's file ("pass.txt") so facts from two editors are never mixed up
             label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
-            state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt), label)
+            text = read_text_of(receipt)
+            state.add_text_facts(receipt.surface or state.surface, text, label)
+            state.note_document(editor.ref, text)
 
     def _drop_dead_target(self, call: Call, receipt: Receipt) -> None:
         """After a stale ref's recovery snapshot: a target the snapshot did not list again (a closed sheet's button)
@@ -968,9 +970,13 @@ class CompactSession(PlannerSession):
         title = short(re.sub(r"\s+-\s+[^-]+$", "", str((receipt.data or {}).get("title") or "")), 40) \
             if isinstance(receipt.data, dict) else ""
         out = []
+        reads = [step for step in plan if step.action == "read_text"]
         for i, text in enumerate(texts):
             label = (labels[i] if i < len(labels) else "") or (title if len(texts) == 1 else "") or "text"
             out.append((label, text))
+            el = self.cstate.by_eid.get(reads[i].target) if i < len(reads) and reads[i].target else None
+            if el is not None and el.ref:
+                self.cstate.note_document(el.ref, text)
         return out
 
     def _unproductive(self, summary: str) -> None:

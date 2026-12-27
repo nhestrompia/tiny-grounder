@@ -578,3 +578,23 @@ async def test_each_turn_says_todays_date_after_the_goal(tmp_path):
     user = provider.prompts[0][1]["content"]
     assert user.startswith("Task: add an event tomorrow at 3 PM.\n(Today is ")
     assert datetime.date.today().strftime("%d %B %Y") in user.split("--- Current state")[0]
+
+
+def test_a_whole_field_replace_on_a_read_document_is_refused():
+    st = CompactState("Task: Replace every occurrence of the word cedar with juniper and save the file.", "desktop")
+    st.desktop_os = "windows"
+    st.observe(parse_receipt("snapshot", json.dumps({"surface": "uia-1", "revision": 1, "kind": "snapshot", "data": {
+        "surface": {"id": "uia-1", "adapter": "uia", "title": "batches.txt - Notepad++"},
+        "other_controls": [{"ref": "u01:01p", "role": "edit", "label": "batches.txt", "operations": ["type", "click"]},
+                           {"ref": "u01:01k", "role": "edit", "label": "Find what", "operations": ["type", "click"]}]}})),
+               "snapshot")
+    st.note_document("u01:01p", "Line 1: the cedar batch\nLine 2: the cedar batch\nLine 3: the cedar batch\n")
+    st.render()
+    doc, field = (next(e.eid for e in st.visible if e.ref == r) for r in ("u01:01p", "u01:01k"))
+    with pytest.raises(DecisionError) as exc:
+        validate(Decision("act", steps=(Step(doc, "replace", "juniper"),)), st)
+    assert exc.value.code == "overwrites_document" and "3 lines" in exc.value.message
+    validate(Decision("act", steps=(Step(field, "replace", "cedar"),)), st)  # a dialog field is fine
+    whole = CompactState("Task: replace the whole text of the note with juniper.", "desktop")
+    whole.__dict__.update({k: v for k, v in st.__dict__.items() if k != "goal"})
+    validate(Decision("act", steps=(Step(doc, "replace", "juniper"),)), whole)

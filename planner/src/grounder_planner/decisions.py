@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .state import (GLOBAL_ACTIONS, READ_ACTIONS, REF_TYPE_ACTIONS, TARGET_ACTIONS, CompactState, Element, fmt_value,
+from .state import (GLOBAL_ACTIONS, READ_ACTIONS, REF_TYPE_ACTIONS, TARGET_ACTIONS, CompactState, Element, fmt_value, goal_core, short,
                     norm, server_op)
 
 OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
@@ -325,6 +325,15 @@ def _validate_step(step: Step, state: CompactState, visible: dict[str, Element],
     if (action in (*REF_TYPE_ACTIONS, "select_option") and step.text is None) or \
             (action in ("rename", "copy_to", "move_to") and not step.text):
         raise DecisionError("missing_text", f"{where}action {action} on {el.eid} needs text.")
+    lines = getattr(state, "document_line_counts", {}).get(el.ref or "", 0)
+    if action in ("replace", "replace_submit") and lines >= 2 and str(step.text or "").count("\n") + 1 < lines \
+            and not WHOLE_TEXT.search(goal_core(state.goal)):
+        # npp-replace typed "juniper" over the whole 6-line batches.txt, saved it and reported success
+        how = "replace_text (find = the exact old text, text = the new)" if "replace_text" in legal else \
+            "the app's Replace dialog (type only into its fields)"
+        raise DecisionError("overwrites_document", f"{where}{el.eid} is the open document ({lines} lines): {action} "
+                                                   f"would overwrite the whole file with {short(step.text, 40)!r}. "
+                                                   f"To change words in it use {how}.")
     if action == "replace_text" and not (step.find and step.text is not None):
         raise DecisionError("missing_text", f"{where}replace_text needs find (the exact text now in {el.eid}) and text "
                                             "(what replaces it).")
@@ -341,6 +350,11 @@ def _validate_step(step: Step, state: CompactState, visible: dict[str, Element],
                             f"{where}{action} on {el.eid} already had no effect in this state; do something else"
                             f" (other actions: {', '.join(others) or 'none'}; or inspect, query, finish). "
                             f"Try: {_alternatives(state)}")
+
+
+# the goal asks to replace a document's whole text: a whole-field replace is then what it wants
+WHOLE_TEXT = re.compile(r"\b(?:all|whole|entire|full)\s+(?:of\s+the\s+)?(?:text|contents?|document|file|note)\b|"
+                        r"\bwith\s+only\b|\bnothing\s+else\b", re.I)
 
 
 def validate(decision: Decision, state: CompactState, last_dispatched: tuple | None = None) -> None:

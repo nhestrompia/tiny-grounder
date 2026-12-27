@@ -306,6 +306,7 @@ class CompactState:
         self.desktop_os = ""  # "macos" | "windows" on desktop; set by the session from the server
         self.windows: dict[str, str] = {}  # open window title -> surface id (Windows receipts list them)
         self.prev_surface = ""
+        self.document_line_counts: dict[str, int] = {}  # editor ref -> lines of the document read from it
         self.current_folder = ""  # the folder a Windows File Explorer window shows (its receipts name it)
         self.short_surfaces: dict[str, str] = {}
         self.short_keys: dict[str, tuple] = {}  # short ref -> element key (identity by role/label/parent)
@@ -1096,6 +1097,12 @@ class CompactState:
         for i, (text, at) in enumerate(out[:60]):
             self._fact(("readtext", surface, "ocr", i), surface, f'ocr "{text}" {at}'.strip(), role="text")
         return len(out)
+
+    def note_document(self, ref: str, text: str) -> None:
+        """An editor whose read_text returned a multi-line document: a whole-field replace on it overwrites the file."""
+        lines = [ln for ln in str(text or "").replace("\r", "\n").split("\n") if ln.strip()]
+        if ref:
+            self.document_line_counts[ref] = len(lines)
 
     def add_text_facts(self, surface: str, text: str, source: str = "text") -> int:
         """Lines of text read from an editor (read_text) as facts the model can cite. A re-read replaces the lines
