@@ -966,7 +966,8 @@ class CompactState:
             for handle, c in list(self.collections.items())[:6]:
                 cov = f" {c['seen']}/{c['total']}" if c.get("total") is not None else ""
                 done_ = " complete" if c.get("complete") else (" partial" if c.get("complete") is False else "")
-                fields = f" fields={','.join(map(str, c['fields'][:6]))}" if c.get("fields") else ""
+                names = [c["fields"]] if isinstance(c.get("fields"), str) else list(c.get("fields") or [])  # uia: "text_box"
+                fields = f" fields={','.join(map(str, names[:6]))}" if names else ""
                 cols.append(f'{handle} "{short(c["name"], 40)}" {c["kind"]}{cov}{done_}{fields}')
             lines.append("Collections (query collection=<handle>): " + "; ".join(cols))
             partial = [h for h, c in self.collections.items() if c.get("complete") is False
