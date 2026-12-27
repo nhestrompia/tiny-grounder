@@ -208,7 +208,10 @@ the model picked matches the coverage table's sequence.
 | Haiku Windows validation | 12/12 | 9/12 (75%) | 0 | 31.8 | 65.4 | $0.16 | 11/12 |
 | Haiku web (fixtures + live + rerecord) | 53/53 | 52/53 (98%) | 0 | 9.2 | 21.5 | $0.28 | 49/53 |
 | E2B Mac (g3; dev + validation + confirmation) | 22/30 | 2/22 (9%) | 2 | 19.5 | 13.5 | — | 5/21 |
+| E2B Mac (g4; dev + validation + confirmation, after the confirmation fix) | 22/30 | 0/22 (0%) | 0 | 11.3 | 13.1 | — | 5/21 |
+| E2B Mac validation (gv4) | 3/6 | 0/3 | 0 | 34.0 | 21.9 | — | 0/3 |
 | E2B Windows dev (g3) | 30/30 | 15/30 (50%) | 0 | 11.9 | 8.6 | — | 25/30 |
+| E2B Windows dev (g5; after the stall fixes) | 30/30 | 15/30 (50%) | 0 | 9.6 | 8.5 | — | 25/30 |
 | E2B Windows validation | 12/12 | 1/12 (8%) | 0 | 14.2 | 13.0 | — | 9/12 |
 | E2B web fixtures (g3) | 24/24 | 14/24 (58%) | 1 | 9.3 | 7.0 | — | 19/24 |
 | E2B web live + rerecord (g3) | 29/29 | 7/29 (24%) | 0 | 12.1 | 8.9 | — | 23/29 |
@@ -243,7 +246,40 @@ failures are stalls (repeated unverified reads), not false claims.
 **Mac caveat:** 8 of 30 Mac runs were INVALID: cold Notes/Calendar launches timed out in the setup's osascript,
 and System Settings had no accessible window. The run wrapper now warms these apps up before each task, and
 osascript has Accessibility, but the E2B Mac dev rerun under the fixed setup has not been run yet. The Mac E2B
-numbers above are from before the warm-up and before the confirmation fix.
+numbers above are from before the warm-up and before the confirmation fix. g4 ran after the warm-up but before
+the harness fix for setup timeouts (cold Notes reset, System Settings startup), which came in as the remote.py
+hunks of two harness commits (97328ed4, bcd202af); 8 of 30 g4 runs and 3 of 6 gv4 runs were INVALID for that
+reason. **The Mac numbers are limited by setup failures.**
+
+Code versions: g6 (E2B Mac, all 30) and g7 (E2B Windows dev) both ran at 4a8150fe; the planner was frozen
+for their duration (the planner loads per task, so an edit mid-run would mix versions, as it did in g5).
+
+### Dev diagnosis rounds after g3
+
+Only dev-split traces were read. Validation, confirmation and held-out runs were scored and never opened.
+
+**E2B Windows dev g3 stalls** (fixed in 8fa2f55a): read_value ran its query on the front window rather than the
+document its target named; write targets named a tab by its label ("x.txt. Modified."); a replace_text with
+text equal to find "verified" as a change; the same failing call re-ran until the repeat cap. Now a target that
+names an open document brings it forward (window or tab); an identical call that just failed at the same place
+is refused with a hint; replace_text refuses text == find. copy_text keeps strict source resolution, because a
+whole-document copy out of a document picked by name could paste the wrong text and still verify.
+
+g5 measured them: still 15/30, with 0 false successes and fewer calls (9.6 vs 11.9 per run). The planner
+loads per task, so g5's later tasks also ran part of c18f6ac7. That included a bug in the new save check: it
+read "x.txt - Notepad" as extension "txt - Notepad" and refused correct Notepad saves, which cost the ledger
+family (fixed in 619ee9b9). code-transfer and crew-roster now read the right document; the model then picks
+copy_text instead of replace_text/type_into (model-limited).
+
+**E2B Mac dev g4** (13 valid dev failures; fixed in c18f6ac7 where the cause was on the planner or skill side):
+
+| cause | tasks | fix |
+|---|---|---|
+| no next step after a verified change (never saved, or never finished) | 3 | a `Next:` line after a verified change: save when the goal asks for one and the last change came after the last save, else "finish if nothing is left" |
+| date field named by a find match (`text`, not `label`), so a phrase was typed and appended to "Today" | 1 | date_field reads either key; a date field always replaces its value |
+| a conversion renamed the document (x.rtf -> x.txt) and save verified a file the goal does not name; save_as failed for want of a format pop-up | 1 | save fails when the goal names the same stem with another extension; save_as without a pop-up lets the name's extension set the type |
+| an argument copied from shortened display text ("... nine r…") | 1 | text arguments ending in an ellipsis are refused |
+| model-limited: the wrong menu, skill or target (Haiku fails most of these too) | 7 | none (model) |
 
 ## Leakage
 
