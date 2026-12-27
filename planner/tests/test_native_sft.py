@@ -72,3 +72,69 @@ def test_cut_at_first_screenshot_and_goal_rules(tmp_path):
     assert native.goal_text("@@BASE@@/x", "p", []) is None
     _, stats = items_for(tmp_path, calls, goals={"web:other": "x"})
     assert stats["drop_episode:no_goal_text"] == 1
+
+
+def test_to_prompt_v2_inserts_conventions_before_server_instructions():
+    from grounder_planner.conventions import conventions_for
+    from grounder_planner.session import system_prompt
+    for plat, platform, os_ in (("web", "web", ""), ("mac", "desktop", "macos"), ("windows", "desktop", "windows")):
+        for instr in ("", "server text"):
+            v1 = system_prompt(platform, instr, os_, conventions=False)
+            assert native.to_prompt_v2(v1, plat) == system_prompt(platform, instr, os_, conventions=True)
+            assert native.to_prompt_v2(native.to_prompt_v2(v1, plat), plat) == native.to_prompt_v2(v1, plat)
+            assert conventions_for(platform, os_) in native.to_prompt_v2(v1, plat)
+
+
+def recording(tmp_path, *, success=True, prompt_version="v2", nudge=False, task="t-1"):
+    run = tmp_path / task / "a0"
+    (run / "logs").mkdir(parents=True)
+    msgs = [{"role": "system", "content": "SYS-V2"}, {"role": "user", "content": "Goal: do it"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call_1_0", "type": "function", "function": {"name": "snapshot", "arguments": "{}"}},
+                {"id": "call_1_1", "type": "function", "function": {"name": "act", "arguments": '{"actions": [1]}'}}]},
+            {"role": "tool", "tool_call_id": "call_1_0", "name": "snapshot", "content": '{"ok": true, "data": {}}'},
+            {"role": "tool", "tool_call_id": "call_1_1", "name": "act", "content": '{"ok": true}'}]
+    if nudge:
+        msgs.append({"role": "user", "content": "nudge"})
+    msgs.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_2_0", "type": "function", "function": {"name": "done", "arguments": '{"result": {"completed": true}}'}}]})
+    msgs.append({"role": "tool", "tool_call_id": "call_2_0", "name": "done", "content": '{"ok": true}'})
+    trace = [{"type": "session_start", "platform": "web", "desktop_os": "", "prompt_version": prompt_version,
+              "system_prompt": "SYS-V2", "tool_schemas": TOOLS}, {"type": "transcript", "messages": msgs}]
+    (run / "logs" / "L1.planner.jsonl").write_text("".join(json.dumps(r) + "\n" for r in trace))
+    rec = {"task_id": task, "launch_id": "L1", "success": success, "valid": True, "done_called": True,
+           "planner_nudges": int(nudge)}
+    (run / "results.jsonl").write_text(json.dumps(rec) + "\n")
+    return tmp_path
+
+
+def test_run_episodes_keep_successful_prompt_v2_dev_runs_only(tmp_path):
+    fam = {("web", "t-1"): "web:s:t"}
+    for kw, stat in (({"success": False}, "runs_not_success"), ({"prompt_version": "v1"}, "runs_not_prompt_v2"),
+                     ({"nudge": True}, "runs_nudged"), ({"task": "t-2"}, "runs_not_clear_dev")):
+        stats = collections.Counter()
+        assert native.run_episodes([recording(tmp_path / stat, **kw)], fam, stats) == []
+        assert stats[stat] == 1
+    stats = collections.Counter()
+    eps = native.run_episodes([recording(tmp_path / "ok")], fam, stats)
+    assert len(eps) == 1 and eps[0]["family"] == "web:s:t" and eps[0]["goal"] == "Goal: do it"
+    assert [c.tool for c in eps[0]["calls"]] == ["snapshot", "act", "done"]   # parallel calls split in order
+    items = native.episode_items(eps[0], {}, SCHEMAS, 12000, 3, 20, VALIDATORS, stats)
+    assert [it.meta["tool"] for it in items] == ["snapshot", "act", "done"]
+    last = items[-1].messages
+    assert last[0]["content"] == "SYS" and last[1]["content"] == "Goal: do it"   # set's prompt, run's own goal
+    assert [m["role"] for m in last[2:]] == ["assistant", "tool", "assistant", "tool", "assistant"]
+
+
+def test_run_families_need_an_all_dev_ledger_and_clear_rights(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in (
+        {"platform": "mac", "task_id": "a", "family_id": "mac:x:a", "split": "dev"},
+        {"platform": "mac", "task_id": "b", "family_id": "mac:x:b", "split": "dev"},
+        {"platform": "mac", "task_id": "b", "family_id": "mac:x:b", "split": "held_out"},
+        {"platform": "web", "task_id": "w", "family_id": "web:s:w", "split": "dev"},
+        {"platform": "web", "task_id": "v", "family_id": "web:s:v", "split": "dev"})))
+    pool = tmp_path / "pool.jsonl"
+    pool.write_text(json.dumps({"platform": "web", "task_id": "w", "split": "dev", "rights": "train_ok"}) + "\n"
+                    + json.dumps({"platform": "web", "task_id": "v", "split": "dev", "rights": "eval_only"}) + "\n")
+    assert native.run_families(ledger, pool) == {("mac", "a"): "mac:x:a", ("web", "w"): "web:s:w"}
