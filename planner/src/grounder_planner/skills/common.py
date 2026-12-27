@@ -264,6 +264,17 @@ def relative_folders(ctx: SkillContext, destination: str) -> list[str]:
         idx = [i for i, p in enumerate(parts) if p.casefold() == here_name.casefold()]
         if idx:
             return parts[idx[-1] + 1:]
+    if absolute and here:
+        # a path that skips the open folder ("...\\wpf\\reports\\x" for "...\\wpf\\task\\reports\\x") is taken below
+        # it only when its first folder after the shared part is listed here
+        hp, n = split_folders(here), 0
+        while n < min(len(hp), len(parts)) and hp[n].casefold() == parts[n].casefold():
+            n += 1
+        rest = parts[n:]
+        shown = {str(getattr(e, "name", "") or "").casefold() for e in (getattr(ctx.state, "elements", {}) or {}).values()}
+        if n and rest and rest[0].casefold() in shown:
+            ctx.notes.append(f"{destination!r} read as {'/'.join(rest)} below the open folder")
+            return rest
     if absolute:
         raise SkillStop("unreachable", f"{destination!r} is not below the open folder {here or '(unknown)'}; give the "
                         "folders below the open one (like reports/2025/May)", final=True)

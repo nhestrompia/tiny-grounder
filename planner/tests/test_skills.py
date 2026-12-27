@@ -466,7 +466,8 @@ async def test_copy_into_a_nested_folder_chains_the_server_transfer(tmp_path):
     assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
 
 
-@pytest.mark.parametrize("dest,ok", [("C:\\work\\reports\\2024\\November", True), ("D:\\other\\November", False)])
+@pytest.mark.parametrize("dest,ok", [("C:\\work\\reports\\2024\\November", True), ("D:\\other\\November", False),
+                                     ("C:\\reports\\2024\\November", True), ("C:\\archive\\November", False)])
 async def test_copy_files_full_paths_are_cut_below_the_open_folder(tmp_path, dest, ok):
     turns = [turn("read_rows"), turn("copy_files", item="onyx-summary.txt", destination=dest),
              turn("report_blocked", reason="unreachable")]
