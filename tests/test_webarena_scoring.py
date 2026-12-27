@@ -86,3 +86,23 @@ def test_scorer_binds_new_launch_and_replaces_prior_har(tmp_path, monkeypatch):
     score = json.loads((tmp_path / "scores.jsonl").read_text())
     assert score["launch_id"] == "current"
     assert json.loads(path.with_suffix(".har").read_text())["log"]["entries"] == [{"url": "fresh"}]
+
+
+@pytest.mark.parametrize("trace", [None, ""])
+def test_stale_har_does_not_count_for_a_new_launch_without_traffic(tmp_path, monkeypatch, trace):
+    write_attempt(tmp_path)
+    path = tmp_path / "logs/run-a.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "launch_id": "current"}))
+    if trace is not None:
+        (tmp_path / "logs/current.net.jsonl").write_text(trace)
+
+    def evaluate(*args, **kwargs):
+        assert json.loads(kwargs["input"]) == []
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(webarena.subprocess, "run", evaluate)
+    webarena.cmd_score(argparse.Namespace(out=str(tmp_path)))
+    score = json.loads((tmp_path / "scores.jsonl").read_text())
+    assert score["har"] is False
+    assert score["status"] == "no_har"
+    assert score["score"] == 0

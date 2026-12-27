@@ -550,16 +550,26 @@ def cmd_score(args: argparse.Namespace) -> None:
         if not tid.startswith("wa-"):
             continue
         records.append(rec)
+        launch_id = rec.get("launch_id")
+        if launch_id and (not isinstance(launch_id, str) or Path(launch_id).name != launch_id):
+            raise SystemExit(f"invalid launch id for {f.stem}")
         har = f.with_suffix(".har")
-        net = logs / f"{rec.get('launch_id') or f.stem}.net.jsonl"  # immutable per-launch logs carry a launch id
-        if net.exists():  # Rebuild from this launch, even when a previous run left a HAR at this stem.
+        net = logs / f"{launch_id or f.stem}.net.jsonl"
+        # Only legacy records lack launch-specific traces. A previous HAR at the
+        # reusable run stem cannot prove what happened during this launch.
+        has_har = not launch_id and har.is_file()
+        if net.is_file():
             entries = [json.loads(x) for x in net.read_text().splitlines() if x.strip()]
-            atomic_write_text(har, json.dumps({"log": {"version": "1.2", "creator": {"name": "tiny-grounder", "version": "1"},
-                                                     "pages": [], "entries": entries}}))
+            has_har = bool(entries)
+            if has_har:
+                atomic_write_text(har, json.dumps({"log": {
+                    "version": "1.2", "creator": {"name": "tiny-grounder", "version": "1"},
+                    "pages": [], "entries": entries,
+                }}))
         resp = parse_answer(rec.get("answer", ""))
-        rows[f.stem] = {"run": f.stem, "launch_id": rec.get("launch_id"), "task": tid, "arm": rec.get("arm"), "agent": rec.get("agent"),
-                        **attempt_score_metadata(rec), "parsed": resp is not None, "har": har.exists()}
-        if resp is not None and har.exists():
+        rows[f.stem] = {"run": f.stem, "launch_id": launch_id, "task": tid, "arm": rec.get("arm"), "agent": rec.get("agent"),
+                        **attempt_score_metadata(rec), "parsed": resp is not None, "har": has_har}
+        if resp is not None and has_har:
             jobs.append({"run": f.stem, "task_id": int(tid[3:]), "response": resp, "har": str(har)})
     selection = [getattr(args, key, None) for key in ("tasks", "agents", "arms")]
     if any(value is not None for value in selection):
