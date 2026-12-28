@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Windows snapshots prioritize the editable filename in crowded file dialogs. Text reads retain empty documents, line counts and final newline state.
-- Opening a macOS app can reuse its initial accessibility walk and reopen a closed window when the app and window share a name.
+- Opening a macOS app by name can reopen its closed window when the titles match. Explicit window and process targets stay pinned.
 - Row queries report missing columns together and identify constraints omitted from a suggested discovery read.
 - Desktop action batches can end with a snapshot, text search, screenshot or OCR read. Invalid read arguments stop the batch before any action runs. A failed read leaves completed action receipts intact.
 - macOS receipts repeat fewer instructions and suggest how to inspect a control covered by another window. Windows distinguishes observed state from verified effects, identifies read-only fields and stops incomplete document searches without choosing a partial match.

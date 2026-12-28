@@ -57,6 +57,11 @@ def record(mode, args):
 def request(args, stdio):
     record("stdio" if stdio else "oneshot", args)
     if "--act" not in args:
+        if config.get("loading"):
+            index = len((root / "requests.jsonl").read_text().splitlines())
+            label = "Loading…" if index == 1 else "Loaded control"
+            dump["elements"][0].update(text=label, visible_text=label)
+            return {"ok": True, "result": dump, "cache": {"walk": f"walk-{index}"}}
         return {"ok": True, "result": dump} if stdio else dump
     if config.get("fault") == "silent-exit":
         os._exit(6)
@@ -201,5 +206,27 @@ def test_silent_or_partial_failure_returns_unknown_without_replay(monkeypatch, w
         assert len([row for row in rows if "--act" in row["args"]]) == 1
         assert {row["mode"] for row in rows} == {"stdio"}
         assert rows[-1]["pid"] != rows[0]["pid"]
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("stability", ["quick", "standard"])
+def test_open_never_commits_a_transient_readiness_tree_as_the_settled_page(wire, stability):
+    configure, requests = wire
+    binary = configure(loading=True)
+
+    def dumper(**kwargs):
+        return dump_page(**kwargs, binary=binary, runner=adapter._helper_run_capture)
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=dumper, axdump_binary=binary)
+    core = GrounderCore(adapter)
+    try:
+        state, _ = core._open_explicit_state({"app": "Fixture"}, "current", stability)
+        assert state.page.elements[0].text == "Loaded control"
+        assert adapter._surfaces[state.id]["cache_walk"] == "walk-2"
+        assert adapter.cached_action_available(state.id, "ax1")
+        assert "error" not in core.snapshot(surface=state.id)
+        assert adapter._surfaces[state.id]["cache_walk"] == "walk-3"
+        assert len({request["pid"] for request in requests()}) == 1
     finally:
         core.close()

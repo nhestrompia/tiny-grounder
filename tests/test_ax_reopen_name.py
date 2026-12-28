@@ -9,8 +9,7 @@ from grounder_tool.server.core import GrounderCore
 from tests.test_server_desktop import fixture_page
 
 
-@pytest.mark.parametrize("pid", [None, 42])
-def test_bare_app_name_can_reopen_a_closed_window_with_the_same_title(pid):
+def test_bare_app_name_can_reopen_a_closed_window_with_the_same_title():
     opened = []
     closed = False
 
@@ -32,7 +31,7 @@ def test_bare_app_name_can_reopen_a_closed_window_with_the_same_title(pid):
         raise AdapterError("unavailable", "pid 42 has no accessible window (is it running, on screen and not minimised?)")
 
     adapter = AXAdapter(opener=activate, dumper=dump, action_runner=focus)
-    surface = adapter._register("Fixture App", pid=pid)
+    surface = adapter._register("Fixture App")
     core = GrounderCore(adapter)
     try:
         assert "error" not in core.snapshot(surface=surface)
@@ -66,5 +65,20 @@ def test_open_preserves_exact_window_and_process_targets(case):
             assert result.get("surface") == sid and "error" not in result
         else:
             assert core._desktop_app_fallback_target("Fixture", prefer_desktop=True) == {"surface": sid}
+    finally:
+        core.close()
+
+
+def test_bare_app_name_cannot_activate_a_different_copy_of_a_pid_bound_surface():
+    calls = []
+    adapter = AXAdapter(opener=lambda app: pytest.fail("name-based activation could target a different process"),
+                        dumper=lambda **kwargs: fixture_page(),
+                        action_runner=lambda **kwargs: calls.append(kwargs) or {"ok": True})
+    sid = adapter._register("Fixture", pid=42)
+    core = GrounderCore(adapter)
+    try:
+        result = core.open("Fixture", detail="compact")
+        assert "error" not in result and result["surface"] == sid
+        assert [(call["pid"], call["action"]["op"]) for call in calls] == [(42, "focus")]
     finally:
         core.close()

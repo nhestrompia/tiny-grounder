@@ -724,39 +724,35 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if commit and getattr(page, "_grounder_cache_reused", False) and state.page is page:
             return page
         if commit:
-            self._commit_extraction(state, page)
+            commit_page(state, page)
+            state.extracted_at_mutation = state.mutations
+            state.extracted_at = time.monotonic()
+            self._detail_navigation.observe_collection(page)
+            remember_collection_aliases(state, page)
+            navigation_generation = getattr(adapter, "navigation_generation", None)
+            network_generation = getattr(adapter, "network_generation", None)
+            input_generation = getattr(adapter, "input_generation", None)
+            if navigation_generation is not None:
+                nav = navigation_generation(state.id)
+                net = network_generation(state.id) if network_generation is not None else None
+                inputs = input_generation(state.id) if input_generation is not None else None
+                if nav is not None and nav != state.navigation_generation:
+                    state.navigation_generation = nav
+                    state.network_generation = net
+                    state.input_generation = inputs
+                    state.content_dirty = False
+                else:
+                    if net is not None and state.network_generation is not None and net != state.network_generation:
+                        state.network_generation = net
+                        state.content_dirty = True
+                    elif state.network_generation is None:
+                        state.network_generation = net
+                    if inputs is not None and state.input_generation is not None and inputs != state.input_generation:
+                        state.input_generation = inputs
+                        state.content_dirty = True
+                    elif state.input_generation is None:
+                        state.input_generation = inputs
         return page
-
-    def _commit_extraction(self, state: SurfaceState, page: Page) -> None:
-        adapter = self._adapter(state)
-        commit_page(state, page)
-        state.extracted_at_mutation = state.mutations
-        state.extracted_at = time.monotonic()
-        self._detail_navigation.observe_collection(page)
-        remember_collection_aliases(state, page)
-        navigation_generation = getattr(adapter, "navigation_generation", None)
-        network_generation = getattr(adapter, "network_generation", None)
-        input_generation = getattr(adapter, "input_generation", None)
-        if navigation_generation is not None:
-            nav = navigation_generation(state.id)
-            net = network_generation(state.id) if network_generation is not None else None
-            inputs = input_generation(state.id) if input_generation is not None else None
-            if nav is not None and nav != state.navigation_generation:
-                state.navigation_generation = nav
-                state.network_generation = net
-                state.input_generation = inputs
-                state.content_dirty = False
-            else:
-                if net is not None and state.network_generation is not None and net != state.network_generation:
-                    state.network_generation = net
-                    state.content_dirty = True
-                elif state.network_generation is None:
-                    state.network_generation = net
-                if inputs is not None and state.input_generation is not None and inputs != state.input_generation:
-                    state.input_generation = inputs
-                    state.content_dirty = True
-                elif state.input_generation is None:
-                    state.input_generation = inputs
 
     @staticmethod
     def _ax_page_settled(state: SurfaceState) -> bool:

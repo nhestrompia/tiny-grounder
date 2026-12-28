@@ -466,7 +466,7 @@ class SnapshotOperationsMixin:
         return self._envelope(state.id, state.revision, "snapshot", data)
 
 
-    def _extract_opened_stable(self, state: SurfaceState, initial: Page | None = None) -> Any:
+    def _extract_opened_stable(self, state: SurfaceState) -> Any:
         """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
         if getattr(self._adapter(state), "settled_after_open", False):
             def loading_collections(page: Any) -> bool:
@@ -507,11 +507,7 @@ class SnapshotOperationsMixin:
                     return latest
             return latest
         pre_open_fingerprint = state.fingerprint
-        if initial is not None:
-            self._commit_extraction(state, initial)
-            latest = initial
-        else:
-            latest = self._extract(state)
+        latest = self._extract(state)
         last_fingerprint = fingerprint_page(latest)
         if pre_open_fingerprint and last_fingerprint == pre_open_fingerprint:
             # Re-opening a surface this server already observed, and activation changed nothing: the
@@ -538,16 +534,14 @@ class SnapshotOperationsMixin:
 
         return wait_until(stable, 3.0, interval=0.1) or latest
 
-    def _extract_opened_quick(self, state: SurfaceState, initial: Page | None = None) -> Any:
+    def _extract_opened_quick(self, state: SurfaceState) -> Any:
         """Take one short stability sample for scripted explicit URL opens without a three-second receipt wait."""
         if getattr(self._adapter(state), "settled_after_open", False):
             return self._extract(state)
-        if initial is None:
-            self._extract(state)
-        else:
-            self._commit_extraction(state, initial)
+        first = self._extract(state)
         time.sleep(0.1)
-        return self._extract(state)
+        latest = self._extract(state)
+        return latest if fingerprint_page(latest) == fingerprint_page(first) else latest
 
     # ---- open ------------------------------------------------------------------------
 
@@ -672,11 +666,7 @@ class SnapshotOperationsMixin:
                 if self._reusable_explicit_open(state, value):
                     self._extract(state)
                     return state, True
-        initial, elapsed_ms = None, 0.0
-        open_app = getattr(adapter, "open_app_with_snapshot", None)
-        if kind == "app" and adapter.name == "ax" and callable(open_app):
-            sid, initial, elapsed_ms = open_app(value)
-        elif hasattr(adapter, "open_target"):
+        if hasattr(adapter, "open_target"):
             sid = adapter.open_target(kind, value, disposition)  # type: ignore[attr-defined]
         elif kind in {"url", "surface"}:
             sid = adapter.open(value, disposition)
@@ -689,12 +679,10 @@ class SnapshotOperationsMixin:
             # The surface id survived but its window did not (a windowless app was reopened): the
             # committed page describes a closed window, so the next read must walk the new one.
             state.mutations += 1
-        if initial is not None:
-            state.extraction_ms_worst = max(state.extraction_ms_worst, elapsed_ms)
         if stability == "quick":
-            self._extract_opened_quick(state, initial)
+            self._extract_opened_quick(state)
         elif stability == "standard":
-            self._extract_opened_stable(state, initial)
+            self._extract_opened_stable(state)
         else:
             raise ServerError("invalid_argument", "stability must be standard or quick")
         if kind == "url":
@@ -1094,7 +1082,7 @@ class SnapshotOperationsMixin:
                 if info.get("adapter") == "ax" and not info.get("window_title")
                 and " ".join(str(info.get("app") or "").casefold().split()) == wanted
             ]
-            if len(named_apps) == 1 and named_apps[0]["id"] == sid:
+            if len(named_apps) == 1 and named_apps[0]["id"] == sid and not named_apps[0].get("pid"):
                 return {"app": named_apps[0]["app"]}
             return {"surface": sid}
         if len(matches) > 1:
