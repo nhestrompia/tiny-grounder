@@ -130,8 +130,19 @@ def restore_baseline() -> list[str]:
 
 # ------------------------------------------------------------------ setup / goal operations
 
+def safari_running() -> bool:
+    return subprocess.run(["/usr/bin/pgrep", "-x", "Safari"], capture_output=True).returncode == 0
+
+
 def safari_fresh(url: str) -> None:
     R.quit_app("Safari")
+    for _ in range(10):  # a hung Safari ignores quit and keeps a stuck network process; never reuse it
+        if not safari_running():
+            break
+        time.sleep(0.5)
+    else:
+        subprocess.run(["/usr/bin/pkill", "-9", "-x", "Safari"], capture_output=True)
+        time.sleep(2.0)
     R.clear_window_restoration_state("Safari")
     shutil.rmtree(HOME / "Library/Saved Application State/com.apple.Safari.savedState", ignore_errors=True)
     (HOME / "Library/Safari/LastSession.plist").unlink(missing_ok=True)
@@ -411,8 +422,13 @@ def check_one(spec: dict, task_id: str, answer: str) -> tuple[bool, str]:
         results = [check_one(s, task_id, answer) for s in spec["checks"]]
         return any(r[0] for r in results), " | ".join(r[1] for r in results)
     if kind == "safari_url":
-        visits = safari_visits(since)
-        hits = [u for u, t in visits if url_matches(spec, u, t)]
+        deadline = time.time() + 20  # Safari writes a visit when the load finishes, which lags on a busy VM
+        while True:
+            visits = safari_visits(since)
+            hits = [u for u, t in visits if url_matches(spec, u, t)]
+            if hits or time.time() > deadline:
+                break
+            time.sleep(2)
         return bool(hits), (f"matched {hits[-1][:120]}" if hits else
                             f"no visited url matched ({len(visits)} visits: {[u[:80] for u, _ in visits[-4:]]})")
     if kind == "dark_mode":

@@ -97,7 +97,8 @@ def reg_set(path: str, name: str, value) -> None:
     if value is None:
         ps(f"Remove-ItemProperty -Path '{path}' -Name '{name}' -ErrorAction SilentlyContinue", 20)
     else:
-        ps(f"New-Item -Path '{path}' -Force -ErrorAction SilentlyContinue | Out-Null; "
+        # never New-Item -Force on an existing key: on the registry it recreates the key and drops its values
+        ps(f"if (-not (Test-Path '{path}')) {{ New-Item -Path '{path}' -ErrorAction SilentlyContinue | Out-Null }}; "
            f"Set-ItemProperty -Path '{path}' -Name '{name}' -Value {int(value)} -Type DWord", 20)
 
 
@@ -339,6 +340,12 @@ def run_op(op: dict, task_id: str) -> None:
     elif kind == "edge_open":
         edge_open(op["url"])
     elif kind == "edge_eval":
+        if op.get("activate"):  # a background tab is not allowed to start sound
+            for page in edge_pages():
+                if re.search(op.get("tab", "."), page.get("url", ""), re.I):
+                    urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/activate/{page['id']}", timeout=5).read()
+                    time.sleep(1)
+                    break
         edge_eval_first(op.get("tab", "."), op["js"])
         time.sleep(float(op.get("wait", 1)))
     elif kind == "edge_close_tabs":

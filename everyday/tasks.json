@@ -2016,6 +2016,13 @@
     {
      "op": "edge_eval",
      "tab": "youtube",
+     "wait": 3,
+     "activate": true,
+     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all/i.test(x.innerText || '')); if (b) b.click(); })()"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
      "wait": 8,
      "js": "(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = 0.5; v.play(); } })()"
     }
@@ -2063,6 +2070,13 @@
      "tab": "youtube",
      "wait": 6,
      "js": "(document.querySelector('a#video-title')||{}).click && document.querySelector('a#video-title').click()"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 3,
+     "activate": true,
+     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all/i.test(x.innerText || '')); if (b) b.click(); })()"
     },
     {
      "op": "edge_eval",

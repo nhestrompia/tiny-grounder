@@ -255,11 +255,14 @@ wweb("ev-web-win-lichess-rook", "move rook to a5", "lichess.org", "game", edge(h
      urls=["https://lichess.org/analysis/4k3/8/8/8/8/8/5PPP/R5K1_w_-_-_0_1"],
      goal=[{"op": "edge_eval", "tab": "lichess", "wait": 6,
             "js": "location.href='https://lichess.org/analysis/4k3/8/8/R7/8/8/5PPP/6K1_b_-_-_1_1'"}])
+YT_REJECT = ("(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, "
+             "tp-yt-paper-dialog button')].find(x => /reject all/i.test(x.innerText || '')); if (b) b.click(); })()")
 wweb("ev-web-win-rock", "turn on some rock music", "any", "media",
      edge(any=["rock"], history=True, playing=PLAYING),
      goal=[{"op": "edge_open", "url": "https://www.youtube.com/results?search_query=rock+music"},
            {"op": "edge_eval", "tab": "youtube", "wait": 6,
             "js": "(document.querySelector('a#video-title')||{}).click && document.querySelector('a#video-title').click()"},
+           {"op": "edge_eval", "tab": "youtube", "wait": 3, "activate": True, "js": YT_REJECT},
            {"op": "edge_eval", "tab": "youtube", "wait": 8,
             "js": "(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = 0.5; v.play(); } })()"}],
      flaky="needs audible playback; YouTube ads and consent pages vary")
@@ -268,6 +271,7 @@ wweb("ev-web-win-cat-video", "put on a cat video on youtube", "youtube.com", "me
      goal=[{"op": "edge_open", "url": "https://www.youtube.com/results?search_query=cat+video"},
            {"op": "edge_eval", "tab": "youtube", "wait": 6,
             "js": "(document.querySelector('a#video-title')||{}).click && document.querySelector('a#video-title').click()"},
+           {"op": "edge_eval", "tab": "youtube", "wait": 3, "activate": True, "js": YT_REJECT},
            {"op": "edge_eval", "tab": "youtube", "wait": 8,
             "js": "(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = 0.5; v.play(); } })()"}],
      flaky="needs audible playback; YouTube ads and consent pages vary")

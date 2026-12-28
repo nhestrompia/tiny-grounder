@@ -213,7 +213,8 @@ def expected_answer(spec: dict) -> str:
         return f"{spec['value']}"
     if kind == "number_range":
         lo, hi = spec["ranges"][0]
-        return f"about {(lo + hi) / 2:g}"
+        mid = (lo + hi) / 2
+        return f"about {mid:.0f}" if mid >= 1000 else f"about {mid:g}"
     if kind == "fx":
         return f"{fx_rate(spec['base'], spec['quote']) * float(spec['amount']):.2f} {spec['quote']}"
     if kind == "crypto":
