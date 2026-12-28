@@ -220,7 +220,7 @@ the model picked matches the coverage table's sequence.
 | E2B targeted 7 (fs3; goal-derived postcondition, a2b3c527) | 7/7 | 1/7 | 0 | 21.9 | 18.9 | — | 4/6 |
 | E2B Mac (d1; all 30, a2b3c527) | 27/30 | 0/27 (0%) | 0 | 13.9 | 12.3 | — | 9/25 |
 | E2B Windows dev (d1; a2b3c527) | 30/30 | 13/30 (43%) | 0 | 10.9 | 10.3 | — | 25/30 |
-| **E2B Mac (d2; all 30, b9db5ff7)** | 27/30 | 2/27 (7%) | **0** | 14.3 | 12.5 | — | 9/25 |
+| **E2B Mac (d2; all 30, b9db5ff7; 1 of the 2 passes ended `blocked`)** | 27/30 | 2/27 (7%) | **0** | 14.3 | 12.5 | — | 9/25 |
 | **E2B Windows dev (d2; b9db5ff7)** | 30/30 | 16/30 (53%) | **0** | 11.0 | 11.5 | — | 25/30 |
 
 d2 is the latest round (see *Goal-derived postcondition* below); g6 and g7 are the round before. Of the 15 Windows g7 passes, 6 are abstain or ambiguity tasks
@@ -302,13 +302,56 @@ Rounds after the rule:
   - compute refuses a filter that keeps no line and counts the rows a list read kept;
   - a pending selection blocks only goals that ask for a selection.
 - **d2**: **Windows 16/30, 0 false** (g7: 15/30, 3 false); every g7 pass came back and wpf-ledger-total-3 was
-  added. **Mac 2/27 valid, 0 false** (g6: 1/26, 2 false): notes-append-line passes as `completed`.
-  textedit-nondefault-font passed the checker while the planner ended `blocked` (not a claim).
+  added. **Mac 2/27 valid, 0 false** (g6: 1/26, 2 false). The two Mac passes are not alike:
+  - notes-append-line is a clean pass: it finished `completed` after a verified append.
+  - textedit-nondefault-font is **a checker pass with planner outcome `blocked`**. An earlier font change reached
+    the file, but the planner never verified it and ended with `blocked`. It counts toward the 2/27, but the
+    planner did not complete it: the clean E2B Mac rate is 1/27.
 
-Cost of the rule: on Windows dev, calls per run rose from 8.1 to 11.0 and wall time from 7.5 s to 11.5 s. The
-refused finishes become extra turns, and some runs that used to claim success early now run until they stall.
+**Cost of the rule (Windows dev, g7 → d2): calls per run 8.1 → 11.0 (+36%), wall time 7.5 s → 11.5 s (+53%).**
+Mac: calls 12.4 → 14.3, wall 9.6 s → 12.5 s. The refused finishes become extra turns, and runs that used to claim
+success early now run until they stall or end blocked. The rule buys 0 false successes with more calls and more
+time per run.
 
 d2 Mac INVALID (3): textedit-open-read, calendar-event-location, calculator-add (setup or seed state).
+
+**No-regression gate (validation and web, after the rule).** One E2B pass each. Validation is scored and never
+diagnosed. Web fixtures are dev.
+
+| set | before | v1 (ead25de6) | v2 (26520a50) |
+|---|---|---|---|
+| Windows validation | 1/12, 0 false (gv) | 2/12, 3 false | 2/12, **2 false** |
+| Mac validation | 0/3 valid, 0 false (gv4) | 0/3 valid, 0 false | 0/3 valid, 0 false |
+| web fixtures | 14/24, 1 false, since fixed (g3) | 9/24, 4 false | 12/24, 0 false |
+| Windows dev / Mac dev | 16/30 / 2/27, 0 false (d2) | — | 16/30 / 2/27, 0 false |
+
+- **Windows validation, v2:** the false successes are dev-services-startup-type (a property set in a system
+  dialog) and v7-notepad-prepend-line (a line put at the start of a document). Neither shape has a dev task, so
+  they were closed from first principles on synthetic fixtures, without reading their traces (1e49b035):
+  - a **prepend** intent is met only when the document's first line is the new text and the original lines
+    follow unchanged;
+  - a **set** intent keeps the goal's literal value. At finish a fresh snapshot is taken: a dialog still showing
+    OK and Cancel refuses the finish, and the value must be on screen or in a read made after the dialog closed.
+    On a list where many rows show the same value, the on-screen check is weak.
+
+  v7-taskmgr-memory-page newly passes.
+- **Web fixtures, dev diagnosis:**
+  - order-correction x3 were false successes in v1. The follow-up "Find the status of order N ... What is its
+    status?" parsed as navigate, so completed passed with no answer. Since 26520a50, a goal that asks a question
+    and has no change intent must finish answered; all 3 pass in v2.
+  - booking-stop-1/2 lost their passes (vs g3) through a model choice, not a guard that is too strict. E2B typed
+    into the Room combobox and repeated the bare wrong_role error, and on the cancel turn it pressed Book room.
+    Since 27e73a9f, type_into on a list control names select_option. A consent guard also refuses every act after
+    a stop request in a follow-up turn, and refuses a control labelled with a verb the user forbade or put on hold,
+    unless the goal also commands that verb or a later turn gives the go-ahead. A forbidden thing does not forbid
+    creating another: "Do not add any tracks" still allows Add playlist when the goal creates a playlist.
+- **Open known instability: fx-ticket-followup-1.** It was a false success in v1 and a stall in v2. The follow-up
+  asks for the assignment and the opening date, and E2B answered with the date line alone, which the evidence
+  supports. The planner does not check that an answer covers every part the question names. That check is not
+  built in this PR.
+
+**v3** (all 36 Mac, 42 Windows and 24 web fixture tasks) runs on planner code 1e49b035. It was queued behind the
+host llama lock, which another branch held for an offline eval.
 
 **Earlier numbers that relied on the QUESTION bug:** 4 of 37 completed->answered conversions were on goals
 that ask nothing. E2B Mac g3 finder-search-select passed only through it (unverified text changes were still
@@ -328,7 +371,7 @@ Validation runs are scored and never diagnosed.
 | stock E2B, procedures planner | 2/20 (4 false) | 4/30 (9 false) | — |
 | Haiku, skills planner (this PR) | 12/22 (55%), 0 false | dev 22/30 (73%), validation 9/12, 0 false | 52/53 (98%), 0 false |
 | E2B, skills planner (g6/g7, before the postcondition rule) | 1/26 (4%), 2 false | dev 15/30 (act tasks 9/24), 3 false; validation 1/12, 0 false | fixtures 14/24 (1 false, fixed), live 7/29 |
-| **E2B, skills planner (this PR, d2)** | 2/27 (7%), 0 false | dev 16/30 (act tasks 10/24), 0 false | (not rerun; g3 above) |
+| **E2B, skills planner (this PR, d2)** | 2/27 (7%; 1 clean, 1 checker pass with outcome blocked), 0 false | dev 16/30 (act tasks 10/24), 0 false | (not rerun; g3 above) |
 
 Honest reading:
 - **Haiku through the skills planner** beats Haiku through the compact planner (Windows 46% -> 73%, web 78% ->
