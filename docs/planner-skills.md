@@ -217,8 +217,13 @@ the model picked matches the coverage table's sequence.
 | E2B web live + rerecord (g3) | 29/29 | 7/29 (24%) | 0 | 12.1 | 8.9 | — | 23/29 |
 | **E2B Mac (g6; all 30, at 4a8150fe)** | 26/30 | 1/26 (4%) | **2** | 12.4 | 9.6 | — | 9/25 |
 | **E2B Windows dev (g7; at 4a8150fe)** | 30/30 | 15/30 (50%) | **3** | 8.1 | 7.5 | — | 25/30 |
+| E2B targeted 7 (fs3; goal-derived postcondition, a2b3c527) | 7/7 | 1/7 | 0 | 21.9 | 18.9 | — | 4/6 |
+| E2B Mac (d1; all 30, a2b3c527) | 27/30 | 0/27 (0%) | 0 | 13.9 | 12.3 | — | 9/25 |
+| E2B Windows dev (d1; a2b3c527) | 30/30 | 13/30 (43%) | 0 | 10.9 | 10.3 | — | 25/30 |
+| **E2B Mac (d2; all 30, b9db5ff7)** | 27/30 | 2/27 (7%) | **0** | 14.3 | 12.5 | — | 9/25 |
+| **E2B Windows dev (d2; b9db5ff7)** | 30/30 | 16/30 (53%) | **0** | 11.0 | 11.5 | — | 25/30 |
 
-g6 and g7 are the latest numbers. Of the 15 Windows g7 passes, 6 are abstain or ambiguity tasks
+d2 is the latest round (see *Goal-derived postcondition* below); g6 and g7 are the round before. Of the 15 Windows g7 passes, 6 are abstain or ambiguity tasks
 (abstain-missing x3, ambiguous-budget x3), passed by correctly declining. The **act-task pass rate is 9/24**
 (config-port, count-csv and npp-replace, 3 each). g6 split 26 valid runs into 4 done and 22 stalled; g7 into 22
 done and 8 stalled.
@@ -233,7 +238,7 @@ and ask_user finishes are not claims). The g3-round ones were fixed generically 
 | E2B web fixtures g3 | ticket-followup-2 | the follow-up answer re-sent the previous answer | answer_shape_problem (when -> date/time, how many -> number) |
 | earlier E2B rounds | staff-ask, order-correction, count-csv-2/3 | ask channel; .csv.bak decoy | fixed before g3 |
 
-**Open false successes in g6/g7 (5; not fixed in this PR):**
+**False successes in g6/g7 (5; closed by the goal-derived postcondition below):**
 
 | run | task | cause | class |
 |---|---|---|---|
@@ -258,6 +263,53 @@ append was refused, the save repeat was allowed), but the model reached a false 
 textedit-nondefault-font no longer claims success: select_option stays unverified without a selection, and
 the run stalls (no false success).
 
+**Goal-derived postcondition (9c84ca86, a2b3c527, b9db5ff7).** Instead of one guard per route, a `completed`
+finish now needs a goal-derived postcondition. `skills/intents.py` parses the goal core into intents (replace,
+append, type, create, rename, copy/move, extract, save, save_as, edit, set, select, navigate/submit, compute)
+with their targets, read from the goal's verbs and quoted values and never from app or task names. The finish is
+allowed only when each intent has a verified step of the matching kind on that target, checked against a fresh
+read of the editor:
+- a replace needs its old text gone and the new text present, and a line replace must keep the line count;
+- a save must come after the last change, and a save_as must have the goal's file name;
+- an edit needs a save that had unsaved changes;
+- a compute intent needs the compute result written in the document.
+
+Anything else ends unverified or blocked, never completed. The save checks and the replace_text rewrite guard
+are now special cases of this rule. A goal that asks for a change cannot finish as `answered`, and a completion
+is turned into an answer only when the goal asks for no change.
+
+`compute` is a new generic skill: sum, count, difference, min, max, average or product over the numbers the
+latest read returned (the last number on each line, or the rows a list read kept). The model picks the
+operation and the planner does the arithmetic.
+
+Tests: `planner/tests/test_intents.py` has one test per route in the table above and a replay test.
+`tests/fixtures/intent_replays.json` holds 18 recorded decision traces from dev runs: the 11 earlier false
+successes (g6, g7 and the targeted rerun) must no longer reach completed, and 7 recorded real passes must
+still be allowed. No VM is needed.
+
+Rounds after the rule:
+- **fs2** (the same 7 tasks): 1/7, 0 false. It found one more route: the `?` in "TOTAL: ???" made the goal read
+  as a question, so a completion with a note was turned into `answered` and skipped the postcondition (the one
+  pass came from the model's own sum). It also showed E2B pasting the document lines into compute's filter.
+  Both fixed in a2b3c527.
+- **fs3**: 1/7, 0 false. wpf-ledger-total-3 now passes through read, compute, replace, save. ledger-2 ends
+  `blocked` with the true reason (the append added a line). The other 5 stall.
+- **d1** (Windows and Mac dev, once each, to check for passes turned into stalls): Windows 13/30, Mac 0/27, both
+  0 false. Three g7 passes stalled: config-port-2 repeated a read instead of answering, and count-csv-1/2
+  called compute with a junk filter that kept no lines. On the Mac, a failed find_and_select ("disabled") stayed
+  pending and refused the verified append on notes-append-line. Fixed in b9db5ff7:
+  - a Next hint after a read on a goal that asks for no change;
+  - compute refuses a filter that keeps no line and counts the rows a list read kept;
+  - a pending selection blocks only goals that ask for a selection.
+- **d2**: **Windows 16/30, 0 false** (g7: 15/30, 3 false); every g7 pass came back and wpf-ledger-total-3 was
+  added. **Mac 2/27 valid, 0 false** (g6: 1/26, 2 false): notes-append-line passes as `completed`.
+  textedit-nondefault-font passed the checker while the planner ended `blocked` (not a claim).
+
+Cost of the rule: on Windows dev, calls per run rose from 8.1 to 11.0 and wall time from 7.5 s to 11.5 s. The
+refused finishes become extra turns, and some runs that used to claim success early now run until they stall.
+
+d2 Mac INVALID (3): textedit-open-read, calendar-event-location, calculator-add (setup or seed state).
+
 **Earlier numbers that relied on the QUESTION bug:** 4 of 37 completed->answered conversions were on goals
 that ask nothing. E2B Mac g3 finder-search-select passed only through it (unverified text changes were still
 pending, which a completed finish refuses), so **E2B Mac g3 is 1/22, not 2/22**. notes-append-line (g6, sc6)
@@ -275,7 +327,8 @@ Validation runs are scored and never diagnosed.
 | stock E2B, plain planner | 5/20 (5 false) | 3/30 (4 false) | — |
 | stock E2B, procedures planner | 2/20 (4 false) | 4/30 (9 false) | — |
 | Haiku, skills planner (this PR) | 12/22 (55%), 0 false | dev 22/30 (73%), validation 9/12, 0 false | 52/53 (98%), 0 false |
-| **E2B, skills planner (this PR, g6/g7)** | 1/26 (4%), 2 false | dev 15/30 (act tasks 9/24), 3 false; validation 1/12, 0 false | fixtures 14/24 (1 false, fixed), live 7/29 |
+| E2B, skills planner (g6/g7, before the postcondition rule) | 1/26 (4%), 2 false | dev 15/30 (act tasks 9/24), 3 false; validation 1/12, 0 false | fixtures 14/24 (1 false, fixed), live 7/29 |
+| **E2B, skills planner (this PR, d2)** | 2/27 (7%), 0 false | dev 16/30 (act tasks 10/24), 0 false | (not rerun; g3 above) |
 
 Honest reading:
 - **Haiku through the skills planner** beats Haiku through the compact planner (Windows 46% -> 73%, web 78% ->
@@ -284,7 +337,9 @@ Honest reading:
 - **E2B through the skills planner** beats stock E2B on Windows dev (15/30 vs 3-4/30), with fewer false successes
   (3 vs 4-9). Of those passes, 6 are correct declines; act tasks pass 9/24. It does not generalise to Windows
   validation (1/12). On the Mac it is no better than stock E2B (1/26 vs 2-5/20), and both still claim false
-  successes. **The 0-false-success gate is not met** for E2B in the latest runs (5 open, listed above).
+  successes in g6/g7. After the goal-derived postcondition (d2), **both dev runs have 0 false successes**, and
+  Windows dev is 16/30 (act tasks 10/24). The Mac stays at 2/27, so E2B on the Mac is still model-limited.
+  Validation and web were not rerun after the rule, so their numbers are from earlier code.
 
 **Mac caveat:** 8 of 30 Mac runs were INVALID: cold Notes/Calendar launches timed out in the setup's osascript,
 and System Settings had no accessible window. The run wrapper now warms these apps up before each task, and
