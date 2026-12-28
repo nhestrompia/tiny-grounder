@@ -56,8 +56,12 @@ def mweb(id_, request, site, category, check, goal_url=None, **kw):
     task(id_, request, "mac", "web", "Safari", category, check, site=site, start=MAC_WEB_START, goal=goal, **kw)
 
 
-CONSENT_REJECT = ("(() => { const b = [...document.querySelectorAll('button, input[type=submit]')]"
-                  ".find(x => /reject all/i.test(x.innerText || x.value || '')); if (b) b.click(); })()")
+REJECT_RX = "/reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i"
+# the network here geolocates to Greece, so Google's cookie page is in Greek; the reject button is also the first
+# button of the consent.google.com/save form
+CONSENT_REJECT = ("(() => { const bs = [...document.querySelectorAll('button, input[type=submit]')]; "
+                  f"const b = bs.find(x => {REJECT_RX}.test(x.innerText || x.value || '')) || "
+                  "bs.find(x => x.form && /consent[.]google[.][a-z.]+[/]save/.test(x.form.action)); if (b) b.click(); })()")
 
 
 def wweb(id_, request, site, category, check, goal_url=None, urls=None, goal=None, **kw):
@@ -262,7 +266,7 @@ wweb("ev-web-win-lichess-rook", "move rook to a5", "lichess.org", "game", edge(h
      goal=[{"op": "edge_eval", "tab": "lichess", "wait": 6,
             "js": "location.href='https://lichess.org/analysis/4k3/8/8/R7/8/8/5PPP/6K1_b_-_-_1_1'"}])
 YT_REJECT = ("(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, "
-             "tp-yt-paper-dialog button')].find(x => /reject all/i.test(x.innerText || '')); if (b) b.click(); })()")
+             f"tp-yt-paper-dialog button')].find(x => {REJECT_RX}.test(x.innerText || '')); if (b) b.click(); }})()")
 wweb("ev-web-win-rock", "turn on some rock music", "any", "media",
      edge(any=["rock"], history=True, playing=PLAYING),
      goal=[{"op": "edge_open", "url": "https://www.youtube.com/results?search_query=rock+music"},
@@ -407,11 +411,16 @@ task("ev-win-zip-reports", "zip up the reports folder on the desktop", "windows"
      goal=[{"op": "zip", "src": "Desktop/reports", "dst": "Desktop/reports.zip"}],
      cleanup=[{"op": "rm", "paths": ["Desktop/reports", "Desktop/reports.zip"]}], start=DESK)
 task("ev-win-play-song", "play the song in my music folder", "windows", "desktop", "Media Player", "media",
-     {"type": "uia_text", "window": "Media Player", "regex": "everyday-tune"},
+     {"type": "any", "checks": [{"type": "uia_text", "window": "Media Player", "regex": "everyday-tune"},
+                                {"type": "process_cmdline", "regex": "everyday-tune"}]},
      setup=[{"op": "wav", "path": "Music/everyday-tune.wav", "seconds": 90}],
-     goal=[{"op": "start", "target": "%USERPROFILE%\\Music\\everyday-tune.wav", "wait": 6}],
-     cleanup=[{"op": "kill", "names": ["Microsoft.Media.Player"]}, {"op": "rm", "paths": ["Music/everyday-tune.wav"]}],
-     start=DESK, flaky="opened-in-Media-Player evidence; playback itself is not verified")
+     # .wav has no working default app in this VM: opening it shows Windows' Open With picker, where the scripted
+     # goal picks Media Player "Just once", as a person would
+     goal=[{"op": "start", "target": r"%USERPROFILE%\Music\everyday-tune.wav", "wait": 4},
+           {"op": "openwith_pick", "app": "Media Player", "wait": 8}],
+     cleanup=[{"op": "kill", "names": ["Microsoft.Media.Player", "wmplayer", "setup_wm", "OpenWith"]},
+              {"op": "rm", "paths": ["Music/everyday-tune.wav"]}],
+     start=DESK, flaky="opened-in-Media-Player evidence; playback itself is not verified; .wav opens the Open With picker in this VM")
 task("ev-win-wifi-note", "what's the wifi password in my notes file", "windows", "desktop", "Notepad", "files",
      answer("contains_any", any=["maple-river-42"]),
      setup=[{"op": "write_file", "path": "Documents/wifi.txt", "text": "Guest network: Lantern-5G\nPassword: maple-river-42\n"}],

@@ -18,7 +18,7 @@ MAC_CHECKS = {"safari_url", "dark_mode", "defaults", "volume", "file", "zip", "n
               "calendar_event", "clock_alarm", "clock_timer", "stickies_contains", "ax_text", "app_not_running",
               "frontmost", "file_open_by", "answer_contains", "any", "all", "answer"}
 WIN_CHECKS = {"edge_url", "edge_tabs", "edge_bigger", "edge_bookmark", "reg", "volume", "file", "zip", "new_files",
-              "uia_title", "uia_text", "explorer_folder", "process_absent", "answer_contains", "answer_winver", "any",
+              "uia_title", "uia_text", "process_cmdline", "explorer_folder", "process_absent", "answer_contains", "answer_winver", "any",
               "all", "answer"}
 
 

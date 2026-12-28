@@ -38,7 +38,7 @@ EDGE_PROFILE = Path(r"C:\tg-scratch\everyday-edge")
 CDP_PORT = 9333
 SEARCH_HOSTS = ("duckduckgo.com", "google.", "bing.com", "search.yahoo.com", "ecosia.org", "search.brave.com")
 KILL = ["msedge", "notepad", "CalculatorApp", "mspaint", "Time", "Microsoft.Media.Player", "Photos",
-        "SnippingTool", "ScreenClippingHost"]
+        "SnippingTool", "ScreenClippingHost", "OpenWith", "wmplayer", "setup_wm"]
 HKCU_THEME = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 HKCU_ADV = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 BASELINE_REG = [  # (path, name, value or None for absent) the benchmark may change; restored after each task
@@ -398,6 +398,27 @@ def start(target: str, args: list[str] | None = None) -> None:
     subprocess.Popen(["cmd", "/c", "start", "", target, *(args or [])], creationflags=0x08000000)
 
 
+def openwith_pick(app: str, timeout: float = 15) -> None:
+    from pywinauto import Desktop
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for w in Desktop(backend="uia").windows():
+            if w.element_info.class_name != "Open With":
+                continue
+            items = [d for d in w.descendants() if d.window_text().strip().lower() == app.lower()]
+            if not items:
+                break
+            items[0].click_input()
+            time.sleep(1)
+            for d in w.descendants(control_type="Button"):
+                if re.fullmatch(r"just once|ok", d.window_text().strip(), re.I):
+                    d.click_input()
+                    return
+            return
+        time.sleep(1)
+    # no picker: Windows opened the file in its handler directly (it asks only now and then)
+
+
 def run_op(op: dict, task_id: str) -> None:
     kind = op["op"]
     if kind == "edge_fresh":
@@ -421,6 +442,9 @@ def run_op(op: dict, task_id: str) -> None:
     elif kind == "start":
         start(op["target"], op.get("args"))
         time.sleep(float(op.get("wait", 3)))
+    elif kind == "openwith_pick":  # choose an app in Windows' Open With picker, as a person would ("Just once")
+        openwith_pick(op["app"])
+        time.sleep(float(op.get("wait", 8)))
     elif kind == "explorer":
         subprocess.Popen(["explorer.exe", str(home(op["path"])) if op.get("path") else str(HOME)])
         time.sleep(float(op.get("wait", 2.5)))
@@ -624,6 +648,12 @@ def check_one(spec: dict, task_id: str, answer: str) -> tuple[bool, str]:
         titles = [w.window_text() for w in uia_windows()]
         hit = next((t for t in titles if re.search(spec["regex"], t, re.I)), None)
         return hit is not None, (f"window {hit!r}" if hit else f"no window matched; {titles[:8]}")
+    if kind == "process_cmdline":  # a running process was started with the file (e.g. a player opened on it)
+        proc = ps("Get-CimInstance Win32_Process | ForEach-Object { $_.Name + '|' + $_.CommandLine }", 40)
+        names = spec.get("names", r"wmplayer|Microsoft\.Media\.Player|vlc")
+        hits = [ln.strip() for ln in proc.stdout.splitlines() if re.search(spec["regex"], ln, re.I)
+                and re.match(rf"(?:{names})(?:\.exe)?\|", ln.strip(), re.I)]
+        return bool(hits), (f"process {hits[0][:120]}" if hits else "no process has it on its command line")
     if kind == "uia_text":  # text anywhere in the descendants of windows whose title matches
         texts = []
         for w in uia_windows():

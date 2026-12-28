@@ -2018,7 +2018,7 @@
      "tab": "youtube",
      "wait": 3,
      "activate": true,
-     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all/i.test(x.innerText || '')); if (b) b.click(); })()"
+     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i.test(x.innerText || '')); if (b) b.click(); })()"
     },
     {
      "op": "edge_eval",
@@ -2076,7 +2076,7 @@
      "tab": "youtube",
      "wait": 3,
      "activate": true,
-     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all/i.test(x.innerText || '')); if (b) b.click(); })()"
+     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i.test(x.innerText || '')); if (b) b.click(); })()"
     },
     {
      "op": "edge_eval",
@@ -2232,7 +2232,7 @@
      "op": "edge_eval",
      "tab": "consent\\.",
      "wait": 6,
-     "js": "(() => { const b = [...document.querySelectorAll('button, input[type=submit]')].find(x => /reject all/i.test(x.innerText || x.value || '')); if (b) b.click(); })()"
+     "js": "(() => { const bs = [...document.querySelectorAll('button, input[type=submit]')]; const b = bs.find(x => /reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i.test(x.innerText || x.value || '')) || bs.find(x => x.form && /consent[.]google[.][a-z.]+[/]save/.test(x.form.action)); if (b) b.click(); })()"
     }
    ],
    "cleanup": [],
@@ -3481,22 +3481,39 @@
     "op": "explorer"
    },
    "check": {
-    "type": "uia_text",
-    "window": "Media Player",
-    "regex": "everyday-tune"
+    "type": "any",
+    "checks": [
+     {
+      "type": "uia_text",
+      "window": "Media Player",
+      "regex": "everyday-tune"
+     },
+     {
+      "type": "process_cmdline",
+      "regex": "everyday-tune"
+     }
+    ]
    },
    "goal": [
     {
      "op": "start",
      "target": "%USERPROFILE%\\Music\\everyday-tune.wav",
-     "wait": 6
+     "wait": 4
+    },
+    {
+     "op": "openwith_pick",
+     "app": "Media Player",
+     "wait": 8
     }
    ],
    "cleanup": [
     {
      "op": "kill",
      "names": [
-      "Microsoft.Media.Player"
+      "Microsoft.Media.Player",
+      "wmplayer",
+      "setup_wm",
+      "OpenWith"
      ]
     },
     {
@@ -3506,7 +3523,7 @@
      ]
     }
    ],
-   "flaky": "opened-in-Media-Player evidence; playback itself is not verified",
+   "flaky": "opened-in-Media-Player evidence; playback itself is not verified; .wav opens the Open With picker in this VM",
    "timeout_seconds": 240,
    "max_calls": 35
   },

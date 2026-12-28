@@ -239,7 +239,8 @@ def spent(roots: list[Path]) -> float:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)]
+    tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)
+             and (not args.surface or t["surface"] == args.surface)]
     out_root = Path(args.out)
     out = out_root / args.platform
     out.mkdir(parents=True, exist_ok=True)
@@ -343,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--platform", choices=["mac", "win"], required=True)
     run.add_argument("--out", required=True)
     run.add_argument("--tasks", nargs="*")
+    run.add_argument("--surface", choices=["desktop", "web"], help="only desktop or only web tasks")
     run.add_argument("--max-minutes", type=float, default=105)
     run.add_argument("--budget", type=float, default=0.0, help="stop before the summed cost_usd under --out would pass this")
     run.add_argument("--reserve", type=float, default=0.15, help="assumed worst cost of the next task")
