@@ -93,6 +93,7 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
         if el is not None:
             text = await read_text(ctx, el)
             if text:
+                ctx.data["editor"] = True
                 ctx.data["text"] = (f"[{ctx.memo['tab']}]\n" if ctx.memo.get("tab") else "") + text[:EVIDENCE_CHARS]
                 if query:
                     hits = [line for line in lines_of(text) if norm_label(query) in norm_label(line)]

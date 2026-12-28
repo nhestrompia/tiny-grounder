@@ -48,7 +48,7 @@ def acts(app: MiniDesktop) -> list[dict[str, Any]]:
 
 def test_registry_is_a_small_generic_library():
     names = REG.names()
-    assert 15 <= len(names) <= 26 and len(set(names)) == len(names)
+    assert 15 <= len(names) <= 30 and len(set(names)) == len(names)
     for skill in REG.by_name.values():
         assert skill.description and len(skill.line()) < 260
         assert skill.kind in ("act", "read", "terminal")

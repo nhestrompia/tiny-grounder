@@ -9,6 +9,7 @@ from ...procedures.postconditions import flat
 from ..base import DESKTOP, WINDOWS, Attempt, Skill, SkillContext, SkillStop, arg
 from ..common import data_of, editor, read_text, value_of
 from ..guards import check_overwrite, wrong_document
+from .append_text import repeated_lines
 
 
 async def target(ctx: SkillContext, a: dict[str, Any]) -> dict[str, Any]:
@@ -20,6 +21,19 @@ async def target(ctx: SkillContext, a: dict[str, Any]) -> dict[str, Any]:
         raise SkillStop("not_found", "no readable text editor in this window")
     ctx.memo["ref"] = el["ref"]
     return el
+
+
+def no_rewrite(ctx: SkillContext, old: str | None, a: dict[str, Any]) -> None:
+    """The new text must replace the found passage, not re-type the rest of the document around it."""
+    if old is None:
+        return
+    ctx.data.setdefault("before", old)
+    rest = old.replace(a["find"], "", 1) if a.get("find") else ""
+    dup = repeated_lines(rest, a["text"])
+    if dup:
+        raise SkillStop("rewrite", f"the new text repeats {len(dup)} line(s) the document already has outside the "
+                        f"found passage (e.g. {dup[0]!r}): text= must be only the replacement for find= (one line "
+                        "for one line)", final=True)
 
 
 def every_word(old: str) -> re.Pattern[str]:
@@ -34,6 +48,8 @@ async def whole(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.fail("skipped", "a find text was given")
     el = await target(ctx, a)
     old = await read_text(ctx, el)
+    if old is not None:
+        ctx.data.setdefault("before", old)
     check_overwrite(ctx, old, a["text"])
     ctx.memo["typed"] = await ctx.act({"op": "type", "ref": el["ref"], "text": a["text"], "replace": True})
     ctx.memo["expect"] = a["text"]
@@ -45,6 +61,7 @@ async def server_replace(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.fail("skipped", "no find text")
     el = await target(ctx, a)
     old = await read_text(ctx, el)
+    no_rewrite(ctx, old, a)
     if old is not None and a["find"] not in old:
         raise SkillStop("not_found", f"the document does not contain {a['find']!r}", final=True)
     if a.get("every") and old is not None:
@@ -113,6 +130,10 @@ async def dialog(ctx: SkillContext, a: dict[str, Any]) -> None:
         f"{(st.get('focus_readback') or {}).get('name') or ''} {(st.get('focus_readback') or {}).get('value') or ''}"
         for st in data_of(closed).get("steps") or [] if isinstance(st, dict) and isinstance(st.get("focus_readback"), dict))
     ctx.memo["dialog"] = True
+    texts = [str(v) for st in data_of(closed).get("steps") or [] if isinstance(st, dict)
+             for v in ((st.get("focus_readback") or {}).get("name"), (st.get("focus_readback") or {}).get("value")) if v]
+    if texts:
+        ctx.data["after"] = max(texts, key=len).replace("\r\n", "\n").replace("\r", "\n")  # the document, for the finish check
 
 
 async def rewrite(ctx: SkillContext, a: dict[str, Any]) -> None:
@@ -125,6 +146,7 @@ async def rewrite(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.fail("unreadable", "the document's text could not be read")
     if a["find"] not in old:
         raise SkillStop("not_found", f"the document does not contain {a['find']!r}", final=True)
+    no_rewrite(ctx, old, a)
     new = every_word(a["find"]).sub(lambda _: a["text"], old) if a.get("every") else old.replace(a["find"], a["text"], 1)
     ctx.memo["typed"] = await ctx.act({"op": "type", "ref": el["ref"], "text": new, "replace": True})
     ctx.memo["expect"] = new

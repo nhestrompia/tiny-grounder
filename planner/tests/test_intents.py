@@ -1,0 +1,145 @@
+"""Goal-derived postconditions: a completed finish needs every goal intent met by a verified change of its kind.
+
+The replay cases are recorded dev-split decisions (planner/tests/fixtures/intent_replays.json, extracted from local
+E2B and Haiku traces; no VM needed): every earlier false success must no longer reach completed, and the recorded
+real passes must still be allowed (a guard that is too strict turns passes into stalls).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from mini_desktop import MiniDesktop
+from test_skills import REG, ctx_for, run, session, turn
+from grounder_planner.skills.base import execute
+from grounder_planner.skills.intents import Facts, goal_intents, unmet
+from grounder_planner.skills.library.compute import values
+
+CASES = json.loads((Path(__file__).parent / "fixtures" / "intent_replays.json").read_text())
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_recorded_decisions_replay(case):
+    steps = [SimpleNamespace(**s) for s in case["steps"]]
+    web = case["platform"] == "web"
+    why = unmet(goal_intents(case["goal"], web=web),
+                Facts(steps=steps, doc_before=case["doc_before"], doc_after=case["doc_after"], web=web))
+    if case["expect"] == "refused":
+        assert why, f"{case['name']} would still reach completed"
+    else:
+        assert why == [], f"{case['name']} (a real pass) is refused: {why}"
+
+
+def test_replay_covers_every_earlier_false_success():
+    refused = {c["name"] for c in CASES if c["expect"] == "refused"}
+    assert len(refused) == 11 and len([c for c in CASES if c["expect"] == "allowed"]) >= 6
+
+
+def kinds(goal: str, web: bool = False) -> list[str]:
+    return [i.kind for i in goal_intents(goal, web=web)]
+
+
+def test_goal_intents_read_verbs_not_apps():
+    assert kinds("Replace the line STATUS: draft with STATUS: final and save the file.") == ["replace", "save"]
+    assert [(i.old, i.new) for i in goal_intents("Replace every occurrence of the word red with blue.")] == [("red", "blue")]
+    exact = goal_intents("Replace the entire content of the note with exactly Bring the maps.")[0]
+    assert exact.exact and exact.new == "Bring the maps"
+    assert kinds("Rename draft.txt to final.txt.") == ["rename"]
+    assert kinds("Type exactly 'hello there' and save it as greeting.rtf.") == ["type", "save_as"]
+    assert kinds("Add up the amounts and replace the line SUM: ? with SUM: and the sum.") == ["replace", "compute"]
+    assert kinds("What is the port in the [server] section?") == []  # a question: answered, not completed
+    assert kinds("Open the page that lists the release notes.", web=True) == ["navigate"]
+    assert kinds("Add the blue mug to my cart.", web=True) == ["submit"]
+    assert kinds("Which attribute does it? Open its page without extra markup.", web=True) == ["navigate"]
+
+
+# ---------------------------------------------------------------- the routes from the false-success table
+
+
+async def test_replace_text_refuses_retyping_the_document_around_the_line():
+    doc = "Ledger\nchairs: 3\ntoner: 4\nTOTAL: ???\n"
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor=doc)
+    res, _ = await run("replace_text", {"find": "TOTAL: ???", "text": "Ledger\nchairs: 3\ntoner: 4\nTOTAL: 7"}, app)
+    assert not res.ok and res.error.startswith("rewrite") and app.editor == doc
+
+
+async def test_an_append_is_no_replacement(tmp_path):
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor="a: 1\nb: 2\nTOTAL: ???\n")
+    turns = [turn("append_text", text="TOTAL: 3", new_line=True), turn("save")] + [turn("finish", status="completed", answer=None)] * 4
+    result, _, _ = await session(app, turns, tmp_path, desktop_os="windows",
+                                 goal="Task: replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
+    assert "completed" not in result.done_args["result"]
+
+
+async def test_a_new_item_plus_an_append_is_no_replacement(tmp_path):
+    app = MiniDesktop(editor="old words")
+    turns = [turn("create_new", name="Bring the maps", kind="note", menu=None),
+             turn("append_text", text="Bring the maps.", new_line=True)] + [turn("finish", status="completed", answer=None)] * 4
+    result, _, _ = await session(app, turns, tmp_path, goal="Task: replace the entire content of the note with exactly Bring the maps.")
+    assert "completed" not in result.done_args["result"]
+
+
+async def test_save_in_a_dialog_window_is_not_a_save():
+    app = MiniDesktop(title="Find and Replace", editor="x")
+    res, _ = await run("save", {}, app)
+    assert res.verified is not True and "no document" in (res.error or res.evidence)
+
+
+async def test_save_with_nothing_unsaved_is_no_edit(tmp_path):
+    # the document never turned edited: the save works, but the goal's edit is not shown
+    app = MiniDesktop(title="diagram.png", editor="x")
+    turns = [turn("click", target="Shapes"), turn("save")] + [turn("finish", status="completed", answer=None)] * 4
+    app.buttons = ["Shapes"]
+    result, _, events = await session(app, turns, tmp_path, goal="Task: add one arrow markup to the image and save it.")
+    assert "completed" not in result.done_args["result"]
+    saves = [e for e in events if e.get("type") == "skill" and e["skill"] == "save"]
+    assert saves and "nothing was saved" in saves[0]["evidence"]
+
+
+async def test_save_sees_the_mac_edited_button():
+    app = MiniDesktop(title="diagram.png", editor="x", buttons=["Edited"])
+    res, ctx = await run("save", {}, app)
+    assert res.data.get("had_changes") is True
+
+
+async def test_a_change_goal_cannot_be_finished_as_answered(tmp_path):
+    app = MiniDesktop(items=["draft.txt"])
+    turns = [turn("read_value", query="draft.txt")] + [turn("finish", status="answered", answer="draft.txt")] * 4
+    result, _, _ = await session(app, turns, tmp_path, goal="Task: rename draft.txt to final.txt.")
+    assert "answered" not in result.done_args["result"]
+
+
+# ---------------------------------------------------------------- compute
+
+
+def test_compute_takes_the_last_number_of_each_line():
+    kept, nums = values("Supply ledger, May\nchairs: 370\ntoner: 74\nTOTAL: ???\n")
+    assert nums == [370.0, 74.0] and len(kept) == 4
+    assert values("a: 1\nb: 2\nTOTAL: 3", lines_without="TOTAL")[1] == [1.0, 2.0]
+
+
+async def test_compute_does_the_arithmetic_and_grounds_the_value(tmp_path):
+    doc = "Ledger\nchairs: 355\nbatteries: 436\ntoner: 232\nTOTAL: ???\n"
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor=doc)
+    turns = [turn("read_value", query=None, target=None), turn("compute", op="sum", lines_with=None, lines_without=None),
+             turn("replace_text", find="TOTAL: ???", text="TOTAL: 1023", every=None, target=None), turn("save"),
+             turn("finish", status="completed", answer=None)]
+    result, provider, events = await session(app, turns, tmp_path, desktop_os="windows",
+                                             goal="Task: add up the amounts, replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
+    comp = [e for e in events if e.get("type") == "skill" and e["skill"] == "compute"][0]
+    assert "sum = 1023" in comp["evidence"]
+    assert result.done_args == {"result": {"completed": True}}, [e for e in events if e.get("type") == "postcondition"]
+
+
+async def test_a_wrong_sum_is_not_completed(tmp_path):
+    doc = "Ledger\nchairs: 355\nbatteries: 436\ntoner: 232\nTOTAL: ???\n"
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor=doc)
+    turns = [turn("read_value", query=None, target=None), turn("compute", op="sum", lines_with=None, lines_without=None),
+             turn("replace_text", find="TOTAL: ???", text="TOTAL: 1003", every=None, target=None), turn("save")] + \
+            [turn("finish", status="completed", answer=None)] * 4
+    result, _, _ = await session(app, turns, tmp_path, desktop_os="windows",
+                                 goal="Task: add up the amounts, replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
+    assert "completed" not in result.done_args["result"]

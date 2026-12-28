@@ -63,6 +63,7 @@ class SkillContext(MacroContext):
     texts: list[str] = field(default_factory=list)  # text the skill read (evidence that answers may cite)
     data: dict[str, Any] = field(default_factory=dict)  # structured output of a read skill (rows, count, text)
     window_targets: dict[str, Any] = field(default_factory=dict)  # open window title -> its open() destination
+    evidence: list[str] = field(default_factory=list)  # what earlier reads returned, newest last (compute uses it)
 
     @property
     def on_windows(self) -> bool:

@@ -25,6 +25,8 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.fail("not_found", "no text editor in this window", final=True)
     ctx.memo["ref"] = el["ref"]
     before = el.get("value") if isinstance(el.get("value"), str) and el.get("value") else await read_text(ctx, el)
+    if before is not None:
+        ctx.data.setdefault("before", before)
     repeated = repeated_lines(before or "", a["text"])
     if repeated:
         ctx.fail("rewrite", f"the text repeats {len(repeated)} line(s) already in the document (e.g. {repeated[0]!r}): "

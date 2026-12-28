@@ -62,6 +62,7 @@ def document_name(target: str | None) -> str:
     """The file name a target means when it names an open document by its tab or title ("memo.md. Modified.",
     "*memo.md - Editor"), else ""."""
     name = TAB_STATE.sub("", APP_SUFFIX.sub("", str(target or "").strip())).strip().lstrip("*").strip()
+    name = re.split(r"[\\/]", name)[-1].strip()  # a title that shows the full path (C:\...\memo.txt)
     return name if DOC_NAME.match(name) else ""
 
 

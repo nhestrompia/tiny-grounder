@@ -30,6 +30,7 @@ from .skills.base import SkillContext, SkillResult, execute
 from .skills.ranker import DefaultRanker
 from .skills.registry import FINISH, FINISH_LINE, FINISH_STATUSES, decision_schema, load, response_format
 from .skills.summary import render
+from .skills.intents import Facts, goal_intents, unmet
 from .state import CompactState, goal_core, norm
 
 DONE_REFUSAL_CAP = 2
@@ -159,6 +160,12 @@ DATE_LIKE = re.compile(r"\d|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)
 
 
 TEXT_ARGS = ("text", "find", "new_name", "name", "value")
+ANSWER_CUE = re.compile(r"\?|\b(?:what|which|who|when|how many|how much|report|tell me|answer)\b", re.I)
+
+
+def strip_tab(text: str) -> str:
+    """read_value prefixes a tab's text with "[tab name]"; the document is what follows."""
+    return re.sub(r"^\[[^\]\n]*\]\n", "", text)
 SAVE_GOAL = re.compile(r"\bsav(?:e|ing)\b", re.I)
 
 
@@ -481,6 +488,28 @@ class SkillsSession(PlannerSession):
             problem = ungrounded(name, args, self.goal, self.seen_texts(), own_items=created)
         return problem
 
+    async def facts(self, intents: list[Any]) -> Facts:
+        """The run's verified steps and the document text before the first change and now (read once, at finish,
+        only when an intent is about the document's text)."""
+        before = next((r.data["before"] for r in self.history if r.ok and isinstance(r.data.get("before"), str)), None)
+        if before is None:
+            before = next((strip_tab(r.data["text"]) for r in self.history
+                           if r.ok and r.skill == "read_value" and r.data.get("editor") and isinstance(r.data.get("text"), str)), None)
+        after = None
+        if self.platform_key() != "web" and any(i.kind in ("replace", "type", "append", "compute") for i in intents):
+            self._skill_name = "postcondition"
+            try:
+                res = await execute(self.registry.get("read_value"), self.context(), {})
+                if res.ok and res.data.get("editor") and isinstance(res.data.get("text"), str):
+                    after = strip_tab(res.data["text"])
+            except MacroStop:
+                after = None
+            if after is None:
+                # an editor whose text the tree hides: the latest document text a verified change read back
+                after = next((r.data["after"] for r in reversed(self.history)
+                              if r.ok and r.verified is True and isinstance(r.data.get("after"), str)), None)
+        return Facts(steps=list(self.history), doc_before=before, doc_after=after, web=self.platform_key() == "web")
+
     def changed_since(self, prior: Any, name: str, args: dict[str, Any]) -> bool:
         """A save that already worked is worth redoing after a verified change of another kind made since."""
         if change_kind(name, args) != "save":
@@ -559,7 +588,9 @@ class SkillsSession(PlannerSession):
             return receipt
 
         return SkillContext(self.platform_key(), run_one, last=self._last_receipt, settle_wait=2.0, goal=self.goal,
-                            ranker=self.ranker, state=self.cstate, window_targets=dict(self.window_targets))
+                            ranker=self.ranker, state=self.cstate, window_targets=dict(self.window_targets),
+                            evidence=[str(r.data["text"]) for r in self.history if r.ok and r.skill != "compute"
+                                      and isinstance(r.data.get("text"), str)])
 
     _skill_name = ""
     _front = ""
@@ -648,12 +679,22 @@ class SkillsSession(PlannerSession):
             why = self.pending and ("a change is not verified (" + "; ".join(self.pending.values()) + ")")
             if not why and not self.verified_any:
                 why = "no skill result is verified yet"
+            if not why:
+                # the goal-derived postcondition: every intent met by a verified change of its kind, on its target
+                intents = goal_intents(goal_core(self.goal), web=self.platform_key() == "web")
+                problems = unmet(intents, await self.facts(intents))
+                self.trace.write("postcondition", intents=[i.label() for i in intents], unmet=problems)
+                why = "; ".join(problems)
             payload = {"completed": True}
         else:
             evidence = [t for r in self.history for t in r.texts]
             support = answer_support(args["answer"], result.receipts, evidence)
+            core = goal_core(self.goal)
             why = "" if support else (f"the answer {args['answer']!r} does not appear in anything read so far; "
                                       "read it first (read_value or read_rows) and copy it exactly")
+            if not ANSWER_CUE.search(core) and goal_intents(core, web=self.platform_key() == "web"):
+                # a goal that asks for a change is finished by the change, not by an answer that names it
+                why = "the goal asks for a change, not an answer: finish completed once the change is verified"
             why = why or answer_shape_problem(self.goal, args["answer"])
             if support == "derived":
                 self.trace.write("answer_derived", answer=args["answer"])
