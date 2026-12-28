@@ -134,7 +134,9 @@ def test_failed_read_cannot_supply_a_target_for_the_next_keypress(pinned, failur
         core._last_resolved_surface_id = pinned
         if shape == "standalone":
             result = getattr(core, read["op"])(**{k: v for k, v in read.items() if k != "op"})
-            assert "error" in result
+            expected = {"wrong_crop": "wrong_surface", "unsupported_ocr": "unsupported",
+                        "invalid_snapshot": "invalid_argument"}
+            assert result["error"]["code"] == expected[failure]
         else:
             result = act(action=read) if shape == "single" else act(actions=[read])
             receipt = json.loads(result)
@@ -288,5 +290,87 @@ def test_single_crop_uses_short_ref_owner_with_active_web(surface):
         assert read["surface"] == state.id
         assert read["data"]["text"] == "uia-1/n1"
         assert not web.actions and not adapter.dispatched
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("action,code", [
+    ({"op": "read_text"}, "unsupported"),
+    ({"type": "read_text"}, "unsupported"),
+    ({"read_text": {}}, "unsupported"),
+    ({"op": "wait", "ms": -1}, "invalid_argument"),
+    ({"op": "wait", "text": "Loading"}, "unavailable"),
+])
+def test_failed_inline_observation_preserves_the_previous_key_target(action, code, batch):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._last_resolved_surface_id = core._recent_surface = "uia-1"
+    original = adapter.extract
+
+    def extract(surface):
+        if surface == "uia-2" and "text" in action:
+            raise AdapterError("unavailable", "provider failed")
+        return original(surface)
+
+    adapter.extract = extract
+    try:
+        read = dict(action, surface="uia-2")
+        result = core.act([read] if batch else read)
+        if batch or action.get("op") == "wait":
+            assert result["data"]["steps"][0]["error"]["code"] == code
+        else:
+            assert result["error"]["code"] == code
+        assert core._last_resolved_surface_id == core._recent_surface == "uia-1"
+        assert not adapter.dispatched
+        assert "error" not in core.act({"op": "key", "chord": "DELETE"})
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("read,code", [
+    ({"op": "read_text"}, "unsupported"),
+    ({"op": "read_text", "surface": "uia-2"}, "wrong_surface"),
+    ({"op": "wait", "timeout_ms": -1}, "invalid_argument"),
+])
+def test_inline_read_failure_keeps_the_preceding_successful_write(read, code):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._last_resolved_surface_id = "uia-2"
+    try:
+        key = {"op": "key", "chord": "RETURN"}
+        result = core.act([dict(key, surface="uia-1"), read, {"op": "snapshot"}])
+        assert result["data"]["status"] == "stopped"
+        assert result["data"]["steps"][1]["error"]["code"] == code
+        assert result["data"]["then"] == {"skipped": "batch stopped"}
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
+        assert "error" not in core.act(key)
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1", "uia-1"]
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_failed_text_ref_cannot_retarget_shell_fallback(batch):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    adapter.pages["uia-shell"] = make_page(base_elements())
+    adapter.list_surfaces = lambda: [
+        {"id": sid, "kind": "test", "title": "Program Manager" if sid == "uia-shell" else sid,
+         "active": sid == "uia-shell"} for sid in adapter.pages
+    ]
+    try:
+        state = core._state("uia-2")
+        core._extract(state)
+        core._last_ref_surface = "uia-1"
+        read = {"op": "read_text", "ref": ref_for_element(state, state.page.elements[0])}
+        result = core.act([read] if batch else read)
+        error = result["data"]["steps"][0]["error"] if batch else result["error"]
+        assert error["code"] == "unsupported"
+        assert "error" not in core.act({"op": "key", "chord": "DELETE"})
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
     finally:
         core.close()

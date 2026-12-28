@@ -1639,7 +1639,8 @@ class SnapshotOperationsMixin:
         arguments = {"action": action, "detail": detail}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call("", impl, tool="act", arguments=arguments)
+        call = self._call_read if self._is_text_read(action) else self._call
+        return call("", impl, tool="act", arguments=arguments)
 
     def _explicit_sql_plan(self, page: Any, state: SurfaceState, collection: str, columns: Any, where: Any, group_by: Any, measures: Any, sort: Any, scope: Any, sql: str) -> tuple[str, dict[str, Any], str]:
         try:

@@ -482,6 +482,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         })
         return ServerError(error.code, error.detail, recovery)
 
+    @staticmethod
+    def _is_text_read(action: Any) -> bool:
+        if not isinstance(action, dict):
+            return False
+        op = action.get("op") or action.get("type")
+        return op == "read_text" or (not op and "read_text" in action)
+
     def _call_read(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
         """A failed observation cannot authorize a later unqualified keypress.
 
@@ -489,11 +496,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         previous target only if its state survived, including certified migration.
         """
         previous = self.states.get(getattr(self, "_last_resolved_surface_id", None))
+        previous_ref = self.states.get(getattr(self, "_last_ref_surface", None))
         result = self._call(surface, fn, tool=tool, arguments=arguments)
         if isinstance(result, dict) and "error" in result:
-            self._last_resolved_surface_id = (
-                previous.id if previous is not None and self.states.get(previous.id) is previous else None
-            )
+            def surviving_id(state):
+                return state.id if state is not None and self.states.get(state.id) is state else None
+
+            self._last_resolved_surface_id = surviving_id(previous)
+            self._last_ref_surface = surviving_id(previous_ref)
         return result
 
     def _call(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
@@ -3354,9 +3364,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 try:
                     state = self.states.get(pinned_surface) if pinned_surface else None
                     if state is None:
-                        state = self._resolve_surface(raw.get("surface"), platform=validated_platform)
-                        if pinned_surface is None:
-                            pinned_surface = state.id
+                        state = self._resolve_surface(raw.get("surface"), platform=validated_platform, remember_selection=False)
                     adapter = self._adapter(state)
                     ms = raw.get("ms")
                     timeout_ms = raw.get("timeout_ms", 3000)
@@ -3395,12 +3403,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                         commit_page(state, last_page)
                     else:
                         raise ServerError("invalid_argument", 'wait needs ms (plain settle) or text (poll until present; add "gone":true to wait for disappearance)')
-                except ServerError as exc:
+                except (ServerError, AdapterError) as exc:
                     wait_error = {"code": exc.code, "detail": exc.detail}
                 if wait_error is not None:
                     steps.append({"index": index, "revision": 0, "action": "wait", "status": "failed", "error": wait_error})
                     stopped_at = index
                     break
+                if pinned_surface is None:
+                    pinned_surface = self._last_resolved_surface_id = state.id
                 steps.append({
                     "index": index,
                     "revision": self.states.get(pinned_surface).revision if self.states.get(pinned_surface) else 0,
@@ -3429,8 +3439,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                     window_identity=identity if index > 0 else None,
                 )
 
-            out = self._call(pinned_surface or "", run_step, tool="act", arguments={"action": raw})
-            if pinned_surface is None and routing.get("surface"):
+            text_read = self._is_text_read(raw)
+            call = self._call_read if text_read else self._call
+            out = call(pinned_surface or "", run_step, tool="act", arguments={"action": raw})
+            if pinned_surface is None and routing.get("surface") and not (text_read and "error" in out):
                 pinned_surface = str(routing["surface"])
                 initial_page = routing.get("initial_page")
 
