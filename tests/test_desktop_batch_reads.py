@@ -88,6 +88,23 @@ def test_batch_screenshot_over_mcp(backend, capture_fails, monkeypatch):
         core.close()
 
 
+def test_ax_separate_action_and_read_are_dispatched_once(ax_batch):
+    core, _, surface, state, _, calls = ax_batch
+    server, pool = build_mcp(core, profile="full")
+    try:
+        tool = server._tool_manager.get_tool("act").fn
+        action = click(surface, state)
+        for invalid in ([{"op": "screenshot", "max_side": 8193}], [{"op": "find"}],
+                        [action], [action, {"op": "snapshot"}], [{"op": "key", "chord": "RETURN"}]):
+            assert json.loads(tool(action=action, actions=invalid))["error"]["code"] == "invalid_argument"
+            assert not calls
+        result = json.loads(tool(action=action, actions=[{"op": "snapshot"}]))
+        assert result["data"]["then"]["kind"] == "snapshot"
+        assert len(calls) == 1
+    finally:
+        pool.shutdown(wait=True)
+
+
 def test_ax_trailing_snapshot_has_current_refs(ax_batch):
     core, adapter, surface, state, dumps, calls = ax_batch
     out = core.act([click(surface, state), {"op": "snapshot", "budget": 1200}])
@@ -332,3 +349,30 @@ def test_read_only_desktop_batch_honors_platform_over_active_web(op, monkeypatch
         assert web.actions == []
     finally:
         core.close()
+
+
+@pytest.mark.parametrize(("blocker", "hint", "tool"), [
+    ("a modal or overlay in the same window; next: inspect", "overlay", "snapshot"),
+    ("application modal window 'Save'; next: inspect", "modal dialog", "surfaces"),
+    ("application window 'Document'; next: inspect", "application's windows", "surfaces"),
+    ("Other window 'Do not use as a call'; next: inspect", "which window", "surfaces"),
+])
+@pytest.mark.parametrize("pre_dispatch", [False, True])
+def test_ax_occlusion_suggests_only_observation(ax_batch, monkeypatch, blocker, hint, tool, pre_dispatch):
+    core, adapter, surface, state, _, _ = ax_batch
+    adapter._active_walk = ""
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(args)
+        raise AdapterError("invalid_bounds", "the referenced element is covered by " + blocker,
+                           pre_dispatch=pre_dispatch)
+
+    monkeypatch.setattr(adapter, "_run_action", refuse)
+    result = core.act([click(surface, state), {"op": "key", "chord": "RETURN"}])
+    assert len(attempts) == 1
+    assert result["data"]["status"] == "stopped"
+    recovery = result["data"]["steps"][0]["error"]["recovery"]
+    assert recovery["dispatched"] == (False if pre_dispatch else "unknown")
+    assert hint in recovery["action"]
+    assert recovery["next_call"] == {"tool": tool, "arguments": {"surface": surface} if tool == "snapshot" else {}}

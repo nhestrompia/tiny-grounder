@@ -82,7 +82,7 @@ ACTION_DESCRIPTION = (
 DESKTOP_ACTION_DESCRIPTION = (
     "Run one action or 1-16 steps. Stop on failure. Typing focuses its target. replace=true selects all. "
     'actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. '
-    "Optional last step: snapshot, find(text), screenshot or ocr."
+    "Use actions alone for a batch. Optional last step: snapshot, find(text), screenshot or ocr."
 )
 MACOS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION
 MIXED_ACTION_DESCRIPTION = (
@@ -131,7 +131,7 @@ WINDOWS_DESKTOP_INSTRUCTIONS = (
 )
 WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "One step: action={\"op\":\"click\",\"ref\":\"R\"}; batch: actions=[...] (1-16), never both; stops on failure. "
-    "The result line is the verified outcome; re-read only if it says not applied or unverified. "
+    "Observed reports current state. Verified confirms an effect. Use select for rows. "
     "End a batch with {\"op\":\"snapshot\"}, {\"op\":\"find\",\"text\":\"…\"}, {\"op\":\"screenshot\"} or {\"op\":\"ocr\"} to read in one call. "
     "Menus in one op: {\"op\":\"context_menu\",\"ref\":\"R\",\"path\":[\"New\",\"Key\"]} or {\"op\":\"menu\",\"path\":[\"Edit\",\"New\",\"Key\"]}; batch a ref-less type after it to name the new item. "
     "Key {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves; prefer key chords over menus. "
@@ -698,11 +698,20 @@ def build_mcp(
         if action is not None and actions is not None:
             if isinstance(action, dict) and isinstance(actions, list):
                 merged = actions if actions and actions[0] == action else [action, *actions]
-                resolved_adapter = core._batch_read_adapter(merged)
+                resolved_adapter = (core._batch_read_adapter(merged) if platform is None
+                                    else core._batch_read_adapter(merged, platform=platform))
             else:
                 merged = []
                 resolved_adapter = None
-            if resolved_adapter == "uia" and isinstance(action, dict) and isinstance(actions, list):
+            # Some clients send the write in action and only its readback in actions.
+            # On AX accept that unambiguous pair, never two competing write lists.
+            # The normal batch preflight still validates the read before dispatch.
+            ax_readback = (
+                resolved_adapter == "ax" and len(merged) == 2 and len(actions) == 1
+                and isinstance(merged[1], dict)
+                and merged[1].get("op") in ("snapshot", "find", "screenshot", "ocr")
+            )
+            if resolved_adapter == "uia" or ax_readback:
                 if len(merged) > 16:
                     error = act_shape_error("combined action list must contain at most 16 steps")
                     return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)

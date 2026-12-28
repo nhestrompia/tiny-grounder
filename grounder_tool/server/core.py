@@ -1848,6 +1848,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 }
                 if state.adapter == "uia":
                     recovery["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
+                elif state.adapter == "ax" and exc.code == "invalid_bounds" and exc.recovery:
+                    for key in ("action", "next_call"):
+                        if key in exc.recovery:
+                            recovery[key] = exc.recovery[key]
                 raise ServerError(
                     exc.code, exc.detail,
                     recovery,

@@ -165,6 +165,26 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
     return AdapterError("action_failed", detail)
 
 
+def _occlusion_recovery(detail: str, surface: str) -> dict[str, Any] | None:
+    """Translate axdump's fixed refusal prefixes without interpreting window titles as calls."""
+    prefix = "the referenced element is covered by "
+    if not detail.startswith(prefix):
+        return None
+    blocker = detail[len(prefix):]
+    if blocker.startswith("a modal or overlay in the same window;"):
+        return {
+            "action": "inspect the overlay before interacting with the covered control",
+            "next_call": {"tool": "snapshot", "arguments": {"surface": surface}},
+        }
+    if blocker.startswith("application modal window '"):
+        action = "inspect the application's modal dialog before returning to the target"
+    elif blocker.startswith(("application window '", "another window of the same application;")):
+        action = "check the application's windows and bring the intended one forward"
+    else:
+        action = "check which window covers the target before bringing the target forward"
+    return {"action": action, "next_call": {"tool": "surfaces", "arguments": {}}}
+
+
 def capture_bounds(window_info: dict[str, Any]) -> list[float]:
     """Bounds of the composited window capture: the owner plus any attached sheet area."""
     surface = window_info.get("surface_bounds")
@@ -744,6 +764,8 @@ class AXAdapter(DesktopAdapter):
         try:
             result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
         except AdapterError as exc:
+            if exc.code == "invalid_bounds" and not exc.recovery:
+                exc.recovery = _occlusion_recovery(exc.detail, surface)
             row = self._row_backing_element(surface, element) if op == "click" and exc.code == "not_actionable" else None
             if row is None:
                 raise

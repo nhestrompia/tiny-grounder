@@ -207,6 +207,9 @@ def _act_result_line(data: dict[str, Any]) -> str:
     elif explicit_unverified:
         line = "result: unverified"
     else:
+        # A focused control or a changed property is observable after input
+        # even when the intended action (e.g. opening an editor) did not occur.
+        evidence = "verified" if data.get("verified") is True else "observed"
         readback = data.get("readback") if isinstance(data.get("readback"), dict) else {}
         cell = readback.get("cell") if isinstance(readback.get("cell"), dict) else None
         if cell is None:
@@ -242,7 +245,7 @@ def _act_result_line(data: dict[str, Any]) -> str:
             )
             or bool(data.get("state_changes"))
         ):
-            line = f"result: verified — cell {cell.get('ref', '')} = {_json(cell.get('content', ''))}"
+            line = f"result: {evidence} — cell {cell.get('ref', '')} = {_json(cell.get('content', ''))}"
         elif line == "result: done":
             confirmed = data.get("confirmed")
             confirmed_items = confirmed if isinstance(confirmed, list) else []
@@ -255,7 +258,11 @@ def _act_result_line(data: dict[str, Any]) -> str:
                 for prefix in ("state confirmed: ", "confirmed: "):
                     fact = fact.replace(prefix, "", 1)
                 if len(fact) <= 112:
-                    line = f"result: verified — {fact}"
+                    line = f"result: {evidence} — {fact}"
+                    action = data.get("action")
+                    if (isinstance(action, dict) and action.get("op") == "click"
+                            and readback.get("selected") is False and "selected=false" in fact):
+                        line += "; use select to select the row"
                     label_match = re.match(r"^(.*?) \((?:checkbox|combobox|button|listitem|option|radio|textbox|treeitem)\)", fact)
                     if label_match:
                         state_match = re.search(r"\b(checked|selected|expanded|value)=([^\s]+)", fact)
@@ -271,12 +278,12 @@ def _act_result_line(data: dict[str, Any]) -> str:
                             )
                     _remove_list_item(data, "confirmed", confirmed_index)
                 else:
-                    line = "result: verified"
+                    line = f"result: {evidence}"
             else:
                 changes = data.get("state_changes")
                 change_index = next((
                     index for index, item in enumerate(changes)
-                    if isinstance(item, dict) and isinstance(item.get("changes"), dict)
+                    if isinstance(item, dict) and isinstance(item.get("changes"), dict) and item["changes"]
                 ), None) if isinstance(changes, list) else None
                 if change_index is not None:
                     change = changes[change_index]
@@ -287,11 +294,11 @@ def _act_result_line(data: dict[str, Any]) -> str:
                     label = str(change.get("label") or "")
                     role = str(change.get("role") or "control")
                     if len(_json(state)) <= 60:
-                        line = f"result: verified — {role} {_json(label)} {field}={_short_receipt_value(state, 60)}"
+                        line = f"result: {evidence} — {role} {_json(label)} {field}={_short_receipt_value(state, 60)}"
                         _remove_list_item(data, "state_changes", change_index)
                         _remove_duplicate_state_for_label(data, label, role=role, field=field, value=state)
                     else:
-                        line = f"result: verified — {role} {_json(label)} {field} changed"
+                        line = f"result: {evidence} — {role} {_json(label)} {field} changed"
                 else:
                     readback = data.get("readback")
                     verified_step = next((
@@ -329,7 +336,7 @@ def _act_result_line(data: dict[str, Any]) -> str:
         closed_title = str(closed.get("title") or "") if isinstance(closed, dict) else ""
         replacement = closed.get("replacement_surface") if isinstance(closed, dict) else None
         parent_title = str(replacement.get("title") or "") if isinstance(replacement, dict) else ""
-        if line.startswith(("result: committed", "result: verified", "result: done — closed")):
+        if line.startswith(("result: committed", "result: verified", "result: observed", "result: done — closed")):
             line += f'; closed "{closed_title}"' if closed_title else "; dialog closed"
             if parent_title:
                 line += f'; back to "{parent_title}"'
@@ -345,7 +352,7 @@ def _act_result_line(data: dict[str, Any]) -> str:
         title = str(item.get("title") or data.get("title") or item.get("surface") or "window")
         controls_listed = bool(item.get("buttons") or item.get("controls"))
         suffix = "; controls listed below" if controls_listed else "; snapshot it to act"
-        if line.startswith(("result: committed", "result: verified", "result: done — closed")):
+        if line.startswith(("result: committed", "result: verified", "result: observed", "result: done — closed")):
             line += f'; opened "{title}"' + suffix
         elif not failure and not explicit_unverified:
             line = f'result: done — opened "{title}"' + suffix

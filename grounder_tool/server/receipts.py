@@ -352,6 +352,71 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
 DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do not snapshot/screenshot/OCR just to confirm; batch dependent steps"
 
 
+def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, Any]:
+    """Share repeated guidance inside one AX action receipt, keeping per-ref state intact."""
+    if adapter != "ax":
+        return _drop_empty(out)
+    out = dict(out)
+    readback = out.get("readback")
+    if (
+        not isinstance(readback, dict) or not _present(readback.get("value"))
+        or out.get("status") not in {"settled", "completed"}
+        or out.get("final_extraction_error") or out.get("diff_complete") is False
+    ):
+        out.pop("hint", None)
+
+    seen: dict[str, dict[str, Any]] = {}
+    rename_examples: set[str] = set()
+
+    def compact(control: Any) -> Any:
+        if not isinstance(control, dict) or not control.get("ref"):
+            return control
+        item = dict(control)
+        previous = seen.setdefault(str(item["ref"]), {})
+        # Only guidance is shared: focus/selection membership, labels, values, booleans,
+        # context and exceptional instructions remain at their original locations.
+        for key in ("operations", "example", "finish_example", "input_hint", "shortcut_hint"):
+            if key not in item:
+                continue
+            value = item[key]
+            if key in previous and previous[key] == value:
+                item.pop(key)
+            else:
+                previous[key] = value
+        example = item.get("example")
+        operations = control.get("operations")
+        if (
+            isinstance(example, dict) and example == {
+                "op": "type", "ref": item["ref"], "text": "<new item name>",
+                "replace": True, "submit": True,
+            }
+            and isinstance(operations, list) and "type" in operations
+            and not any(control.get(key) for key in ("editing", "input_hint", "shortcut_hint", "finish_example"))
+        ):
+            # This exact generic rename template can teach identical row controls once.
+            # Each ref still advertises its own operations; editor and submenu examples
+            # encode different behavior and never enter this template pool.
+            signature = json.dumps([item.get("role"), operations], sort_keys=True)
+            if signature in rename_examples:
+                item.pop("example")
+            else:
+                rename_examples.add(signature)
+        return item
+
+    if isinstance(out.get("focus"), dict):
+        out["focus"] = compact(out["focus"])
+    for key in ("selected", "form"):
+        if isinstance(out.get(key), list):
+            out[key] = [compact(item) for item in out[key]]
+    if isinstance(out.get("handles"), dict):
+        handles = dict(out["handles"])
+        for key in ("controls", "navigation"):
+            if isinstance(handles.get(key), list):
+                handles[key] = [compact(item) for item in handles[key]]
+        out["handles"] = handles
+    return _drop_empty(out)
+
+
 def _clip_state_text(value: Any, limit: int = 80) -> Any:
     if not isinstance(value, str):
         return value
@@ -1216,7 +1281,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
             out["collections"] = compacted[:4]
         out["next_call"] = file_panel_batch
         out["hint"] = DESKTOP_ACT_HINT
-        return _drop_empty(out)
+        return _compact_ax_action_guidance(out, state.adapter)
     if detail_actions and inline_batch and inline_batch.get("actions") and all(
         isinstance(action, dict) and action.get("op") == "key" and str(action.get("chord", "")).upper() in {"ENTER", "CMD+ENTER"}
         for action in inline_batch["actions"]
@@ -1247,7 +1312,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         if detail_actions:
             out["optional_detail_steps"] = {"actions": detail_actions, "before_final_enter": True}
     out["hint"] = DESKTOP_ACT_HINT
-    return _drop_empty(out)
+    return _compact_ax_action_guidance(out, state.adapter)
 
 
 def _slim_recovery_control(item: Any) -> dict[str, Any]:
@@ -1279,11 +1344,11 @@ def compact_desktop_error(error: dict[str, Any], *, uia: bool = False) -> dict[s
         "outcome": recovery.get("outcome"),
         "repeated_failure": recovery.get("repeated_failure"),
         "failure_count": recovery.get("failure_count"),
+        "next_call": recovery.get("next_call"),
     })
     if uia:
         slim_recovery.update(_drop_empty({
             "replacement_surface": recovery.get("replacement_surface"),
-            "next_call": recovery.get("next_call"),
         }))
         surfaces = recovery.get("surfaces")
         if isinstance(surfaces, list) and surfaces:
@@ -1371,4 +1436,4 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
-    return _drop_empty(out)
+    return _compact_ax_action_guidance(out, state.adapter)

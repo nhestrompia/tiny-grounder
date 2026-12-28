@@ -212,7 +212,13 @@ def test_act_result_lines_cover_done_readback_surface_change_and_explicit_failur
         ({"status": "failed", "verification": "readback did not match"}, 'result: not applied — "readback did not match"'),
         ({"file_type_mismatch": True, "file_type": "Paint project (*.paint)", "requested_extension": ".png"}, "result: not applied — file type 'Paint project (*.paint)' does not match .png"),
         ({"committed": ["old fact (committed)"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: committed — cell A4 = "=SUM(A1:A3)"'),
-        ({"confirmed": ["state confirmed: A4 (textbox) value=total"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: verified — cell A4 = "=SUM(A1:A3)"'),
+        ({"confirmed": ["state confirmed: A4 (textbox) value=total"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: observed — cell A4 = "=SUM(A1:A3)"'),
+        ({"verified": True, "readback": {"cell": {"ref": "A4", "content": 2}}}, 'result: verified — cell A4 = 2'),
+        ({"action": {"op": "click"}, "readback": {"selected": False},
+          "confirmed": ["state confirmed: Row (option) selected=false focused"]},
+         "result: observed — Row (option) selected=false focused; use select to select the row"),
+        ({"action": {"op": "key", "chord": "ENTER"}, "confirmed": ["focus confirmed: Row (option) selected=false"]},
+         "result: observed — focus Row (option) selected=false"),
     ]
     for data, expected in cases:
         _out, block = compact_uia_text_blocks(_envelope("act", data))
