@@ -100,6 +100,18 @@ class VMLock:
 
 # ------------------------------------------------------------------ VM helper transport
 
+def with_retries(label: str, fn, tries: int = 5):
+    """The Windows VM's sshd drops connections for minutes at a time; copies and helper ops are idempotent."""
+    for attempt in range(tries):
+        try:
+            return fn()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            if attempt == tries - 1:
+                raise
+            print(f"[vm] {label}: transport error ({str(exc)[:80]}), retrying", flush=True)
+            time.sleep(20 * (attempt + 1))
+
+
 class Mac:
     def __init__(self) -> None:
         from demo.macapps.vm import VMConfig
@@ -107,6 +119,9 @@ class Mac:
         self.deployed = False
 
     def deploy(self) -> None:
+        with_retries("deploy", self._deploy)
+
+    def _deploy(self) -> None:
         from demo.macapps.vm import deploy, put, run_vm
         if not self.deployed:
             deploy(self.vm, sync_tiny_source=True)  # bench-macapps/remote.py and the tiny-grounder source
@@ -129,6 +144,9 @@ class Win:
         self.deployed = False
 
     def deploy(self) -> None:
+        with_retries("deploy", self._deploy)
+
+    def _deploy(self) -> None:
         from demo.winapps.vm import deploy, put, remote_ps
         if not self.deployed:
             deploy(self.vm, sync_tiny_source=True)
@@ -140,16 +158,8 @@ class Win:
     def op(self, operation: str, task_id: str, answer: str = "", timeout: float = 150) -> dict:
         from demo.winapps.vm import collect_job, run_interactive
         args = [WIN_PY, WIN_DIR + r"\vm_win.py", operation, task_id] + (["--answer", answer] if answer else [])
-        for attempt in range(5):  # the VM's sshd drops connections now and then; helper ops are idempotent
-            try:
-                result = run_interactive(self.vm, f"everyday-{operation}-{task_id}", {"command": args, "cwd": WIN_DIR},
-                                         timeout=timeout)
-                break
-            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                if attempt == 4:
-                    raise
-                print(f"[win] {operation} {task_id}: transport error ({str(exc)[:80]}), retrying", flush=True)
-                time.sleep(20 * (attempt + 1))
+        result = with_retries(f"{operation} {task_id}", lambda: run_interactive(
+            self.vm, f"everyday-{operation}-{task_id}", {"command": args, "cwd": WIN_DIR}, timeout=timeout))
         for _ in range(8):
             lines = [line for line in str(result.get("stdout") or "").splitlines() if line.strip()]
             if lines:
@@ -248,8 +258,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     deadline = time.time() + args.max_minutes * 60
     log = out_root / f"{args.platform}.log"
     for i, task in enumerate(tasks, 1):
-        if record_path(out, args.agent, task["id"]).exists():
-            continue
+        existing = record_path(out, args.agent, task["id"])
+        if existing.exists():
+            rec = json.loads(existing.read_text(encoding="utf-8"))
+            if rec.get("valid", True) or not str(rec.get("invalid_reason", "")).startswith("reset/setup failed"):
+                continue
+            # the VM transport failed before the agent started: not a scored run, so set it aside and run again
+            aside = out_root / "superseded"
+            aside.mkdir(parents=True, exist_ok=True)
+            for f in existing.parent.glob(existing.name.replace("__0.json", "__0*")):
+                f.replace(aside / f.name)
         if time.time() > deadline:
             print(f"== deadline reached; rerun to resume ({datetime.now():%H:%M})", flush=True)
             return 0

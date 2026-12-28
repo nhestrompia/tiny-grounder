@@ -337,8 +337,10 @@ def load_everyday(path: Path, rel: str) -> Iterator[TaskSpec]:
         site = str(item.get("site", ""))
         scope = (site if site not in ("", "any") else "open-web") if web else str(item.get("app", ""))
         spec = (item.get("check") or {}).get("answer") or {}
+        # every string a contains_all answer needs, but only the canonical first one of a contains_any list: the rest
+        # are synonyms ("brief", "transient"), general vocabulary rather than values of the task
         yield TaskSpec("web" if web else str(item["platform"]), str(item["id"]), str(item.get("request", "")), scope,
-                       rel, held_out="everyday", answers=_answers(*(spec.get("any") or spec.get("all") or [])))
+                       rel, held_out="everyday", answers=_answers(*(spec.get("all") or spec.get("any", [])[:1])))
 
 
 def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
