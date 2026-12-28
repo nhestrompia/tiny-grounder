@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Desktop action batches can end with a snapshot, text search, screenshot or OCR read. Invalid read arguments stop the batch before any action runs. A failed read leaves completed action receipts intact.
+- macOS receipts repeat fewer instructions and suggest how to inspect a control covered by another window. Windows distinguishes observed state from verified effects, identifies read-only fields and stops incomplete document searches without choosing a partial match.
+- Web snapshots prioritize a visible search input on crowded pages. Paginated reads preserve completed pages across timeouts and report gaps that prevent a definitive ranking.
+- Benchmark runners preserve interrupted launch evidence and reject incomplete official score sets.
 - Benchmarks: a 30-task macOSWorld port (`demo/macapps/macosworld.json`, 29 runnable) on a generic `shell_grade` checker, with `--task-file` in the macOS bench, and its five-tool results in the README.
 - Web: `done` blocks a SUCCESS answer with empty data or an absence sentence once when NOT_FOUND fits, flags finishing on a listing after opening one of its items, asks for a missing typed answer or a wrong-shape answer with a blocked receipt and a corrected example instead of ending the session, and no longer asks to confirm the final page. Navigating batches return a short arrival receipt, a ref-less first click attaches a snapshot, `read_rows` waits briefly for a collection that loads after a click, reports overlapping pages only when a page-size control exists, and date columns accept month/year text filters.
 - macOS: open apps that have no window, type newlines and tabs as real keys, re-read pages that change while loading, read and set slider values with named ends, name SwiftUI switches by their row, select off-screen rows by key, report windows an action opens and pastes that change nothing, and add Finder select/move/copy/new-folder operations.
