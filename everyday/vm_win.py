@@ -425,6 +425,12 @@ def prepare(task: dict) -> dict:
 
 # ------------------------------------------------------------------ checks
 
+def has_text(want: str, text: str) -> bool:
+    """Spoken text matches written text: case, punctuation and spacing are ignored ("hello world" ~ "Hello, World!")."""
+    norm = lambda s: " ".join(re.findall(r"[^\W_]+", s.lower()))
+    return f" {norm(want)} " in f" {norm(text)} "
+
+
 def url_matches(spec: dict, url: str, title: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     if host.startswith("consent.") or not url.startswith("http"):
@@ -534,7 +540,7 @@ def check_one(spec: dict, task_id: str, answer: str) -> tuple[bool, str]:
                 return False, f"still present {rel}"
         if spec.get("is_dir") and not any(os.path.isdir(p) for p in found):
             return False, "not a directory"
-        if spec.get("contains") and not any(os.path.isfile(p) and spec["contains"].lower() in Path(p).read_text(errors="replace").lower() for p in found):
+        if spec.get("contains") and not any(os.path.isfile(p) and has_text(spec["contains"], Path(p).read_text(errors="replace")) for p in found):
             return False, "text not found"
         return True, f"ok {[Path(p).name for p in found][:3]}"
     if kind == "zip":

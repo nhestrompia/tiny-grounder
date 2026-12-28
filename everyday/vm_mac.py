@@ -367,6 +367,12 @@ def safari_visits(since: float) -> list[tuple[str, str]]:
     return [(str(u), str(t)) for u, t in rows]
 
 
+def has_text(want: str, text: str) -> bool:
+    """Spoken text matches written text: case, punctuation and spacing are ignored ("hello world" ~ "Hello, World!")."""
+    norm = lambda s: " ".join(re.findall(r"[^\W_]+", s.lower()))
+    return f" {norm(want)} " in f" {norm(text)} "
+
+
 def url_matches(spec: dict, url: str, title: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     if host.startswith("consent.") or not url.startswith("http"):
@@ -466,7 +472,7 @@ def check_one(spec: dict, task_id: str, answer: str) -> tuple[bool, str]:
                 if os.path.isfile(p):
                     raw = R.rtf_file_plaintext(Path(p)) if p.lower().endswith(".rtf") else Path(p).read_text(errors="replace")
                     texts.append(raw)
-            if not any(spec["contains"].lower() in t.lower() for t in texts):
+            if not any(has_text(spec["contains"], t) for t in texts):
                 return False, f"text not found in {found}"
         return True, f"ok {found[:3]}"
     if kind == "zip":
@@ -497,7 +503,7 @@ end tell'''
         return ok, f"reminders: {rows[:4]}"
     if kind == "note_contains":
         texts = R.note_plaintexts_all() if hasattr(R, "note_plaintexts_all") else []
-        hits = [t for t in texts if spec["text"].lower() in t.lower()]
+        hits = [t for t in texts if has_text(spec["text"], t)]
         return bool(hits), f"{len(hits)} note(s) contain the text"
     if kind == "calendar_event":
         day = relative_date(spec["when"])
@@ -533,7 +539,7 @@ end tell'''
         hits = [r for r in rows if r[1] is not None and lo <= float(r[1]) <= hi and r[0] == 3]
         return bool(hits), f"timers (state, duration, modified, title): {rows[:4]}"
     if kind == "stickies_contains":
-        hits = [p for p, text in R.stickies_plaintext_files() if spec["text"].lower() in text.lower()]
+        hits = [p for p, text in R.stickies_plaintext_files() if has_text(spec["text"], text)]
         return bool(hits), f"{len(hits)} sticky note(s) contain the text"
     if kind == "ax_text":
         page = axdump(spec["app"])

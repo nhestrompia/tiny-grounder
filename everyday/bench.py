@@ -171,7 +171,13 @@ def check_task(host: Any, task: dict, answer: str) -> dict:
         except Exception as exc:
             return {"ok": False, "passed": False, "message": f"live source error: {exc}"}
         return {"ok": True, "passed": passed, "message": message}
-    return host.op("check", task["id"], answer)
+    result: dict = {}
+    for attempt in range(3):  # an app query (Notes, Calendar) can hang once; the state it reads does not change
+        result = host.op("check", task["id"], answer)
+        if result.get("ok", True):
+            return result
+        time.sleep(8)
+    return {**result, "message": "CHECK ERROR " + str(result.get("message"))}
 
 
 # ------------------------------------------------------------------ agent attempts (demo execute, patched helpers)

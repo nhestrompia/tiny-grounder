@@ -2227,6 +2227,12 @@
     {
      "op": "edge_open",
      "url": "https://www.google.com/maps/search/coffee+shops+near+Times+Square"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "consent\\.",
+     "wait": 6,
+     "js": "(() => { const b = [...document.querySelectorAll('button, input[type=submit]')].find(x => /reject all/i.test(x.innerText || x.value || '')); if (b) b.click(); })()"
     }
    ],
    "cleanup": [],

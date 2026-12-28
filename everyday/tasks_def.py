@@ -56,8 +56,14 @@ def mweb(id_, request, site, category, check, goal_url=None, **kw):
     task(id_, request, "mac", "web", "Safari", category, check, site=site, start=MAC_WEB_START, goal=goal, **kw)
 
 
+CONSENT_REJECT = ("(() => { const b = [...document.querySelectorAll('button, input[type=submit]')]"
+                  ".find(x => /reject all/i.test(x.innerText || x.value || '')); if (b) b.click(); })()")
+
+
 def wweb(id_, request, site, category, check, goal_url=None, urls=None, goal=None, **kw):
     goal = goal if goal is not None else ([{"op": "edge_open", "url": goal_url}] if goal_url else [])
+    if goal_url and "google." in goal_url:  # a fresh profile meets Google's cookie page first, as the agent does
+        goal.append({"op": "edge_eval", "tab": r"consent\.", "wait": 6, "js": CONSENT_REJECT})
     task(id_, request, "windows", "web", "Edge", category, check, site=site,
          start={"op": "edge_fresh", "urls": urls or [WIN_WEB]}, goal=goal, **kw)
 

@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 from collections import defaultdict
 from pathlib import Path
 
 from everyday.bench import load_tasks
+
+
+CHECK_ERROR = re.compile(r"^(CHECK ERROR |[A-Za-z]+(Error|Expired|Exception): )")
 
 
 def records(root: Path) -> dict[str, dict]:
@@ -24,6 +28,8 @@ def records(root: Path) -> dict[str, dict]:
             rec = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        if CHECK_ERROR.match(str(rec.get("checker_message") or "")):  # the checker broke, not the agent
+            rec = {**rec, "valid": False, "invalid_reason": "checker error: " + str(rec.get("checker_message"))[:120]}
         out[rec["task_id"]] = rec
     return out
 

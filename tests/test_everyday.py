@@ -99,3 +99,11 @@ def test_url_matching():
     xkcd = {"hosts": ["xkcd.com"], "use_title": False, "all": [r"^https?://(www\.)?xkcd\.com/?$"]}
     assert m(xkcd, "https://xkcd.com/", "xkcd: Something")
     assert not m(xkcd, "https://xkcd.com/2000/", "")
+
+
+def test_text_match_ignores_case_and_punctuation():
+    for mod in (vm_win,):
+        assert mod.has_text("hello world", "Hello, World!\n")
+        assert mod.has_text("call mom on sunday", "Call Mom on Sunday.")
+        assert not mod.has_text("hello world", "helloworld")
+        assert not mod.has_text("mom", "moment")
