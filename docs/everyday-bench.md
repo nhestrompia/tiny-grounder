@@ -123,6 +123,25 @@ The `flaky` column of the task table has the reason per task. In short:
   from). Every registry write now exports the key first, and restores import the baseline export; a test keeps
   `New-Item -Force` away from registry keys.
 
+## Tool findings (tiny-grounder, not the benchmark)
+
+These are scored as they happened; the benchmark does not work around them.
+
+- **Windows `open("Calculator")` fails.** The Calculator app is installed in the VM
+  (`Microsoft.WindowsCalculator_11.2607.0.0_arm64__8wekyb3d8bbwe`, and `C:\WINDOWS\system32\calc.exe` is on PATH),
+  but `open({"app": "Calculator"})` returns `desktop application fallback failed: open_failed: could not launch
+  'Calculator': [WinError 2] The system cannot find the file specified; open takes a program on PATH (notepad),
+  Settings, File Explorer, a known folder (Documents, Downloads, Desktop, Pictures, Music, Videos) or a listed window
+  title`. Retrying with `open({"app": "calc"})` returns `status: "ambiguous"` on a File Explorer window, because
+  `calc` fuzzy-matched a folder named `check-v2-calc-to-notepad`. All three Windows calculator tasks
+  (ev-win-calc-sqrt, ev-win-calc-divide, ev-win-feet-cm) failed this way with both agents' runs scored as they are.
+  The fix belongs in the Windows open resolver: map the display name of an installed Store app (or its PATH alias)
+  before falling back to folder matching.
+- **Mac Finder's home listing missed the Music folder.** In ev-mac-play-song, `read_rows` on the home folder returned
+  27 rows, six of them unlabeled (`[null]`), and no Music row, although setup had written
+  `~/Music/everyday-tune.wav`; `find("Music")` found nothing either. Haiku reported "No Music folder exists in the home
+  folder" and the task failed.
+
 ## Results
 
 RESULTS_PLACEHOLDER
