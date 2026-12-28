@@ -126,7 +126,7 @@
      "app": "Clock"
     }
    ],
-   "flaky": "timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, so the pass path is unvalidated",
+   "flaky": "timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, but a live agent run confirmed the pass path",
    "timeout_seconds": 240,
    "max_calls": 35
   },
@@ -166,7 +166,7 @@
      "minute": 0
     }
    ],
-   "flaky": "alarm creation is not scriptable outside the GUI, so the pass path is unvalidated",
+   "flaky": "alarm creation is not scriptable outside the GUI; a live agent run confirmed the pass path",
    "timeout_seconds": 240,
    "max_calls": 35
   },
@@ -2436,7 +2436,7 @@
    },
    "goal": [],
    "cleanup": [],
-   "flaky": "adding a bookmark is not scriptable from outside the GUI; pass path unvalidated",
+   "flaky": "adding a bookmark is not scriptable from outside the GUI; a live agent run confirmed the pass path",
    "timeout_seconds": 240,
    "max_calls": 35
   },

@@ -84,11 +84,11 @@ task("ev-mac-mute", "mute the sound", "mac", "desktop", "System Settings", "sett
      goal=[{"op": "volume", "level": 50, "muted": True}])
 task("ev-mac-timer", "set a timer for 5 minutes", "mac", "desktop", "Clock", "productivity",
      {"type": "clock_timer", "seconds": [290, 310]}, cleanup=[{"op": "quit", "app": "Clock"}],
-     flaky="timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, so the pass path is unvalidated")
+     flaky="timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, but a live agent run confirmed the pass path")
 task("ev-mac-alarm", "wake me up at 7 tomorrow morning", "mac", "desktop", "Clock", "productivity",
      {"type": "clock_alarm", "hour": 7, "minute": 0}, setup=[{"op": "alarm_delete_at", "hour": 7, "minute": 0}],
      cleanup=[{"op": "quit", "app": "Clock"}, {"op": "alarm_delete_at", "hour": 7, "minute": 0}],
-     flaky="alarm creation is not scriptable outside the GUI, so the pass path is unvalidated")
+     flaky="alarm creation is not scriptable outside the GUI; a live agent run confirmed the pass path")
 task("ev-mac-calendar-dentist", "add a calendar event for friday at 3pm called dentist", "mac", "desktop", "Calendar",
      "productivity", {"type": "calendar_event", "title_contains": "dentist", "when": "friday", "hour": 15},
      setup=[{"op": "calendar_delete_containing", "text": "dentist"}],
@@ -309,7 +309,7 @@ wweb("ev-web-win-blackhole", "pull up the wikipedia page for black holes", "wiki
 wweb("ev-web-win-react-stars", "how many stars does react have on github", "github.com", "lookup",
      answer("gh_stars", repo="facebook/react", rel=0.03))
 wweb("ev-web-win-bookmark", "bookmark this page", "python.org", "browser", {"type": "edge_bookmark", "regex": r"python\.org"},
-     urls=["https://www.python.org/"], flaky="adding a bookmark is not scriptable from outside the GUI; pass path unvalidated")
+     urls=["https://www.python.org/"], flaky="adding a bookmark is not scriptable from outside the GUI; a live agent run confirmed the pass path")
 FONT_JS = "parseFloat(getComputedStyle(document.querySelector('#mw-content-text') || document.body).fontSize)"
 wweb("ev-web-win-zoom", "make the text bigger on this page", "wikipedia.org", "browser",
      {"type": "edge_bigger", "tab": "wikipedia", "values": {"dpr": "window.devicePixelRatio", "font": FONT_JS}},

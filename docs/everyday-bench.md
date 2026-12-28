@@ -1,0 +1,127 @@
+# Everyday benchmark: 100 spoken requests on the web and the desktop
+
+The north-star test for "just talk to your computer". Each task is one short request phrased the way a person says it
+("turn the volume down to like 20 percent", "what's bitcoin at right now", "close the wikipedia tab"), run on the
+benchmark VMs: 52 on macOS (30 desktop apps, 22 web in Safari) and 48 on Windows (25 desktop apps, 23 web in Edge).
+Every task is registered `held_out` in `configs/planner-splits.json` (benchmark `everyday`) and is never used for
+training. tiny-grounder, `demo/`, `grounder/` and `grounder_tool/` are unchanged; the benchmark lives in `everyday/`.
+
+| | tasks |
+|---|---|
+| macOS desktop | 30 |
+| macOS web (Safari) | 22 |
+| Windows desktop | 25 |
+| Windows web (Edge) | 23 |
+| checker: state | 45 |
+| checker: answer | 31 |
+| checker: url/page | 24 |
+| checker: judge | 0 |
+
+Categories: lookup 31, files 13, settings 12, navigation 12, productivity 11, media 5, calculation 4, system 4,
+browser 4, shopping-lookup 2, game 2.
+
+## Rules the tasks keep
+
+- No logins and no accounts. Nothing irreversible: no messages sent, no purchases, no user data deleted. Media
+  tasks use free sites or local files.
+- Nothing is installed in the VMs. Every app a task needs was checked to be there first (Mac: Safari, Calculator,
+  Calendar, Clock, Notes, Reminders, Stickies, TextEdit, Maps, Weather, Stocks, Dictionary, QuickTime, Music, Finder,
+  System Settings; Windows: Edge, Notepad, Calculator, Paint, Media Player, Snipping Tool, Settings, Explorer).
+  The Windows Clock app renders a blank window in this VM, so the Windows set has no timer or alarm task.
+- Every task has a setup that puts the VM in a known state, a time budget (240 s, 35 tool calls) and a cleanup that
+  puts it back. The Mac baseline (dark mode, volume, dock, scrolling, menu-bar clock) and the Windows baseline
+  (theme, taskbar, file extensions, transparency) are restored before every task.
+- Web tasks start from a fresh browser: Safari with its saved session removed, Edge on a throwaway profile with
+  remote debugging on a local port (used only by the checker).
+
+## Checkers
+
+In order of preference: state, then url/page, then an answer checked against a live public value with a tolerance.
+No task needed a judge.
+
+- **state** (45): read in the VM after the run. Files and zips (case-insensitive names, contents compared on letters
+  and digits so "Hello, World!" matches "hello world"), Notes/Reminders/Calendar/Stickies stores, the mobiletimer
+  store (Clock timers and alarms), defaults and registry values, volume, running processes, open windows and their
+  text (macOS accessibility dump, Windows UI Automation), Explorer folders, Edge bookmarks, page zoom.
+- **url/page** (24): Safari's `History.db` (visits after setup; consent interstitials and non-http pages never
+  count; the check waits up to 30 s because Safari writes a visit when the load finishes) and, on Windows, Edge's
+  open tabs and their navigation history over the DevTools protocol, plus page state where it matters (a playing,
+  audible video; the rook on a5 on a lichess board).
+- **answer** (31): the agent's final answer, scored on the host. Static answers (accepted strings, numbers with a
+  tolerance, ranges) and live ones: FX (frankfurter, open.er-api), crypto (Coinbase, CoinGecko), stocks (stooq,
+  Yahoo), GitHub stars, Hacker News top stories, BBC headlines, open-meteo temperature, time zones. Tolerances are in
+  the table below.
+
+A run succeeds when the checker passes and the agent called `done`, inside the budget, with no tool outside
+tiny-grounder and no demo policy violation. The demo refuses typed URLs and file paths in GUI-only runs; a run that
+tried one fails whatever the checker says, and the report counts those separately. A **false success** is a run
+whose agent finished with `done` and a result that claims completion, while the checker failed.
+
+## Checker coverage
+
+Every checker was run on the untouched state after setup, and on a goal state scripted over ssh where that is cheap.
+Answer checkers were given a wrong answer and the live expected answer.
+
+| | tasks | fails untouched | passes scripted goal | goal not scriptable |
+|---|---|---|---|---|
+| macOS | 52 | 52 | 50 | 2: timer, alarm |
+| Windows | 48 | 48 | 46 | 2: bookmark (not scriptable from outside the GUI), winver (answer compared with the build read at check time) |
+| total | 100 | **100** | **96** | 4 |
+
+The Mac timer and alarm and the Windows bookmark pass paths were then confirmed by live agent runs (all three passed in
+the Haiku baseline).
+Validation found and fixed: a Notes query that can hang (now retried, and a checker error is reported as invalid, not
+as an agent failure), an end-anchored URL pattern that never matched, Google's and YouTube's cookie pages (Greek here:
+the network geolocates to Greece) in the scripted goals, YouTube autoplay in a background tab, an MDN page that moved,
+DuckDuckGo dropping its image parameter, and the Windows `.wav` association (Windows shows its Open With picker the
+first time; Media Player afterwards).
+
+Commands:
+
+    uv run --extra demo python -m everyday.bench validate --platform mac|win --out runs/everyday/validate
+    uv run --extra demo python -m everyday.bench run --agent claude:claude-haiku-5-5 --platform mac --out runs/everyday/haiku --budget 5
+    uv run python -m everyday.report --runs haiku=runs/everyday/haiku e2b=runs/everyday/e2b
+    uv run python -m everyday.report --tasks-table
+
+Runs are resumable (a record already written is skipped; a run whose VM setup failed before the agent started is set
+aside and run again) and every VM hold takes the shared per-VM lock with a 30 s gap.
+
+## Known flaky tasks
+
+The `flaky` column of the task table has the reason per task. In short:
+
+- Live values: London weather (4 °C tolerance, °F accepted), NVDA, AAPL and TSLA (4%), BTC (3%), Hacker News (top 3
+  at check time), BBC (any of the 12 newest headlines). The answer is compared with the live source at check time.
+- Sites that can block a VM: Binance (region redirects), Amazon (bot check), CoinGecko (Cloudflare check).
+- Media: Windows rock music and cat video need audible playback in Edge, and YouTube ads and consent pages vary; Mac
+  lofi counts a visited lofi watch page, because Safari's playback state cannot be read without Apple Events; the two
+  "play the song in my music folder" tasks prove the file is open in a player, not that sound is playing.
+- Not scriptable from outside the GUI, so their pass paths were confirmed by live agent runs instead: Mac timer and
+  alarm (read from the mobiletimer store), Windows bookmark (read from the profile's Bookmarks file).
+- Mac natural scrolling: the VM's pointing device decides whether the toggle is shown.
+- Windows newest download: any file written to Downloads during the attempt would be newer.
+- Judgment calls in the checkers: "close textedit" means quit the app (closing the window and leaving TextEdit
+  running fails), and "define serendipity"-style lookups are answer tasks (showing the page without saying the
+  answer fails).
+
+## Environment notes for this baseline
+
+- The Mac VM's Safari stopped painting web content during the session: pages load (History.db records the visits)
+  but the content area stays blank and the title stays "Untitled", even after a forced restart of Safari and its
+  WebKit helpers. Fixing it needs a VM reboot or a new GUI login, which this work may not do. Mac web results below
+  are marked accordingly.
+- The Windows VM's sshd drops connections for minutes at a time. The runner retries every copy and helper call and
+  reruns a task whose setup failed before the agent started; such a run is not scored.
+- An early version of the Windows baseline restore recreated `HKCU\...\Themes\Personalize` (PowerShell `New-Item
+  -Force` on a registry key drops its values). The key was restored to AppsUseLightTheme=1, SystemUsesLightTheme=1
+  (dumped before any write) and ColorPrevalence=0, EnableTransparency=1 (the default-profile hive this profile came
+  from). Every registry write now exports the key first, and restores import the baseline export; a test keeps
+  `New-Item -Force` away from registry keys.
+
+## Results
+
+RESULTS_PLACEHOLDER
+
+## Tasks and checkers
+
+TASKS_PLACEHOLDER
