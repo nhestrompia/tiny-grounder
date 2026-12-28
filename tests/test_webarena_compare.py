@@ -52,7 +52,7 @@ if module == "demo.cli_bench":
     if mode == "truncated":
         event = dict(type="assistant", error="rate_limit", is_api_error_message=True, api_error_status=429)
         (out / "logs" / (rid + "__launch.agent.jsonl")).write_text(json.dumps(event))
-        record.update(agent_error="no result event", mcp_ready=False)
+        record.update(agent_error="no result event", mcp_ready=False, launch_id=rid + "__launch")
     (out / "logs" / (rid + ".json")).write_text(json.dumps(record))
     (out / "logs" / (rid + ".har")).write_text("{}")
     from demo.cli_report import write_results

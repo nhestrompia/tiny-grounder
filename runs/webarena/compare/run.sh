@@ -33,16 +33,16 @@ rid_for() { printf '%s__%s__%s__0' "${AGENT//:/-}" "$2" "$1"; }
 attempt_state() {
   RECORD="$OUT/logs/$1" uv run python - <<'PY'
 import glob, json, os, re
-from demo.benchmark_attempts import zero_usage_launch
+from pathlib import Path
+from demo.benchmark_attempts import load_attempt, zero_usage_launch
 
 base = os.environ["RECORD"]
 try:
-    with open(base + ".json", encoding="utf-8") as f:
-        record = json.load(f)
-except (FileNotFoundError, ValueError):
+    record = load_attempt(Path(base + ".json"))
+except (OSError, RuntimeError, ValueError):
     print("unverified")
     raise SystemExit
-if not isinstance(record, dict):
+if record is None:
     print("unverified")
     raise SystemExit
 parts = [record.get("agent_error") or ""]  # never inspect tool results for rate limits

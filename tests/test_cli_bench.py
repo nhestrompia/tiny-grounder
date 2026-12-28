@@ -25,6 +25,24 @@ FIXTURES = Path(__file__).parent / "fixtures" / "demo"
 CHECK = {"url_contains": "install.html"}
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_direct_web_resume_rejects_unmatched_launch(tmp_path, monkeypatch, recorded):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cli_bench.shutil, "which", lambda name: name)
+    monkeypatch.setattr(cli_bench, "load_tasks", lambda: [SimpleNamespace(id="task")])
+    monkeypatch.setattr(cli_bench, "execute", lambda *a, **kw: pytest.fail("unexpected new launch"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    rid = "claude-test__grounder__task__0"
+    if recorded:
+        (logs / f"{rid}.json").write_text(json.dumps({"launch_id": rid + "__first"}))
+    (logs / f"{rid}__orphan.server.jsonl").touch()
+    with pytest.raises(RuntimeError, match="orphan"):
+        cli_bench.main(["--out", str(tmp_path), "--agents", "claude:test", "--live",
+                        "--arms", "grounder=grounder-mcp", "--model-dir", str(tmp_path)])
+
+
 def test_interrupted_launch_before_mcp_startup_blocks_resume(tmp_path, monkeypatch):
     from demo.benchmark_attempts import resume_attempt
 

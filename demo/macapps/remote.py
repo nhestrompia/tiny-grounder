@@ -195,10 +195,16 @@ def quit_benchmark_apps() -> None:
     finder_close_all_windows()
 
 
+# Some cold VM launches take 15–30 seconds to answer the first Apple event.
+# Only setup gets the longer wait. Agent and checker timeouts stay unchanged.
+COLD_START_TIMEOUT = 40
+
+
 def open_app(app: str, wait: float = 0.8) -> None:
     run(["/usr/bin/open", "-a", app], timeout=5, check=True)
     try:
-        osascript(f'tell application {quote_script(app)} to reopen', timeout=4)
+        timeout = COLD_START_TIMEOUT if app in {"Calculator", "Calendar", "TextEdit"} else 4
+        osascript(f'tell application {quote_script(app)} to reopen', timeout=timeout)
         osascript(f'tell application {quote_script(app)} to activate', timeout=4)
     except subprocess.TimeoutExpired:
         pass
@@ -374,11 +380,6 @@ tell application "Notes"
 end tell''', timeout=15)
 
 
-# The first Notes Apple event also launches the application on a cold guest.
-# Only setup gets the longer wait. Agent and checker timeouts stay unchanged.
-NOTES_SETUP_TIMEOUT = 40
-
-
 def note_delete(name: str) -> None:
     osascript(f'''
 tell application "Notes"
@@ -389,7 +390,7 @@ tell application "Notes"
   end repeat
   if exists note {quote_script(name)} then error "benchmark note could not be deleted"
  end tell
-end tell''', timeout=NOTES_SETUP_TIMEOUT)
+end tell''', timeout=COLD_START_TIMEOUT)
     note_delete_recently_deleted(name)
 
 
@@ -621,7 +622,7 @@ def calendar_ensure(calendar_name: str) -> None:
     osascript(f'''
 tell application "Calendar"
  if not (exists calendar {quote_script(calendar_name)}) then make new calendar with properties {{name:{quote_script(calendar_name)}}}
-end tell''', timeout=8, check=True)
+end tell''', timeout=COLD_START_TIMEOUT, check=True)
 
 
 def calendar_db() -> Path:
@@ -1455,7 +1456,7 @@ tell application "Notes"
    end if
   end repeat
  end repeat
-end tell''', timeout=NOTES_SETUP_TIMEOUT)
+end tell''', timeout=COLD_START_TIMEOUT)
 
 
 def reminder_create(list_name: str, reminder_name: str) -> None:
@@ -2317,7 +2318,7 @@ def ui_ready(task: dict) -> tuple[bool, str]:
         # This is fixture setup, before the agent launches or its timer starts.
         # Stop scheduling retries at the deadline. The final in-flight probe
         # has its own subprocess timeouts and can finish later.
-        deadline = time.monotonic() + 40 if name == "System Settings" else None
+        deadline = time.monotonic() + COLD_START_TIMEOUT if name == "System Settings" else None
         for attempt in range(80 if deadline is not None else 6):
             if attempt and deadline is not None and time.monotonic() >= deadline:
                 break
@@ -2335,6 +2336,19 @@ def ui_ready(task: dict) -> tuple[bool, str]:
         if error is not None:
             return False, f"{name} is not accessible in the GUI session: {error}"
     return True, "accessible"
+
+
+def check_launch_alert() -> None:
+    """A stale macOS application-launch alert can intercept clicks in any app."""
+    try:
+        page = axdump("CoreServicesUIAgent")
+    except RuntimeError as exc:
+        # This background service normally has no window.
+        if "no accessible window" in str(exc) or "no running app" in str(exc):
+            return
+        raise
+    if any(element.get("role") == "button" for element in page.get("elements", [])):
+        raise RuntimeError("System launch dialog visible. Inspect the guest before starting the benchmark.")
 
 
 def verify_clean(task: dict) -> tuple[bool, str]:
@@ -2828,6 +2842,8 @@ def main(argv: list[str] | None = None) -> int:
                 return emit(False, task.get("skip_reason", "required application is unavailable"), skipped=True)
             prepare(task)
             ok, message = verify_clean(task)
+            if ok:
+                check_launch_alert()
             return emit(ok, message, prepared=ok)
         if args.operation == "verify":
             ok, message = verify_clean(task)

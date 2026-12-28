@@ -562,6 +562,38 @@ def test_desktop_resume_preserves_orphan_launch_after_quota_refusal(tmp_path):
     assert not path.exists()
 
 
+@pytest.mark.parametrize("error", ["no running app named 'CoreServicesUIAgent'", "pid 1 has no accessible window"])
+def test_absent_launch_dialog_allows_setup(monkeypatch, error):
+    def missing(app):
+        assert app == "CoreServicesUIAgent"
+        raise RuntimeError(error)
+
+    monkeypatch.setattr(remote, "axdump", missing)
+    remote.check_launch_alert()
+
+
+def test_preparation_refuses_system_dialog_without_dismissing_it(monkeypatch, capsys):
+    monkeypatch.setattr(remote, "task_spec", lambda tid: {"available": True})
+    monkeypatch.setattr(remote, "prepare", lambda task: None)
+    monkeypatch.setattr(remote, "verify_clean", lambda task: (True, "accessible"))
+    monkeypatch.setattr(remote, "axdump", lambda app: {"elements": [{"role": "button", "text": "OK"}]})
+    monkeypatch.setattr(remote, "osascript", lambda *a, **kw: pytest.fail("unexpected interaction"))
+    assert remote.main(["prepare", "fixture"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and "System launch dialog visible" in result["message"]
+
+
+def test_cold_app_wait_only_extends_initial_apple_event(monkeypatch):
+    calls = []
+    monkeypatch.setattr(remote, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: calls.append(kwargs["timeout"]))
+    monkeypatch.setattr(remote.time, "sleep", lambda seconds: None)
+    remote.calendar_ensure("fixture")
+    for app in ("Calendar", "TextEdit", "Calculator", "Finder"):
+        remote.open_app(app)
+    assert calls == [40, 40, 4, 40, 4, 40, 4, 4, 4]
+
+
 def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
     calls = []
 

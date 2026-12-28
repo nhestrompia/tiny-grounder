@@ -22,7 +22,7 @@ a stdio MCP server inside the agent CLI, owns one browser for the task and write
 the agent CLI's own output goes to `OUT/logs/<run>.agent.jsonl`; `OUT/logs/<run>.json` is the merged run record.
 Success, tool calls and context volume come from the server log, never from the agent's claims.
 
-A run whose `.json` exists is skipped, so an interrupted sweep resumes (delete the file to repeat a run).
+Resume preserves existing attempts and stops on unmatched launch traces. Use a fresh output directory to repeat a suite.
 
 Lock-down. Claude: `--tools ""` removes every built-in tool, `--strict-mcp-config` loads only our server,
 `--setting-sources ""` skips user/project settings and CLAUDE.md, no skills, empty temp cwd.
@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from demo.benchmark_attempts import load_attempt
 from demo.browser import Task, load_tasks
 from demo.mcp_server import BENCH_CONFIGS, CONFIG_HINTS, SERVER_NAME, tools_for
 from tools.devin_agent import devin_command, find_devin, parse_devin, prepare_devin
@@ -779,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"{len(missing)} task snapshot(s) missing, e.g. {missing[:5]} (tools.bench_v2 record, or --live)")
 
     jobs = [(a, t, arm, label, r) for t in tasks for arm, label in zip(arms, labels) for a in agents
-            for r in range(args.repeats) if not run_path(out, run_id(a, arm.config, t.id, r, label)).exists()]
+            for r in range(args.repeats) if load_attempt(run_path(out, run_id(a, arm.config, t.id, r, label))) is None]
     total = len(jobs)
     print(f"{total} runs to do", file=sys.stderr)
 

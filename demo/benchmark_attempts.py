@@ -1,5 +1,6 @@
 """Distinguish agent usage limits from launches that can safely be retried."""
 
+import glob
 import json
 import re
 import uuid
@@ -28,30 +29,36 @@ def mark_quota_stop(record: dict[str, Any]) -> None:
         record.update(valid=False, invalid_reason="quota_exhausted")
 
 
-def _check_launch_traces(path: Path) -> None:
-    """A killed runner can leave billed work on disk before writing the attempt."""
-    traces = {p.name.rsplit(".", 2)[0] for p in path.parent.glob(f"{path.stem}__*.jsonl")}
+def load_attempt(path: Path) -> dict[str, Any] | None:
+    """Reconcile the logical attempt with its launch traces before skipping or retrying it."""
+    record = None
+    if path.exists():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not record:
+            raise ValueError(f"Invalid attempt record: {path.name}")
+    traces = {p.name.rsplit(".", 2)[0] for p in path.parent.glob(f"{glob.escape(path.stem)}__*.jsonl")}
+    if record is not None:
+        traces.discard(record.get("launch_id"))
     if not traces:
-        return
-    for archive in path.parent.glob(f"{path.name}.quota-*"):
+        return record
+    for archive in path.parent.glob(f"{glob.escape(path.name)}.quota-*"):
         previous = json.loads(archive.read_text(encoding="utf-8"))
         if zero_usage_launch(previous):
             traces.discard(previous["launch_id"])
     if traces:
         raise RuntimeError(f"Unverified launch evidence for {path.name}: {sorted(traces)}. "
                            "Preserve the traces and recover the original record or start a fresh schedule.")
+    return record
 
 
 def resume_attempt(path: Path) -> dict[str, Any] | None:
     """Keep ambiguous legacy records. Only archive launches with explicit proof of zero usage."""
-    if not path.exists():
-        _check_launch_traces(path)
+    record = load_attempt(path)
+    if record is None:
         return None
-    record = json.loads(path.read_text(encoding="utf-8"))
     quota = record.get("invalid_reason") == "quota_exhausted" or QUOTA_ERROR.search(str(record.get("agent_error") or ""))
     if quota and zero_usage_launch(record):
         path.rename(path.with_suffix(f".json.quota-{uuid.uuid4().hex}"))
-        _check_launch_traces(path)
         return None
     # A previous interruption must not stop the next invocation. Keep the disk
     # record intact, including any legacy invalid flag for the evidence checker.
