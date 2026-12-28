@@ -78,8 +78,16 @@ class Frame:
         return (max(0.0, min(self.width - 1.0, x / self.sx)), max(0.0, min(self.height - 1.0, y / self.sy)))
 
 
-def prepare_image(family: str, data: bytes) -> tuple[bytes, str, Frame]:
-    """The screenshot as the family's harness would show it: (PNG bytes, mime, frame). Needs Pillow (extra cua)."""
+def parse_canvas(spec: str) -> tuple[int, int] | None:
+    """"1024x640" -> (1024, 640); "" -> None (the family's own canvas)."""
+    m = re.fullmatch(r"\s*(\d{2,5})\s*[xX×]\s*(\d{2,5})\s*", spec or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def prepare_image(family: str, data: bytes, canvas: tuple[int, int] | None = None) -> tuple[bytes, str, Frame]:
+    """The screenshot as the family's harness would show it: (PNG bytes, mime, frame). Needs Pillow (extra cua).
+
+    `canvas` overrides the size (same fit mode), e.g. a smaller frame with the harness's aspect ratio for speed."""
     import io
 
     from PIL import Image
@@ -88,6 +96,8 @@ def prepare_image(family: str, data: bytes) -> tuple[bytes, str, Frame]:
         im = im.convert("RGB")
         w, h = im.size
         cw, ch, mode = CANVAS.get(family, (w, h, "stretch"))
+        if canvas:
+            cw, ch = canvas
         if mode == "stretch":
             out, sx, sy = im.resize((cw, ch), Image.BICUBIC), cw / w, ch / h
         else:

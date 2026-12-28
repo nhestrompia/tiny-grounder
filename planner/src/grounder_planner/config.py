@@ -94,7 +94,8 @@ class PlannerConfig:
     cua_family: str = ""  # mage | fara | scalecua | holo (prompt and action format)
     cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs
     cua_max_side: int = 1280  # screenshot max_side requested from tiny-grounder
-    cua_max_elements: int = 60  # grounded list / web point resolution candidates
+    cua_max_elements: int = 60
+    cua_canvas: str = ""  # "WxH" overrides the family's harness canvas (smaller = faster prefill)  # grounded list / web point resolution candidates
 
 
 @dataclass(frozen=True)

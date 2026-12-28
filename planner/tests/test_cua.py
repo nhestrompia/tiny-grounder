@@ -304,3 +304,12 @@ def test_session_desktop_one_point_per_screenshot(tmp_path):
     ops = [a["action"]["op"] for n, a in client.calls if n == "act"]
     assert ops == ["click_at", "type"]
     assert [n for n, _ in client.calls].count("screenshot") == 2
+
+
+def test_canvas_override_keeps_fit_mode_and_maps_back():
+    from grounder_planner.cua.models import parse_canvas
+
+    assert parse_canvas("1024x640") == (1024, 640) and parse_canvas("") is None and parse_canvas("big") is None
+    _, _, f = prepare_image("fara", _png(1280, 800), (1024, 640))
+    assert (f.canvas_w, f.canvas_h) == (1024, 640) and f.sx == pytest.approx(0.8)
+    assert f.back(512, 320) == pytest.approx((640.0, 400.0))

@@ -29,7 +29,7 @@ from typing import Any
 from ..client import GrounderError, Receipt
 from ..providers.base import ProviderError
 from ..session import Limits, SessionResult, Trace
-from .models import Action, build_messages, parse_on_frame, prepare_image
+from .models import Action, build_messages, parse_canvas, parse_on_frame, prepare_image
 
 MAC_KEYS = {"ctrl": "CMD", "control": "CMD", "cmd": "CMD", "command": "CMD", "super": "CMD", "meta": "CMD",
             "win": "CMD"}
@@ -166,8 +166,9 @@ def pick_element(x: float, y: float, boxes: dict[str, list[float]]) -> str | Non
 class CuaSession:
     def __init__(self, client: Any, provider: Any, goal: str, platform: str, limits: Limits, trace: Trace, *,
                  family: str, desktop_os: str = "macos", grounded: bool = False, max_side: int = 1280,
-                 max_elements: int = 60) -> None:
+                 max_elements: int = 60, canvas: str = "") -> None:
         self.client, self.provider, self.goal = client, provider, goal
+        self.canvas = parse_canvas(canvas)
         self.platform, self.desktop_os = platform, desktop_os
         self.limits, self.trace = limits, trace
         self.family, self.grounded = family, grounded
@@ -232,7 +233,8 @@ class CuaSession:
             size = tuple(image.get("size") or (1280, 800))
             scale = tuple(image.get("scale") or (1.0, 1.0))
             mime, b64 = shot.images[-1]
-            png, mime, frame = await asyncio.to_thread(prepare_image, self.family, base64.b64decode(b64))
+            png, mime, frame = await asyncio.to_thread(prepare_image, self.family, base64.b64decode(b64),
+                                                   self.canvas)
             b64 = base64.b64encode(png).decode()
             elements = elements_of(self.last_payload, self.max_elements) if self.grounded else None
             history = self.history + ([note] if note else [])

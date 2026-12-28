@@ -106,7 +106,7 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                                      family=cfg.planner.cua_family,
                                      desktop_os=desktop_os or detect_desktop_os(client.instructions, client.tools.values()),
                                      grounded=cfg.planner.cua_grounded, max_side=cfg.planner.cua_max_side,
-                                     max_elements=cfg.planner.cua_max_elements)
+                                     max_elements=cfg.planner.cua_max_elements, canvas=cfg.planner.cua_canvas)
             elif arm == "skills":
                 from .skills_session import SkillsSession
 

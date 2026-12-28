@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 
 from grounder_planner.cua.dataset import norm_chord, norm_text
-from grounder_planner.cua.models import Action, build_messages, parse_on_frame, prepare_image
+from grounder_planner.cua.models import Action, build_messages, parse_canvas, parse_on_frame, prepare_image
 
 CLICKS = {"click", "double_click", "triple_click", "right_click"}
 
@@ -67,7 +67,7 @@ def score(item: dict, actions: list[Action]) -> dict:
 
 
 def run(items_path: Path, family: str, base_url: str, mode: str, out: Path, max_tokens: int, timeout: float,
-        chat_kwargs: dict, limit: int | None) -> list[dict]:
+        chat_kwargs: dict, limit: int | None, canvas: tuple[int, int] | None = None) -> list[dict]:
     root = items_path.parent
     items = [json.loads(line) for line in items_path.open()]
     if limit:
@@ -81,7 +81,7 @@ def run(items_path: Path, family: str, base_url: str, mode: str, out: Path, max_
         for it in items:
             if it["id"] in done:
                 continue
-            img, mime, frame = prepare_image(family, (root / it["image"]).read_bytes())
+            img, mime, frame = prepare_image(family, (root / it["image"]).read_bytes(), canvas)
             url = f"data:{mime};base64," + base64.b64encode(img).decode()
             elements = it.get("elements") if mode == "grounded" else None
             messages, tools = build_messages(family, it["goal"], it["history"], url, platform=it["platform"],
@@ -151,9 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--chat-kwargs", default="{}", help='JSON, e.g. {"enable_thinking": false}')
     ap.add_argument("--limit", type=int)
+    ap.add_argument("--canvas", default="", help="override the family canvas, e.g. 1024x640 (same fit mode)")
     a = ap.parse_args(argv)
     recs = run(a.items, a.family, a.base_url, a.mode, a.out, a.max_tokens, a.timeout, json.loads(a.chat_kwargs),
-               a.limit)
+               a.limit, parse_canvas(a.canvas))
     print(json.dumps(summarise(recs)))
     return 0
 
