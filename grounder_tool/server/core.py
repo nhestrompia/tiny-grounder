@@ -3069,6 +3069,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             return False
         return True
 
+    def _action_ref_surface(self, ref: str) -> str:
+        """Resolve the owner of a surface-qualified ref without selecting its window."""
+        if SHORT_UIA_REF_RE.fullmatch(ref):
+            return self._uia_ref_registry.surface_for_ref(ref)
+        return parse_ref(ref)[0]
+
     def _validate_action_refs_platform(self, action: dict[str, Any], platform: str | None) -> None:
         """Fail before dispatch when a tool-level platform contradicts any ref carried by an action."""
         if platform is None:
@@ -3080,8 +3086,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         if isinstance(fields, list):
             refs.extend(str(item["ref"]) for item in fields if isinstance(item, dict) and item.get("ref"))
         for ref in refs:
-            surface_id, _revision, _node = parse_ref(ref)
-            state = self._state(surface_id)
+            state = self._state(self._action_ref_surface(ref))
             self._validate_state_platform(state, platform, ref=ref)
 
     def _batch_step_route(

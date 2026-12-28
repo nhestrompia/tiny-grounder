@@ -207,6 +207,7 @@ class SnapshotOperationsMixin:
         attach_frontmost: bool = False,
         platform: str | None = None,
         use_default_platform: bool = True,
+        remember_selection: bool = True,
     ) -> SurfaceState:
         explicit_platform = self._validate_platform(platform)
         if explicit_platform is None and self._desktop_only():
@@ -236,7 +237,9 @@ class SnapshotOperationsMixin:
             return None
 
         def remember(state: SurfaceState) -> SurfaceState:
-            self._last_resolved_surface_id = state.id
+            # A preflight lookup must never supply a pin for an upcoming mutation.
+            if remember_selection:
+                self._last_resolved_surface_id = state.id
             return state
 
         def resolve_listed(sid: str) -> SurfaceState:

@@ -488,32 +488,6 @@ def test_ax_trailing_snapshot_checks_mutations_after_resolving_its_surface(ax_ba
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("change", ["state", "page", "revision", "mutations", "extraction", "invalidated"])
-def test_batch_snapshot_rejects_replaced_or_invalidated_evidence(ax_batch, change):
-    from copy import copy
-    from grounder_tool.server.desktop_batch_reads import BatchSnapshot
-
-    _, _, _, state, _, _ = ax_batch
-    state.extracted_at_mutation = state.mutations
-    state.extracted_at = 12.0
-    captured = BatchSnapshot.capture(state, state.page, 10.0, [{"op": "click"}], None)
-    assert captured is not None and captured.matches(state)
-    if change == "state":
-        state = copy(state)
-    elif change == "page":
-        state.page = copy(state.page)
-    elif change == "revision":
-        state.revision += 1
-    elif change == "mutations":
-        state.mutations += 1
-        state.extracted_at_mutation = state.mutations
-    elif change == "extraction":
-        state.extracted_at += 1
-    elif change == "invalidated":
-        state.extracted_at_mutation = -1
-    assert not captured.matches(state)
-
-
 @pytest.mark.parametrize("actions,extracted_at,error", [
     ([], 11.0, None),
     ([{"type": "WAIT"}], 11.0, None),
@@ -530,19 +504,137 @@ def test_batch_snapshot_requires_successful_observation_after_start(ax_batch, ac
     assert BatchSnapshot.capture(state, state.page, 10.0, actions, error) is None
 
 
-def test_window_discovery_invalidates_reuse_even_if_generation_counters_match(ax_batch, monkeypatch):
+@pytest.mark.parametrize("change", ["unchanged", "state", "page", "revision", "mutations", "extraction", "invalidated"])
+def test_window_discovery_rechecks_snapshot_evidence_before_reuse(ax_batch, monkeypatch, change):
+    from copy import copy
+
     core, _, surface, state, dumps, calls = ax_batch
     original = core.windows_opened_since
 
     def refresh(*args, **kwargs):
         opened = original(*args, **kwargs)
         state.last_dispatch_at = state.extracted_at - 10
-        state.mutations += 1
-        state.extracted_at_mutation = state.mutations
+        if change == "state":
+            core.states[surface] = copy(state)
+        elif change == "page":
+            state.page = copy(state.page)
+        elif change == "revision":
+            state.revision += 1
+        elif change == "mutations":
+            state.mutations += 1
+            state.extracted_at_mutation = state.mutations
+        elif change == "extraction":
+            state.extracted_at += 1
+        elif change == "invalidated":
+            state.extracted_at_mutation = -1
         return opened
 
-    monkeypatch.setattr(core, "windows_opened_since", refresh)
-    result = core.act([click(surface, state), {"op": "snapshot"}])
-    assert result["data"]["then"]["kind"] == "snapshot"
-    assert dumps["count"] == 2
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "windows_opened_since", refresh)
+        result = core.act([click(surface, state), {"op": "snapshot"}])
+    read = result["data"]["then"]
+    assert read["kind"] == "snapshot"
+    assert read["revision"] == core.states[surface].revision
+    assert dumps["count"] == (1 if change == "unchanged" else 2)
     assert len(calls) == 1
+    ref = read["data"]["other_controls"][0]["ref"]
+    assert "error" not in core.act({"op": "click", "ref": ref})
+    assert len(calls) == 2
+
+
+def _background_windows(adapter):
+    adapter.list_surfaces = lambda: [
+        {"id": sid, "kind": "test", "title": sid, "active": False} for sid in adapter.pages
+    ]
+
+
+@pytest.mark.parametrize("pinned", [None, "uia-1"])
+@pytest.mark.parametrize("bad_crop", [False, True])
+def test_mcp_read_preflight_cannot_redirect_a_keypress(pinned, bad_crop):
+    from tests.test_server_action_batch import base_elements, make_page
+
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._sync_surfaces()
+    state = core.states["uia-1"]
+    ref = ref_for_element(state, state.page.elements[0])
+    server, pool = build_mcp(core, profile="full")
+    try:
+        act = server._tool_manager.get_tool("act").fn
+        core._last_resolved_surface_id = pinned
+        key = {"op": "key", "chord": "DELETE"}
+        if bad_crop:
+            failure = act(actions=[dict(key, surface="uia-1"), {"op": "ocr", "surface": "uia-2", "ref": ref}])
+            assert "invalid_argument" in str(failure)
+            assert not adapter.dispatched
+            assert core._last_resolved_surface_id == pinned
+            result = act(actions=[key])
+        else:
+            result = act(actions=[key, {"op": "snapshot", "surface": "uia-2"}])
+        if pinned is None:
+            assert not adapter.dispatched
+            assert "ambiguous_surface" in str(result)
+        else:
+            assert [call["surface"] for call in adapter.dispatched] == [pinned]
+            if not bad_crop:
+                assert "uia-2" in str(result)
+    finally:
+        pool.shutdown(wait=True)
+        core.close()
+
+
+@pytest.mark.parametrize("form", ["scalar", "nested", "current", "active"])
+@pytest.mark.parametrize("platform", [None, "desktop"])
+def test_mixed_mcp_preflight_follows_the_write_ref_over_active_web(form, platform):
+    from grounder_tool.server.core import GrounderCore
+    from tests.test_platform_routing import FakeWebAdapter, mixed_core, open_both
+    from tests.test_server_action_batch import BatchDesktopAdapter, base_elements, make_page
+
+    if form in {"scalar", "nested"}:
+        calls = []
+        core, web, _, _ = mixed_core(desktop_actions=calls)
+        open_both(core)
+        state = core.states["ax-finder"]
+        ref = click(state.id, state)["ref"]
+        action = {"click": ref if form == "scalar" else {"ref": ref}}
+    else:
+        adapter = BatchDesktopAdapter({"uia-1": make_page(base_elements())})
+        adapter.name = "uia"
+        _background_windows(adapter)
+        calls = adapter.dispatched
+        web = FakeWebAdapter()
+        core = GrounderCore([web, adapter], default_platform="web")
+        state = core._state("uia-1")
+        core._extract(state)
+        ref = ref_for_element(state, state.page.elements[0])
+        action = {"op": "click", "ref": ref, "surface": form}
+    server, pool = build_mcp(core, profile="full")
+    try:
+        act = server._tool_manager.get_tool("act").fn
+        core.snapshot("web-1")
+        rejected = act(actions=[action, {"op": "snapshot", "budget": 79}], platform=platform)
+        assert not calls and not web.actions
+        assert "invalid_argument" in str(rejected)
+        accepted = act(actions=[action, {"op": "snapshot"}], platform=platform)
+        assert len(calls) == 1 and not web.actions
+        assert '"then":{' in str(accepted) and '"kind":"snapshot"' in str(accepted)
+    finally:
+        pool.shutdown(wait=True)
+        core.close()
+
+
+def test_mixed_batch_rejects_desktop_read_before_web_mutation():
+    from tests.test_platform_routing import mixed_core, open_both
+
+    calls = []
+    core, web, _, _ = mixed_core(desktop_actions=calls)
+    try:
+        open_both(core)
+        key = {"op": "key", "chord": "DELETE", "surface": "web-1"}
+        out = core.act([key, {"op": "snapshot", "surface": "ax-finder"}])
+        assert out["error"]["code"] == "invalid_argument"
+        assert out["error"]["recovery"]["dispatched"] is False
+        assert not calls and not web.actions
+    finally:
+        core.close()

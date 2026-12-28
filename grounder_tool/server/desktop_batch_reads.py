@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from grounder.records import Page
+from grounder_tool.server.actions import normalise_action
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import (
@@ -77,23 +78,32 @@ def read_surface(
 class DesktopBatchReadsMixin:
     """Routing and receipt handling shared by macOS and Windows act batches."""
 
+    def _probe_batch_surface(self, surface: str | None, platform: str | None = "desktop") -> SurfaceState:
+        """Inspect existing surfaces without attaching a window or changing the mutation target."""
+        return self._resolve_surface(surface, read_only=True, platform=platform, remember_selection=False)
+
     def _batch_read_adapter(self, actions: list[dict[str, Any]], platform: str | None = None) -> str | None:
         """Resolve a batch's starting adapter without dispatching a step."""
         if not actions:
             return None
         first = actions[0]
         hint = first.get("surface")
-        ref = first.get("ref")
-        if not isinstance(ref, str):
-            fields = first.get("fields") if isinstance(first.get("fields"), list) else []
-            ref = next((item.get("ref") for item in fields if isinstance(item, dict) and isinstance(item.get("ref"), str)), None)
-        if not hint and isinstance(ref, str):
-            try:
-                hint = self._uia_ref_registry.surface_for_ref(ref) if SHORT_UIA_REF_RE.fullmatch(ref) else parse_ref(ref)[0]
-            except Exception:
-                pass
+        # Match _batch_step_route's canonicalization, including nested/scalar click
+        # aliases. Wait, read and row shorthand may not yet be canonical actions.
+        payload = {key: value for key, value in first.items() if key not in {"surface", "revision"}}
         try:
-            return self._resolve_surface(str(hint) if hint else None, read_only=True, attach_frontmost=True, platform=platform).adapter
+            action = normalise_action(payload, allow_focused_type=True)
+        except ServerError:
+            action = first
+        ref = action.get("ref")
+        if not isinstance(ref, str):
+            fields = action.get("fields") if isinstance(action.get("fields"), list) else []
+            ref = next((item.get("ref") for item in fields if isinstance(item, dict) and isinstance(item.get("ref"), str)), None)
+        try:
+            if isinstance(ref, str) and hint in (None, "current", "active"):
+                if SHORT_UIA_REF_RE.fullmatch(ref) or REF_RE.fullmatch(ref):
+                    hint = self._action_ref_surface(ref)
+            return self._probe_batch_surface(str(hint) if hint else None, platform).adapter
         except ServerError:
             return None
 
@@ -104,9 +114,9 @@ class DesktopBatchReadsMixin:
             target, node, identity = self._uia_ref_registry.resolve(ref)
         else:
             if COMPACT_REF_RE.fullmatch(ref) and not REF_RE.fullmatch(ref):
-                ref = expand_ref(ref, self._resolve_surface(surface, read_only=True, platform="desktop").id)
+                ref = expand_ref(ref, self._probe_batch_surface(surface).id)
             target, revision, node = parse_ref(ref)
-        state = self._resolve_surface(surface or target, read_only=True, platform="desktop")
+        state = self._probe_batch_surface(surface or target)
         if state.id != target:
             raise ServerError("invalid_argument", "read ref and surface must target the same surface")
         if identity is not None:
@@ -126,8 +136,14 @@ class DesktopBatchReadsMixin:
             (index, op) for index, item in enumerate(actions)
             if (op := _operation(item)) in {"snapshot", "find", "screenshot", "ocr"}
         ]
-        if not reads or (self._batch_read_adapter(actions, platform=platform) not in {"ax", "uia"} and not self._desktop_only()):
+        if not reads:
             return None
+        if not self._desktop_only() and self._batch_read_adapter(actions, platform=platform) not in {"ax", "uia"}:
+            if not self._multi_platform() or len(actions) == 1:
+                return None
+            # An ambiguous first step can still become a desktop write at dispatch.
+            # Never let a mixed batch fall through to per-step validation after a write.
+            raise ServerError("invalid_argument", "batch read steps require a desktop target", {"dispatched": False})
         if len(reads) != 1 or reads[0][0] != len(actions) - 1:
             raise ServerError(
                 "invalid_argument", "read steps (snapshot/find/screenshot/ocr) are allowed only as the last step of a batch",
@@ -162,7 +178,7 @@ class DesktopBatchReadsMixin:
                     raise ServerError("invalid_argument", "read ref must be a non-empty string")
                 read["surface"] = self._check_batch_crop(surface, ref)
             elif surface is not None:
-                self._resolve_surface(surface, read_only=True, platform="desktop")
+                self._probe_batch_surface(surface)
         except AdapterError as exc:
             raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
         except ServerError as exc:
