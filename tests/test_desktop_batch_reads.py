@@ -397,3 +397,92 @@ def test_ax_row_selection_fallback_preserves_occlusion_recovery(ax_batch, monkey
     recovery = result["data"]["steps"][0]["error"]["recovery"]
     assert recovery["dispatched"] is False
     assert recovery["next_call"] == {"tool": "snapshot", "arguments": {"surface": surface}}
+
+
+@pytest.mark.parametrize("backend", ["ax", "uia"])
+def test_too_small_snapshot_budget_is_rejected_before_write(backend):
+    if backend == "ax":
+        core, _, surface, state, _, calls = _cached_ax_core()
+        action = click(surface, state)
+    else:
+        core, adapter = _uia_batch_core()
+        calls = adapter.dispatched
+        surface = "uia-1"
+        state = core._state(surface)
+        action = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+    try:
+        standalone = core.snapshot(surface, budget=79)
+        assert standalone["error"]["code"] == "invalid_argument"
+        out = core.act([action, {"op": "snapshot", "budget": 79}])
+        assert calls == []
+        assert out["error"]["detail"] == standalone["error"]["detail"]
+        assert out["error"]["recovery"]["dispatched"] is False
+        accepted = core.act([action, {"op": "snapshot", "budget": 80}])
+        assert accepted["data"]["then"]["data"]["budget"]["requested"] == 80
+        assert len(calls) == 1
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("text", ["", "one", "one\r\ntwo", "one\r\ntwo\r\n"])
+@pytest.mark.parametrize("batch", [False, True])
+def test_uia_document_evidence_survives_compaction(text, batch):
+    core, adapter = _uia_batch_core()
+    adapter.capabilities = dict(adapter.capabilities, read_text=True)
+    evidence = {"text": text, "line_count": len(text.splitlines()), "ends_with_newline": text.endswith("\n")}
+    adapter.dispatch = lambda *args: {"method": "UIA text read", **evidence}
+    try:
+        state = core._state("uia-1")
+        action = {"op": "read_text", "ref": ref_for_element(state, state.page.elements[1])}
+        data = core.act([action] if batch else action, detail="compact")["data"]
+        receipt = data["steps"][0] if batch else data
+        assert {k: receipt.get(k) for k in evidence} == evidence
+    finally:
+        core.close()
+
+
+def test_uia_batch_preserves_negative_selection_evidence_in_result_line():
+    from grounder_tool.server.uia_text_blocks import compact_uia_text_blocks
+
+    core, adapter = _uia_batch_core()
+    adapter.capabilities = dict(adapter.capabilities, select=True)
+    adapter.dispatch = lambda *args: {"method": "UIA", "verified": False, "selected": False}
+    try:
+        state = core._state("uia-1")
+        action = {"op": "select", "ref": ref_for_element(state, state.page.elements[0])}
+        result = core.act([action], detail="compact")
+        step = result["data"]["steps"][0]
+        assert step["selected"] is False and step["verified"] is False
+        _, block = compact_uia_text_blocks(result)
+        assert block.startswith("result: unverified")
+    finally:
+        core.close()
+
+
+def test_ax_trailing_snapshot_checks_mutations_after_resolving_its_surface(ax_batch, monkeypatch):
+    core, _, surface, state, dumps, calls = ax_batch
+    original_resolve = core._resolve_surface
+    original_extract = core._extract
+    changed = False
+
+    def settled_extract(target, **kwargs):
+        page = original_extract(target, **kwargs)
+        target.last_dispatch_at = target.extracted_at - 10
+        return page
+
+    def resolve(*args, **kwargs):
+        nonlocal changed
+        result = original_resolve(*args, **kwargs)
+        if not changed and calls and dumps["count"] and kwargs.get("read_only"):
+            changed = True
+            result.mutations += 1
+        return result
+
+    monkeypatch.setattr(core, "_extract", settled_extract)
+    monkeypatch.setattr(core, "_resolve_surface", resolve)
+    out = core.act([click(surface, state), {"op": "snapshot"}])
+    assert changed
+    assert out["data"]["then"]["kind"] == "snapshot"
+    assert dumps["count"] == 2
+    assert state.extracted_at_mutation == state.mutations
+    assert len(calls) == 1

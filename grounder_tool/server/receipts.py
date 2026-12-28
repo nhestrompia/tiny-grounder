@@ -286,10 +286,6 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
     for key in optional_keys:
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
-    if data.get("text") is not None:
-        # read_text exists to return exactly this; dropping it in compaction left agents blind and
-        # pushed them back onto screenshot-and-clipboard gymnastics.
-        out["text"] = data["text"]
     if data.get("verified") is not None:
         out["verified"] = data["verified"]
         if data.get("context"):
@@ -346,6 +342,9 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
         if post.get("canonical"):
             out["canonical"] = post["canonical"]
     out = _drop_empty(out)
+    if data.get("text") is not None:
+        # An empty document is a successful read with an exact result.
+        out["text"] = data["text"]
     return out
 
 
@@ -906,10 +905,16 @@ def desktop_row_property_batch(state: SurfaceState, page: Page, goal: str = "") 
     ]
     if not candidates:
         return None
+    if state.adapter == "ax":
+        if len(candidates) != 1 or not candidates[0].enabled:
+            return None
+        if any(item.role == "menuitem" and item.in_viewport for item in page.elements):
+            return None
     element = next((item for item in candidates if item.expanded is True), candidates[-1])
     return {
         "actions": [{"op": "context_menu", "ref": ref_for_element(state, element)}],
-        "reason": "the goal mentions a row property; use the row context menu, then select_option on the matching submenu",
+        "reason": ("Use select_option if the property appears." if state.adapter == "ax" else
+                   "the goal mentions a row property; use the row context menu, then select_option on the matching submenu"),
     }
 
 
@@ -1445,6 +1450,18 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
                     or desktop_calendar_event_editor_commit_batch(page, goal)
                     or desktop_inline_commit_batch(page)
                     or desktop_datetime_editor_commit_batch(state, page, changes) or desktop_uncommitted_submit_batch(data, page))
+    if (
+        inline_batch is None and state.adapter == "ax" and data.get("status") == "completed"
+        and data.get("stopped_at") is None and data.get("diff_complete") is not False
+        and not data.get("final_extraction_error") and compact_steps
+        and all(step.get("status") == "settled" and not step.get("error")
+                and not step.get("opened") and not step.get("surface_closed") for step in compact_steps)
+        and compact_steps[-1].get("action") != "context_menu"
+    ):
+        # A selected row exposes the same property menu after a batch as after a single
+        # action. Offer that existing route only after a known successful batch; pending
+        # editor commits above and partial/unknown outcomes must keep their own guidance.
+        inline_batch = desktop_row_property_batch(state, page, goal)
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT

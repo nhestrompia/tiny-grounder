@@ -147,3 +147,90 @@ def test_uia_action_guidance_and_ax_open_hint_are_unchanged():
     assert compact_desktop_batch_receipt({"status": "stopped"}, state, page, {})["hint"] == DESKTOP_ACT_HINT
     state, page = _surface()
     assert enrich_desktop_open_receipt({}, {}, state, page)["hint"] == DESKTOP_ACT_HINT
+
+
+def test_completed_ax_batch_offers_the_existing_single_action_row_property_route():
+    state, page = _surface(elements=[Element(1, "other", "Row", node_id="n1", selected=True,
+                                           collection_row=True, checked=False, expanded=False)])
+    data = {"status": "completed", "steps": [{"index": 0, "status": "settled", "action": "click"}],
+            "readback": {"selected": True}, "record_diff": {"changed": False}}
+    before = deepcopy(data)
+    out = compact_desktop_batch_receipt(data, state, page, {}, "Set the selected item's priority")
+    single = enrich_desktop_act_receipt({}, {"status": "settled"}, state, page,
+                                       "Set the selected item's priority")
+    assert out["next_call"] == single["next_call"]
+    assert out["next_call"]["actions"] == [{"op": "context_menu", "ref": out["selected"][0]["ref"]}]
+    assert state.refs[out["selected"][0]["ref"]] is page.elements[0]
+    assert out["selected"][0]["checked"] is False
+    assert out["selected"][0]["expanded"] is False
+    assert out["readback"] == data["readback"]
+    assert out["record_diff"] == data["record_diff"]
+    assert out["steps_completed"] == 1
+    assert "hint" not in out
+    assert data == before
+    without_property_goal = compact_desktop_batch_receipt(data, state, page, {}, "Rename the selected item")
+    assert {key: value for key, value in out.items() if key != "next_call"} == without_property_goal
+
+
+@pytest.mark.parametrize("extra", [
+    {"status": "stopped", "stopped_at": 0},
+    {"status": "failed"},
+    {"status": "unknown"},
+    {"status": None},
+    {"stopped_at": 0},
+    {"diff_complete": False},
+    {"final_extraction_error": "extraction failed"},
+    {"steps": [{"index": 0, "status": "failed", "error": {"code": "unknown_outcome"}}]},
+    {"steps": [{"index": 0, "status": "settled", "error": {"code": "unknown_outcome"}}]},
+    {"steps": [{"index": 0, "status": "unknown"}]},
+])
+def test_row_property_batch_guidance_does_not_infer_success_from_selection(extra):
+    state, page = _surface(elements=[Element(1, "other", "Row", selected=True, collection_row=True)])
+    data = {"status": "completed", **extra}
+    out = compact_desktop_batch_receipt(data, state, page, {}, "Flag the selected item")
+    assert "next_call" not in out
+    assert out["selected"][0]["selected"] is True
+    for key in ("stopped_at", "diff_complete", "final_extraction_error"):
+        if key in data:
+            assert out[key] == data[key]
+
+
+@pytest.mark.parametrize("adapter,goal,selected,role", [
+    ("uia", "Set priority", True, "other"),
+    ("ax", "Rename the item", True, "other"),
+    ("ax", "Set priority", False, "other"),
+    ("ax", "Set priority", True, "menuitem"),
+])
+def test_row_property_batch_guidance_requires_an_ax_property_goal_and_selected_row(adapter, goal, selected, role):
+    state, page = _surface(adapter, [Element(1, role, "Row", selected=selected, collection_row=True)])
+    out = compact_desktop_batch_receipt({"status": "completed"}, state, page, {}, goal)
+    assert "next_call" not in out
+
+
+@pytest.mark.parametrize("value", ["", "Title"])
+def test_row_property_goal_keeps_pending_inline_editor_guidance_first(value):
+    state, page = _surface(elements=[Element(1, "textbox", "Title", selected=True, focused=True,
+                                           collection_row=True, value=value)])
+    out = compact_desktop_batch_receipt({"status": "completed"}, state, page, {}, "Set priority")
+    actions = out["next_call"]["actions"]
+    assert actions[0]["op"] == ("type" if value == "" else "key")
+    assert all(action["op"] != "context_menu" for action in actions)
+
+
+@pytest.mark.parametrize("reason", ["ambiguous", "disabled", "menu", "context_menu", "closed", "opened", "empty"])
+def test_ax_property_hint_requires_one_live_target_without_a_menu_or_window_transition(reason):
+    row = Element(1, "other", "Row", selected=True, collection_row=True, enabled=reason != "disabled")
+    elements = [row]
+    if reason == "ambiguous":
+        elements.append(Element(2, "other", "Second", selected=True, collection_row=True))
+    if reason == "menu":
+        elements.append(Element(2, "menuitem", "Priority"))
+    state, page = _surface(elements=elements)
+    step = {"index": 0, "status": "settled", "action": "context_menu" if reason == "context_menu" else "click"}
+    if reason == "closed":
+        step["surface_closed"] = True
+    if reason == "opened":
+        step["opened"] = [{"app": "Other"}]
+    data = {"status": "completed", "steps": [] if reason == "empty" else [step]}
+    out = compact_desktop_batch_receipt(data, state, page, {}, "Flag the selected item")
+    assert "next_call" not in out

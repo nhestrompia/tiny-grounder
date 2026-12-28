@@ -591,6 +591,14 @@ class AXAdapter(DesktopAdapter):
         if kind != "app":
             capability = f"open_{kind}"
             raise AdapterError("unsupported", self.capability_notes.get(capability, f"opening {kind} targets is unsupported"))
+        surface, _, _ = self._open_app(target, capture=False)
+        return surface
+
+    def open_app_with_snapshot(self, target: str) -> tuple[str, Page | None, float]:
+        """Return the successful new-app walk and its duration in ms to this open only."""
+        return self._open_app(target, capture=True)
+
+    def _open_app(self, target: str, *, capture: bool) -> tuple[str, Page | None, float]:
         app = target.strip()
         if not app:
             raise AdapterError("invalid_argument", "app target is empty")
@@ -603,23 +611,33 @@ class AXAdapter(DesktopAdapter):
                 self._reopened_apps.discard(app)
                 self._last_pages.pop(existing, None)
                 self._replaced_surfaces.add(existing)
-            return existing
+            return existing, None, 0.0
         self._reopened_apps.discard(app)
         last_error: Exception | None = None
 
-        def app_ready() -> bool:
+        def app_ready() -> tuple[Page, float] | None:
             nonlocal last_error
             try:
-                self.dumper(app=app)
-                return True
+                self._take_helper_cache()
+                started = time.perf_counter()
+                return self.dumper(app=app), started
             except Exception as exc:  # app launch is asynchronous; keep the concrete error for the final message
                 last_error = exc
-                return False
+                return None
 
-        if not wait_until(app_ready, self.open_timeout, interval=AX_OPEN_POLL_INTERVAL_SECONDS):
+        ready = wait_until(app_ready, self.open_timeout, interval=AX_OPEN_POLL_INTERVAL_SECONDS)
+        if not ready:
             detail = str(last_error) if last_error else "the application did not expose a window"
             raise AdapterError("open_failed", f"{app!r} did not become observable: {detail}")
-        return self._register(app)
+        page, started = ready
+        walk = self._take_helper_cache().get("walk")
+        surface = self._register(app)
+        # A window may become accessible before its controls load. Keep the second
+        # extraction for an empty tree or a generation another helper call evicted.
+        if not capture or not (page.elements or page.collections) or (walk and walk != self._active_walk):
+            return surface, None, 0.0
+        self._record_snapshot(surface, page, walk)
+        return surface, page, (time.perf_counter() - started) * 1000.0
 
     def snapshot(self, surface: str) -> Page:
         info = self._surfaces.get(surface)
@@ -635,7 +653,10 @@ class AXAdapter(DesktopAdapter):
             # A failed dump exports no generation; any previously recorded walk is unverifiable now.
             self._active_walk = ""
             raise _error_from_axdump(exc) from exc
-        walk = self._take_helper_cache().get("walk")
+        return self._record_snapshot(surface, page, self._take_helper_cache().get("walk"))
+
+    def _record_snapshot(self, surface: str, page: Page, walk: Any) -> Page:
+        info = self._surfaces[surface]
         if isinstance(walk, str) and walk:
             info["cache_walk"] = walk
             self._active_walk = walk
