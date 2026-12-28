@@ -1,0 +1,175 @@
+# Planner CUA mode: small open computer-use models driving tiny-grounder, measured locally
+
+Date: 2026-12-28. Branch `t3/cua-models`, into `t3/planner-skills`. Scope: `planner/src/grounder_planner/cua/`,
+`planner/src/grounder_planner/providers/openai_vlm.py`, `planner/configs/cua-*.toml` and their tests.
+`grounder_tool/`, `grounder/` and `demo/` are unchanged. No VM was touched, and no cloud model was called.
+Every number below was measured on the host: an Apple M5 with 32 GB RAM, running MLX through mlx-vlm 0.8.6.
+
+## Result
+
+Offline next-action accuracy on 56 single-step items (macOS 20, Windows 20, web 16), plus speed. MLX on an M5 with 32 GB, temperature 0.
+"s/step" is the median wall time of one decision at 1280×800, covering prefill and decode.
+
+| model | quant | MLX weights | peak RSS | load | s/step 1280×800 (native) | decode tok/s | native: all | web | mac | win | grounded: all | web | mac | win |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Mage-VL-Cowork 4B | 4-bit | 2.9G | 3.7 GB (MLX peak 4.3 GB) | 1.1 s | 10.4 | 41 | 11/56 (20%) | 31% | 20% | 10% | 10/56 (18%) | 31% | 5% | 20% |
+| Mage-VL-Cowork 4B | 8-bit | 5.0G | 4.7 GB (MLX peak 6.5 GB) | 2.3 s | 14.5 | 24 | 14/56 (25%) | 38% | 10% | 30% | 14/56 (25%) | 38% | 15% | 25% |
+| Fara1.5-4B | 4-bit | 2.9G | 3.7 GB (MLX peak 4.6 GB) | 1.1 s | 5.0 | 45 | 10/56 (18%) | 25% | 15% | 15% | 13/56 (23%) | 25% | 10% | 35% |
+| Fara1.5-4B | 8-bit | 5.0G | 5.2 GB (MLX peak 6.7 GB) | 2.3 s | 7.0 | 25 | 10/56 (18%) | 38% | 10% | 10% | 11/56 (20%) | 38% | 5% | 20% |
+| Fara1.5-9B | 4-bit | 5.6G | 6.6 GB (MLX peak 7.6 GB) | 1.5 s | 9.5 | 26 | 16/56 (29%) | 38% | 20% | 30% | — | — | — | — |
+
+**Pending (lock yield, 2026-12-28):** Fara1.5-9B 4-bit grounded, Fara1.5-9B 8-bit (native and grounded), and
+ScaleCUA 4-bit (downloaded, still to convert and score). This table is regenerated when they finish.
+
+- **No model uses refs.** In grounded mode no model ever answered with a ref (0 of 224 replies). The refs are an
+  add-on none of them was trained on, so the snapshot text only nudges which element they pick: +3 for Fara-4B, −1
+  for Mage-4bit, ±0 at 8-bit.
+- **Misses are wrong choices, not drift.** Once the canvas is right, a missed click lands a median 10% of the image
+  side from the gold box. That is a different element, not a near miss.
+- **8-bit costs time.** Decode drops from 41–45 to about 25 tok/s. Fara-4B gains nothing from it; Mage gains 3
+  items, at 14.5 s/step.
+- **Fara is the fast family.** It writes about 110 tokens a step, against Mage's ~300 (its `<think>` block), so
+  Fara-4B 4-bit takes 5.0 s/step and Mage-4bit 10.4 s.
+
+
+## Candidates and licences
+
+| model | licence | commercial use | base | claimed score (self-reported) |
+|---|---|---|---|---|
+| microsoft/Mage-VL-Cowork (4B) | Apache-2.0 | yes | llava_onevision2 (`trust_remote_code`) | 66.0% OSWorld-Verified (2-run mean, own MAGEHybridAgent harness, 1920×1080, 50 steps) |
+| microsoft/Fara1.5-4B | MIT | yes by licence; the card lists "commercial or real-world production use without additional testing and safeguards" as out of scope | Qwen3.5-4B | Online-Mind2Web 57.3, WebVoyager 80.8 (browser only) |
+| microsoft/Fara1.5-9B | MIT | as Fara1.5-4B | Qwen3.5-9B | Online-Mind2Web 63.4, WebVoyager 86.6 (browser only) |
+| extreme1228/ScaleCUA-qwen3.5-osworld (9B) | "other": the card says the weights are "released for research" and inherit the base model's licence (Qwen3.5-9B, Apache-2.0). The code repo (THUDM/SCALE-CUA) has no top-level LICENSE; its `osworld_eval` is Apache-2.0 | **ambiguous**: get written confirmation before shipping it | Qwen3.5-9B | 68.7% OSWorld (arXiv 2607.11185) |
+| Hcompany/Holo4-35B-A3B | Apache-2.0 | yes | Qwen3.6-35B-A3B | 30.9% OSWorld 2.0 |
+| Hcompany/Holo4-27B | CC BY-NC | **no**: skipped | | |
+
+Holo4-35B-A3B is not run. Its smallest official build is the Q4_K_M GGUF: 21.3 GB, plus a 0.9 GB mmproj. On 32 GB of
+unified memory that leaves too little for the KV cache of a ~3k-token screenshot prompt next to macOS's GPU
+working-set limit, and the box already shares its model lock with other agents. A 2- or 3-bit build would be needed,
+and I found no official one.
+
+## How each model is run
+
+All models run through `grounder_planner.cua.mlx_server`, a small local HTTP server with an OpenAI-style
+`/v1/chat/completions` endpoint and `/health`. It wraps mlx-vlm's `load` and `generate`, renders the model's own
+chat template (tools included), and reports wall time, prefill and decode speed, and peak MLX memory per call.
+Weights were converted from the official bf16 checkpoints with
+`python -m mlx_vlm.convert --hf-path <bf16> --mlx-path <out> -q --q-bits {4,8} --q-group-size 64 --trust-remote-code`.
+No weights are in git.
+
+Each model gets screenshots in the frame its own harness used, and its native action format is parsed back:
+
+| family | system prompt | action format | coordinates | canvas (what the model sees) |
+|---|---|---|---|---|
+| Mage | `MAGE_GUI_SYSTEM_PROMPT`, verbatim from the model repo's `mage_gui_agent.py` (GUI-only; the hybrid prompt's bash channel is left out) | `<think>`, `Action:`, then a JSON `<tool_call>` to `computer_use` | [0, 999] → `x/999·(W−1)` | screenshot fitted into **1920×1080**, padded with black at the bottom/right |
+| Fara1.5 | the harness's identity, critical-points and function-call text, with its JSON `computer_use` tool (display 1000×1000) | JSON `<tool_call>`: left_click, type, key, scroll, visit_url, history_back, web_search, ask_user_question, terminate | [0, 1000] → `x·W/1000` | fitted into **1440×900**, padded |
+| ScaleCUA | the GUI lines of the harness's Ubuntu prompt, with the OS name swapped; Anthropic-style `computer` tool passed as chat-template tools | Qwen3.5 XML `<tool_call><function=computer><parameter=action>…` | [0, 1000] relative | stretched to exactly **1280×720** (`resize_image(screenshot, 1280, 720)`) |
+
+**The canvas matters.** The first Mage run sent screenshots at their own size, and scored 2/56. Synthetic probes
+showed why: Mage's clicks are accurate at 1920×1080, but at 1280×800 they miss by 100–215 px. Upscaling alone still
+misses by 60–109 px; padding to 1920×1080 brings it down to 11–51 px. So the coordinate head is tied to the frame
+the model was trained on. `prepare_image` fits each screenshot into the family's canvas and `parse_on_frame` maps
+the answer back to screenshot pixels. With the canvas, Mage 4-bit went from 3.6% to 19.6%, and the median distance
+of a missed click from its target halved (22% → 10% of the image side).
+
+All runs use temperature 0 and at most 1024 new tokens. Mage's harness samples at 0.7/0.8.
+
+## Offline next-action check
+
+There is no VM in this check. Each item is one step from a passing Haiku 5.5 run recorded on the bench: the
+screenshot Haiku saw, the task goal, and a one-line summary of the steps so far. The gold answer is what Haiku did
+next.
+
+- **Items.** There are 56 items: macOS 20 (13 click, 4 type, 3 key), Windows 20 (13/4/3) and web 16 (13 click,
+  3 type). At most 2 come from one task and 1 from one run (seed 0). Windows screenshots are the small window crops
+  tiny-grounder sends (500–1024 px on the long side).
+- **Gold bounds.** Receipts carry no element bounds. The gold box for a click is the OCR box (Apple Vision) of the
+  element Haiku named: its label matched to an OCR line or word run, grown by 35% of the text height. For a click
+  Haiku made by coordinates, the box is the OCR line or word under that point. An item is dropped when the label is
+  ambiguous or not on screen.
+- **Scoring.** A click is correct if the model's first action is a click (any button) inside the gold box, or, in
+  grounded mode, names the gold ref. Typing is correct if the first action is a type whose text matches after
+  whitespace and case normalization. A key is correct if the first action is the same chord, with Cmd and Ctrl
+  treated as equal. "Lenient" also accepts a focus click on the field before the right text, or the right chord
+  later in the same reply.
+- **Native and grounded.** In native mode the model gets the screenshot only. In grounded mode it also gets up to 60
+  refs with their labels from the text snapshot, and may answer with a ref instead of a point.
+
+This is a strict test. One gold action per step, while a task often has several right next steps (Haiku typed into a
+field that the model clicks first, or saved with a shortcut the model reaches by the menu). So the absolute numbers
+undercount; the comparison between models is what counts.
+
+
+
+## The adapter
+
+`grounder-planner run --config planner/configs/cua-<model>.toml` runs `CuaSession` (planner mode `cua`):
+
+1. Snapshot, then each turn: take a screenshot (`max_side` 1280), fit it into the family's canvas, and send the
+   goal, the action history, and (grounded) the refs.
+2. Parse the reply in the model's native format and map points back to screenshot pixels. Execute up to 5 actions:
+   - Desktop: a pixel click becomes `act click_at {x, y}` in delivered-image pixels. Double and triple clicks
+     repeat it. A right click needs a ref (`context_menu`), so a right click at a bare point is reported back to the
+     model as unavailable.
+   - Web: a pixel click becomes the smallest element whose box holds the point. Boxes come from
+     `screenshot(ref=…)` crops (capture offset and source size), cached per surface revision.
+   - Type becomes `act type`. A type that names a point (Fara's harness) clicks it first; (0, 0) means "at the
+     caret". Keys become tiny-grounder chords, with Ctrl mapped to CMD on macOS.
+   - Scroll becomes `act scroll` in pages. Terminate/answer becomes `done`, and ask-user becomes `done blocked`.
+3. An invalid or failed action is noted in the history and the loop continues. It ends on done, the turn cap (25)
+   or the wall cap (600 s).
+
+`providers/openai_vlm.py` talks to the local server. It refuses any non-local host, so no cloud model can be wired in
+by config. Tests: `planner/tests/test_cua.py` covers parsing for each family, clamping, canvases, chords, action
+plans, point-to-element lookup, scoring, label matching, and fake-client sessions on desktop and web.
+
+## Live tests (not run here: VMs only)
+
+Setup, once per host. The weights stay outside git, in `~/.cache/tg-cua-models`:
+
+```
+uv sync --project planner --extra cua                       # pillow for the planner's canvas step
+uv venv ~/.cache/tg-cua-models/venv --python 3.12
+uv pip install --python ~/.cache/tg-cua-models/venv/bin/python mlx==0.33.0 mlx-vlm==0.8.6 transformers==5.27.1 pillow httpx
+# convert a model (example: Fara1.5-9B at the pinned commit in its config)
+uvx --from huggingface_hub hf download microsoft/Fara1.5-9B --revision 1a93677cd89d5601bc2ed759791e981f3a520032 --local-dir ~/.cache/tg-cua-models/bf16-fara9b
+~/.cache/tg-cua-models/venv/bin/python -m mlx_vlm.convert --hf-path ~/.cache/tg-cua-models/bf16-fara9b \
+  --mlx-path ~/.cache/tg-cua-models/mlx-fara9b-4bit -q --q-bits 4 --q-group-size 64 --trust-remote-code
+```
+
+Each run holds the host model lock for its whole duration, serving the model on the port its config names (8095):
+
+```
+until mkdir /tmp/tg-llama.lock 2>/dev/null; do sleep 20; done
+echo "cua live <model> $(date)" > /tmp/tg-llama.lock/owner; trap 'rm -rf /tmp/tg-llama.lock' EXIT
+PYTHONPATH=planner/src ~/.cache/tg-cua-models/venv/bin/python -m grounder_planner.cua.mlx_server \
+  --model ~/.cache/tg-cua-models/mlx-fara9b-4bit --port 8095 &
+until curl -sf http://127.0.0.1:8095/health; do sleep 2; done
+```
+
+Then the bench runners, with the agent `planner:cua-<model>` or `planner:cua-<model>-grounded`. The configs are
+`cua-mage`, `cua-fara4b`, `cua-fara9b` and `cua-scalecua`. The tasks below are a first slice of dev-split families
+only (`configs/planner-splits.json`):
+
+```
+# web (host)
+uv run --extra demo python -m tools.local_agent_bench --models planner:cua-fara9b --arms grounder \
+  --max-turns 25 --max-wall-seconds 600 --task-set fx \
+  --task-ids fx-staff-ask-1 fx-catalog-ask-1 fx-ticket-followup-1 fx-tickets-count-1 fx-booking-stop-1 fx-order-correction-1 \
+  --repeats 1 --out runs/cua-live/web-fara9b
+# macOS VM: one task per /tmp/tg-macvm.lock hold
+for t in textedit-save-rtf finder-search-select calculator-add clock-create-alarm finder-new-tab; do
+  uv run --extra demo python -m demo.macapps.bench --agent planner:cua-fara9b --tasks $t --repeats 1 --out runs/cua-live/mac-fara9b
+done
+# Windows VM: one task per /tmp/tg-winvm.lock hold
+for t in wpf-copy-into-1 wpf-count-csv-1 wpf-config-port-1 wpf-npp-replace-1 wpf-code-transfer-1; do
+  uv run --extra demo python -m demo.winapps.bench --agent planner:cua-fara9b \
+    --tasks-file demo/winapps/planner_families.json --tasks $t --repeats 1 --no-deploy --out runs/cua-live/win-fara9b
+done
+```
+
+The desktop benches start tiny-grounder with `--allow-desktop-click-at`, which CUA mode needs. Every `click_at` is
+one-shot: it is bound to the revision and window frame of the screenshot it came from. So the session sends at
+most one coordinate action per screenshot. On macOS it converts image pixels to window points (÷ `image.scale`);
+Windows takes delivered-image pixels as they are.
+
