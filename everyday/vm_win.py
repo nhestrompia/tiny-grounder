@@ -46,6 +46,7 @@ BASELINE_REG = [  # (path, name, value or None for absent) the benchmark may cha
     (HKCU_THEME, "SystemUsesLightTheme", 1),
     (HKCU_ADV, "TaskbarAl", None),
     (HKCU_ADV, "HideFileExt", 0),
+    (HKCU_THEME, "EnableTransparency", None),  # absent in the VM (transparency on)
 ]
 
 
@@ -600,12 +601,21 @@ def cleanup(task: dict) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["prepare", "check", "goal", "cleanup", "probe"])
+    parser.add_argument("operation", choices=["prepare", "check", "goal", "cleanup", "probe", "inspect"])
     parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
     args = parser.parse_args()
     try:
-        if args.operation == "probe":
+        if args.operation == "inspect":  # debugging aid: every tab with its history and media state
+            media_js = ("JSON.stringify([...document.querySelectorAll('video,audio')].map(m => ({paused: m.paused, t: m.currentTime, "
+                        "muted: m.muted, vol: m.volume, ended: m.ended})))")
+            out = {"ok": True, "tabs": []}
+            for p in edge_pages():
+                ws = p["webSocketDebuggerUrl"]
+                hist = ws_call(ws, "Page.getNavigationHistory", {}).get("entries", [])
+                out["tabs"].append({"url": p.get("url"), "title": p.get("title"), "media": ws_eval(ws, media_js),
+                                    "history": [(e.get("url", "")[:90], e.get("title", "")[:60]) for e in hist]})
+        elif args.operation == "probe":
             out = {"ok": True, "volume": volume_get(), "pages": [p.get("url") for p in edge_pages()],
                    "windows": [w.window_text() for w in uia_windows()][:15]}
         else:
@@ -622,7 +632,7 @@ def main() -> int:
                 out = cleanup(task)
     except Exception as exc:
         out = {"ok": False, "passed": False, "message": f"{type(exc).__name__}: {exc}"}
-    print(json.dumps(out, ensure_ascii=False))
+    print(json.dumps(out, ensure_ascii=True))
     return 0
 
 

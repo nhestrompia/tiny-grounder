@@ -126,7 +126,7 @@
      "app": "Clock"
     }
    ],
-   "flaky": "timer state read from the mobiletimer store (a running timer has a future fire date); not scriptable",
+   "flaky": "timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, so the pass path is unvalidated",
    "timeout_seconds": 240,
    "max_calls": 35
   },
@@ -1042,45 +1042,33 @@
    "max_calls": 35
   },
   {
-   "id": "ev-mac-calendar-tomorrow",
-   "request": "what do i have on my calendar tomorrow",
+   "id": "ev-mac-maps-coffee",
+   "request": "find a coffee shop near me on maps",
    "platform": "mac",
    "surface": "desktop",
-   "app": "Calendar",
+   "app": "Maps",
    "site": "",
-   "category": "productivity",
-   "checker_type": "answer",
-   "setup": [
-    {
-     "op": "calendar_delete_containing",
-     "text": "Priya"
-    },
-    {
-     "op": "calendar_add",
-     "title": "Lunch with Priya",
-     "when": "tomorrow",
-     "hour": 12,
-     "minute": 30
-    }
-   ],
+   "category": "navigation",
+   "checker_type": "state",
+   "setup": [],
    "start": {
     "op": "finder_home"
    },
    "check": {
-    "type": "answer",
-    "answer": {
-     "kind": "contains_all",
-     "all": [
-      "lunch",
-      "priya"
-     ]
-    }
+    "type": "ax_text",
+    "app": "Maps",
+    "regex": "coffee"
    },
-   "goal": [],
+   "goal": [
+    {
+     "op": "shell",
+     "cmd": "open 'maps://?q=coffee'; sleep 6"
+    }
+   ],
    "cleanup": [
     {
-     "op": "calendar_delete_containing",
-     "text": "Priya"
+     "op": "quit",
+     "app": "Maps"
     }
    ],
    "flaky": "",
@@ -2538,12 +2526,12 @@
    "max_calls": 35
   },
   {
-   "id": "ev-web-win-pydocs",
-   "request": "open the python docs for the json module",
+   "id": "ev-web-win-mdn-grid",
+   "request": "open the mdn page on css grid",
    "platform": "windows",
    "surface": "web",
    "app": "Edge",
-   "site": "docs.python.org",
+   "site": "developer.mozilla.org",
    "category": "navigation",
    "checker_type": "url",
    "setup": [],
@@ -2556,16 +2544,17 @@
    "check": {
     "type": "edge_url",
     "hosts": [
-     "docs.python.org"
+     "developer.mozilla.org"
     ],
-    "all": [
-     "/library/json\\.html"
+    "any": [
+     "/CSS/CSS_grid_layout",
+     "/CSS/grid"
     ]
    },
    "goal": [
     {
      "op": "edge_open",
-     "url": "https://docs.python.org/3/library/json.html"
+     "url": "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout"
     }
    ],
    "cleanup": [],
@@ -3175,8 +3164,8 @@
    "max_calls": 35
   },
   {
-   "id": "ev-win-calc-times",
-   "request": "what's 23 times 47",
+   "id": "ev-win-feet-cm",
+   "request": "how many centimeters is 5 feet",
    "platform": "windows",
    "surface": "desktop",
    "app": "Calculator",
@@ -3191,8 +3180,8 @@
     "type": "answer",
     "answer": {
      "kind": "number",
-     "value": 1081,
-     "abs": 0.001
+     "value": 152.4,
+     "abs": 0.05
     }
    },
    "goal": [],
@@ -3234,36 +3223,29 @@
    "max_calls": 35
   },
   {
-   "id": "ev-win-show-ext",
-   "request": "show file extensions",
+   "id": "ev-win-transparency",
+   "request": "turn off transparency effects",
    "platform": "windows",
    "surface": "desktop",
-   "app": "Explorer",
+   "app": "Settings",
    "site": "",
    "category": "settings",
    "checker_type": "state",
-   "setup": [
-    {
-     "op": "reg",
-     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-     "name": "HideFileExt",
-     "value": 1
-    }
-   ],
+   "setup": [],
    "start": {
     "op": "explorer"
    },
    "check": {
     "type": "reg",
-    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-    "name": "HideFileExt",
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+    "name": "EnableTransparency",
     "equals": 0
    },
    "goal": [
     {
      "op": "reg",
-     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-     "name": "HideFileExt",
+     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+     "name": "EnableTransparency",
      "value": 0
     }
    ],
@@ -3701,33 +3683,29 @@
    "max_calls": 35
   },
   {
-   "id": "ev-win-close-notepad",
-   "request": "close notepad",
+   "id": "ev-win-close-calculator",
+   "request": "close the calculator",
    "platform": "windows",
    "surface": "desktop",
-   "app": "Notepad",
+   "app": "Calculator",
    "site": "",
    "category": "system",
    "checker_type": "state",
-   "setup": [
-    {
-     "op": "notepad_reset"
-    }
-   ],
+   "setup": [],
    "start": {
     "op": "start",
-    "target": "notepad.exe",
-    "wait": 3
+    "target": "calc.exe",
+    "wait": 4
    },
    "check": {
     "type": "process_absent",
-    "name": "notepad"
+    "name": "CalculatorApp"
    },
    "goal": [
     {
      "op": "kill",
      "names": [
-      "notepad"
+      "CalculatorApp"
      ]
     }
    ],

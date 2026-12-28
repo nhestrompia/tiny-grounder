@@ -510,13 +510,12 @@ end tell'''
         return bool(hits), f"enabled alarms at {spec['hour']}:{spec.get('minute', 0):02d}: {len(hits)}"
     if kind == "clock_timer":
         conn = sqlite3.connect(f"file:{R.mobiletimer_db()}?mode=ro", uri=True, timeout=2)
-        rows = conn.execute("select ZSTATE, ZDURATION, ZFIREDATE, ZLASTMODIFIEDDATE from ZMTCDTIMER").fetchall()
+        rows = conn.execute("select ZSTATE, ZDURATION, ZLASTMODIFIEDDATE, ZTITLE from ZMTCDTIMER").fetchall()
         conn.close()
         lo, hi = spec["seconds"]
-        # a running timer has a fire date in the future; its duration is the requested length
-        now_cd = time.time() - CORE_DATA_EPOCH
-        hits = [r for r in rows if r[1] is not None and lo <= float(r[1]) <= hi and r[2] is not None and float(r[2]) > now_cd]
-        return bool(hits), f"timers: {[(r[0], r[1], r[2]) for r in rows][:4]}"
+        # MobileTimer states: 1 stopped, 2 paused, 3 running; the duration is the requested length
+        hits = [r for r in rows if r[1] is not None and lo <= float(r[1]) <= hi and r[0] == 3]
+        return bool(hits), f"timers (state, duration, modified, title): {rows[:4]}"
     if kind == "stickies_contains":
         hits = [p for p, text in R.stickies_plaintext_files() if spec["text"].lower() in text.lower()]
         return bool(hits), f"{len(hits)} sticky note(s) contain the text"

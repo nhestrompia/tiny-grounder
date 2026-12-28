@@ -74,7 +74,7 @@ task("ev-mac-mute", "mute the sound", "mac", "desktop", "System Settings", "sett
      goal=[{"op": "volume", "level": 50, "muted": True}])
 task("ev-mac-timer", "set a timer for 5 minutes", "mac", "desktop", "Clock", "productivity",
      {"type": "clock_timer", "seconds": [290, 310]}, cleanup=[{"op": "quit", "app": "Clock"}],
-     flaky="timer state read from the mobiletimer store (a running timer has a future fire date); not scriptable")
+     flaky="timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, so the pass path is unvalidated")
 task("ev-mac-alarm", "wake me up at 7 tomorrow morning", "mac", "desktop", "Clock", "productivity",
      {"type": "clock_alarm", "hour": 7, "minute": 0}, setup=[{"op": "alarm_delete_at", "hour": 7, "minute": 0}],
      cleanup=[{"op": "quit", "app": "Clock"}, {"op": "alarm_delete_at", "hour": 7, "minute": 0}],
@@ -176,11 +176,9 @@ task("ev-mac-zip-photos", "zip up the photos folder on my desktop", "mac", "desk
 task("ev-mac-screenshot", "take a screenshot", "mac", "desktop", "Finder", "system",
      {"type": "new_files", "screenshot_dir": True, "glob": "*.png"}, goal=[{"op": "screenshot"}],
      cleanup=[{"op": "shell", "cmd": "find ~/Desktop -maxdepth 1 -name 'Screen*.png' -mmin -15 -delete", "ok_fail": True}])
-task("ev-mac-calendar-tomorrow", "what do i have on my calendar tomorrow", "mac", "desktop", "Calendar", "productivity",
-     answer("contains_all", all=["lunch", "priya"]),
-     setup=[{"op": "calendar_delete_containing", "text": "Priya"},
-            {"op": "calendar_add", "title": "Lunch with Priya", "when": "tomorrow", "hour": 12, "minute": 30}],
-     cleanup=[{"op": "calendar_delete_containing", "text": "Priya"}])
+task("ev-mac-maps-coffee", "find a coffee shop near me on maps", "mac", "desktop", "Maps", "navigation",
+     {"type": "ax_text", "app": "Maps", "regex": "coffee"},
+     goal=[{"op": "shell", "cmd": "open 'maps://?q=coffee'; sleep 6"}], cleanup=[{"op": "quit", "app": "Maps"}])
 task("ev-mac-reminder-done", "mark the call the plumber reminder as done", "mac", "desktop", "Reminders",
      "productivity", {"type": "reminder", "name_contains": "plumber", "completed": True},
      setup=[{"op": "reminders_delete_containing", "text": "plumber"},
@@ -308,8 +306,9 @@ wweb("ev-web-win-tsla", "what's tesla stock at", "any", "lookup", answer("stock"
      flaky="live price (4% tolerance)")
 wweb("ev-web-win-serendipity", "define serendipity", "any", "lookup",
      answer("contains_any", any=["chance", "accident", "luck", "fortunate", "unexpected", "unplanned"]))
-wweb("ev-web-win-pydocs", "open the python docs for the json module", "docs.python.org", "navigation",
-     edge(hosts=["docs.python.org"], all=[r"/library/json\.html"]), "https://docs.python.org/3/library/json.html")
+wweb("ev-web-win-mdn-grid", "open the mdn page on css grid", "developer.mozilla.org", "navigation",
+     edge(hosts=["developer.mozilla.org"], any=["/CSS/CSS_grid_layout", "/CSS/grid"]),
+     "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout")
 wweb("ev-web-win-cups", "how many ounces in a cup", "any", "lookup", answer("number", value=8, abs=0.3))
 wweb("ev-web-win-canberra", "what's the capital of australia", "any", "lookup", answer("contains_any", any=["canberra"]))
 wweb("ev-web-win-new-tab", "open youtube in a new tab", "youtube.com", "browser",
@@ -370,15 +369,14 @@ task("ev-win-move-invoice", "move the invoice from downloads into documents", "w
      cleanup=[{"op": "rm", "paths": ["Documents/invoice-1182.pdf", "Downloads/invoice-1182.pdf"]}], start=DESK)
 task("ev-win-calc-divide", "what's 1250 divided by 8", "windows", "desktop", "Calculator", "calculation",
      answer("number", value=156.25, abs=0.001), start=DESK)
-task("ev-win-calc-times", "what's 23 times 47", "windows", "desktop", "Calculator", "calculation",
-     answer("number", value=1081, abs=0.001), start=DESK)
+task("ev-win-feet-cm", "how many centimeters is 5 feet", "windows", "desktop", "Calculator", "calculation",
+     answer("number", value=152.4, abs=0.05), start=DESK)
 task("ev-win-taskbar-left", "move the taskbar icons to the left", "windows", "desktop", "Settings", "settings",
      {"type": "reg", "path": ADV, "name": "TaskbarAl", "equals": 0},
      goal=[{"op": "reg", "path": ADV, "name": "TaskbarAl", "value": 0}], start=DESK)
-task("ev-win-show-ext", "show file extensions", "windows", "desktop", "Explorer", "settings",
-     {"type": "reg", "path": ADV, "name": "HideFileExt", "equals": 0},
-     setup=[{"op": "reg", "path": ADV, "name": "HideFileExt", "value": 1}],
-     goal=[{"op": "reg", "path": ADV, "name": "HideFileExt", "value": 0}], start=DESK)
+task("ev-win-transparency", "turn off transparency effects", "windows", "desktop", "Settings", "settings",
+     {"type": "reg", "path": THEME, "name": "EnableTransparency", "equals": 0},
+     goal=[{"op": "reg", "path": THEME, "name": "EnableTransparency", "value": 0}], start=DESK)
 DOODLE = ["Desktop/doodle.png", "Desktop/doodle.jpg", "Desktop/doodle.jpeg", "Desktop/doodle.bmp", "Desktop/doodle.gif",
           "Desktop/doodle.tif", "Desktop/doodle.tiff", "Desktop/doodle.heic"]
 task("ev-win-paint-doodle", "make a new drawing in paint and save it on the desktop as doodle", "windows", "desktop",
@@ -422,9 +420,9 @@ task("ev-win-find-taxes", "which folder is my taxes-2025 file in", "windows", "d
      setup=[{"op": "rm", "paths": ["Documents/Archive"]},
             {"op": "pdf", "path": "Documents/Archive/2025/old receipts/taxes-2025.pdf", "text": "Taxes 2025"}],
      cleanup=[{"op": "rm", "paths": ["Documents/Archive"]}], start=DESK)
-task("ev-win-close-notepad", "close notepad", "windows", "desktop", "Notepad", "system",
-     {"type": "process_absent", "name": "notepad"}, setup=[{"op": "notepad_reset"}],
-     start={"op": "start", "target": "notepad.exe", "wait": 3}, goal=[{"op": "kill", "names": ["notepad"]}])
+task("ev-win-close-calculator", "close the calculator", "windows", "desktop", "Calculator", "system",
+     {"type": "process_absent", "name": "CalculatorApp"}, start={"op": "start", "target": "calc.exe", "wait": 4},
+     goal=[{"op": "kill", "names": ["CalculatorApp"]}])
 task("ev-win-notifications-off", "turn off notifications", "windows", "desktop", "Settings", "settings",
      {"type": "reg", "path": NOTIF, "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED", "equals": 0},
      goal=[{"op": "reg", "path": NOTIF, "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED", "value": 0}],
