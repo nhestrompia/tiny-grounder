@@ -154,3 +154,10 @@ def test_registry_writes_export_first_and_restore_imports(monkeypatch, tmp_path)
     monkeypatch.setattr(vm_win.subprocess, "run", import_run)
     assert vm_win.restore_baseline() == ["AppsUseLightTheme"]
     assert calls == [("reg", "export"), ("reg", "import")]
+
+
+def test_record_path_matches_the_demo_record_name():
+    from everyday.bench import record_path
+    out = Path("runs/x/win")
+    assert record_path(out, "claude:claude-haiku-5-5", "ev-a").name == "claude-claude-haiku-5-5__tiny-grounder__ev-a__0.json"
+    assert record_path(out, "planner:skills-e2b", "ev-a").name == "planner-skills-e2b__tiny-grounder__ev-a__0.json"

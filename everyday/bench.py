@@ -241,9 +241,9 @@ def run_attempt(agent_spec: str, task: dict, host: Any, out: Path) -> dict:
 
 
 def record_path(out: Path, agent_spec: str, task_id: str) -> Path:
+    """The demo names a record after the whole agent spec ("claude:claude-haiku-5-5" -> claude-claude-haiku-5-5)."""
     from demo.cli_bench import slug
-    agent = agent_spec.split(":", 1)[1]
-    return out / "logs" / f"{slug(agent)}__tiny-grounder__{task_id}__0.json"
+    return out / "logs" / f"{slug(agent_spec)}__tiny-grounder__{task_id}__0.json"
 
 
 def spent(roots: list[Path]) -> float:
