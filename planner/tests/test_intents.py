@@ -233,3 +233,32 @@ async def test_a_failed_selection_does_not_hold_back_a_verified_append(tmp_path)
 
     assert not any("find_and_select" in r for r in await reasons("Task: append this exact line at the end: Line two."))
     assert any("find_and_select" in r for r in await reasons("Task: select the note named Orbit and leave it selected."))
+
+
+def test_asks_reads_question_sentences_only():
+    from grounder_planner.skills_session import asks, changes
+    assert asks("Find the shipping status of order #85594 on the page. What is its status?")
+    assert asks("Who is the ticket assigned to")
+    assert not asks("Replace the line TOTAL: ??? with TOTAL: and the sum.")
+    assert not asks("Add the blue mug to the cart when it is in stock.")
+    assert [i.kind for i in changes("Open the order page. What is its status?", True)] == []
+
+
+async def test_a_question_is_not_finished_by_reaching_the_page(tmp_path):
+    # regression (E2B web fx v1 order-correction, false success x3): the follow-up "Find the shipping status of
+    # order N ... What is its status?" parsed as navigate; the page was reached, so completed passed with no answer
+    from grounder_planner.session import Limits, SessionResult, Trace
+    from grounder_planner.skills.base import SkillResult
+    from grounder_planner.skills_session import SkillsSession
+    from planner_fakes import FakeProvider
+    from test_skills import Client
+    trace = tmp_path / "t.jsonl"
+    s = SkillsSession(Client(MiniDesktop()), FakeProvider([]), "Task: Find the status of order 12 on the page. "
+                      "What is its status?", "web", Limits(max_turns=4), Trace(trace))
+    s.result = SessionResult(outcome="running")
+    s.verified_any = True
+    s.history = [SkillResult(skill="open_page", args={"url": "http://x/order/12"}, ok=True, verified=True,
+                             evidence="now at http://x/order/12 (Order 12)")]
+    await s._finish({"status": "completed", "answer": None}, s.result)
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert any(e.get("type") == "finish_refused" and "asks a question" in e["reason"] for e in events)

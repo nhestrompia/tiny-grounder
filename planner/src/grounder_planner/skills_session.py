@@ -194,6 +194,19 @@ def answer_shape_problem(goal: str, answer: Any) -> str:
     return ""
 
 
+ASKS = re.compile(r"(?<![?\s:])\?(?!\?)|(?:^|[.!;:]\s+)(?:what|which|who|whom|whose|how many|how much)\b", re.I)
+
+
+def asks(core: str) -> bool:
+    """The goal asks a question: a sentence that ends in "?" or starts with a question word."""
+    return bool(ASKS.search(core.strip()))
+
+
+def changes(core: str, web: bool) -> list[Any]:
+    """The goal's change intents; navigation only reaches the place an answer or change is read or made."""
+    return [i for i in goal_intents(core, web=web) if i.kind != "navigate"]
+
+
 def read_lines(data: dict[str, Any]) -> str:
     """What compute works over: the rows a list read kept (not its summary line), else the text read."""
     rows = data.get("rows")
@@ -687,7 +700,7 @@ class SkillsSession(PlannerSession):
                     self.trace.write("answer_core", answer=args["answer"], core=core)
                     args = {**args, "answer": core}
             if (status == "completed" and answer_support(args["answer"], result.receipts, evidence)
-                    and not goal_intents(goal_core(self.goal), web=self.platform_key() == "web")):
+                    and (asks(goal_core(self.goal)) or not changes(goal_core(self.goal), self.platform_key() == "web"))):
                 # a completion that carries a value read on screen is an answer (small models pick "completed"
                 # for questions); a filler note ("Message sent") stays a completion. A goal that asks for a change
                 # never converts: its completion is checked by the postcondition below
@@ -700,6 +713,9 @@ class SkillsSession(PlannerSession):
             blocking = {k: v for k, v in self.pending.items()
                         if not (k.startswith("find_and_select") and not any(i.kind == "select" for i in intents))}
             why = blocking and ("a change is not verified (" + "; ".join(blocking.values()) + ")")
+            if not why and asks(goal_core(self.goal)) and not changes(goal_core(self.goal), self.platform_key() == "web"):
+                # a question is finished by its answer: reaching the page that shows it is not the answer
+                why = ("the goal asks a question: finish answered with the value copied exactly from what was read")
             if not why and not self.verified_any:
                 why = "no skill result is verified yet"
             if not why:
