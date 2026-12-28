@@ -190,7 +190,7 @@ def test_read_selection_tracks_only_a_surviving_window(outcome):
     core, adapter = _uia_batch_core()
     adapter.pages["uia-2"] = make_page(base_elements())
     _background_windows(adapter)
-    core._last_resolved_surface_id = "uia-1"
+    core._last_resolved_surface_id = core._last_ref_surface = "uia-1"
     original = adapter.extract
 
     def extract(surface):
@@ -216,6 +216,7 @@ def test_read_selection_tracks_only_a_surviving_window(outcome):
             assert out["error"]["code"] == "unavailable"
         expected = {"success": "uia-2", "migrated": "uia-3"}.get(outcome)
         assert core._last_resolved_surface_id == expected
+        assert core._last_ref_surface == ("uia-1" if outcome == "success" else expected)
     finally:
         core.close()
 
@@ -417,4 +418,76 @@ def test_failed_ref_dispatch_does_not_replace_an_established_window(batch):
         assert error["code"] == "unavailable"
         assert core._last_resolved_surface_id == core._last_ref_surface == "uia-2"
     finally:
+        core.close()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("outcome", ["closed", "pending", "foreground"])
+def test_ref_dispatch_respects_observation_and_real_foreground(batch, outcome):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._sync_surfaces()
+    core._last_resolved_surface_id = core._last_ref_surface = "uia-2"
+    original = adapter.extract
+
+    def extract(surface):
+        if adapter.dispatched and outcome != "foreground":
+            raise AdapterError("unavailable" if outcome == "closed" else "timeout", "post-dispatch read failed")
+        return original(surface)
+
+    adapter.extract = extract
+    try:
+        state = core.states["uia-1"]
+        click = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+        data = core.act([click] if batch else click)["data"]
+        result = data["steps"][0] if batch else data
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
+        if outcome == "foreground":
+            assert core._last_resolved_surface_id == core._last_ref_surface == "uia-1"
+            adapter.list_surfaces = lambda: [
+                {"id": sid, "kind": "test", "title": sid, "active": sid == "uia-2"} for sid in adapter.pages
+            ]
+            assert "error" not in core.act({"op": "key", "chord": "RETURN"})
+            assert [call["surface"] for call in adapter.dispatched] == ["uia-1", "uia-2"]
+        else:
+            if outcome == "closed":
+                assert result["surface_closed"] is True
+            else:
+                assert result["status"] == "sent_result_pending"
+            assert core._last_resolved_surface_id == core._last_ref_surface == "uia-2"
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("observation,code", [
+    ({"op": "wait", "ms": -1}, "invalid_argument"),
+    ({"op": "read_text"}, "unsupported"),
+])
+def test_inline_observation_failure_after_ref_click_over_mcp(observation, code):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._sync_surfaces()
+    state = core.states["uia-1"]
+    click = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+    server, pool = build_mcp(core, profile="full")
+
+    async def exercise():
+        async with create_connected_server_and_client_session(server) as session:
+            core._last_resolved_surface_id = "uia-2"
+            result = await session.call_tool("act", {"actions": [click, observation, {"op": "snapshot"}]})
+            assert not result.isError
+            receipt = json.loads(result.content[0].text)["data"]
+            assert receipt["steps"][1]["error"]["code"] == code
+            assert receipt["then"] == {"skipped": "batch stopped"}
+            assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
+            key = await session.call_tool("act", {"action": {"op": "key", "chord": "RETURN"}})
+            assert not key.isError
+            assert [call["surface"] for call in adapter.dispatched] == ["uia-1", "uia-1"]
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        pool.shutdown(wait=True)
         core.close()
