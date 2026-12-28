@@ -90,6 +90,11 @@ class PlannerConfig:
     router: str = ""
     verifier_threshold: float = 0.9  # action goals
     value_threshold: float = -1.0  # goals that ask for a value; < 0 = verifier_threshold
+    # mode "cua": a computer-use VLM acts from screenshots in its native format (cua/session.py).
+    cua_family: str = ""  # mage | fara | scalecua | holo (prompt and action format)
+    cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs
+    cua_max_side: int = 1280  # screenshot max_side requested from tiny-grounder
+    cua_max_elements: int = 60  # grounded list / web point resolution candidates
 
 
 @dataclass(frozen=True)

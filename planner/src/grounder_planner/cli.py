@@ -27,7 +27,7 @@ from .config import RunConfig, load_config, server_command
 from .providers.llamacpp import LlamaCppProvider, llama_server_argv, llama_server_version, wait_healthy
 from .compact import CompactSession
 from .session import Limits, PlannerSession, RssSampler, Trace
-from .platforms import split_platform
+from .platforms import detect_desktop_os, split_platform
 
 
 def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
@@ -43,6 +43,10 @@ def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
         from .providers.scripted import ScriptedProvider
 
         return ScriptedProvider(cfg.runtime.provider.partition(":")[2] or "correct")
+    if cfg.runtime.provider == "openai-vlm":
+        from .providers.openai_vlm import OpenAIVlmProvider
+
+        return OpenAIVlmProvider(base_url or cfg.runtime.base_url, cfg.sampling.temperature, cfg.sampling.max_tokens)
     if cfg.runtime.provider != "llamacpp":
         raise ValueError(f"unsupported provider {cfg.runtime.provider!r}")
     s = cfg.sampling
@@ -94,8 +98,16 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills") else cfg.planner.arm)
-            if arm == "skills":
+            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills", "cua") else cfg.planner.arm)
+            if arm == "cua":
+                from .cua.session import CuaSession
+
+                session = CuaSession(client, provider, args.goal, platform, limits, trace,
+                                     family=cfg.planner.cua_family,
+                                     desktop_os=desktop_os or detect_desktop_os(client.instructions, client.tools.values()),
+                                     grounded=cfg.planner.cua_grounded, max_side=cfg.planner.cua_max_side,
+                                     max_elements=cfg.planner.cua_max_elements)
+            elif arm == "skills":
                 from .skills_session import SkillsSession
 
                 session = SkillsSession(client, provider, args.goal, platform, limits, trace,
@@ -349,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
-    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills"), default="", help="override planner.arm / planner.mode")
+    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills", "cua"), default="", help="override planner.arm / planner.mode")
     run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     conv = sub.add_parser("converse", help="run a multi-turn session spec (utterances and timing hooks)")
