@@ -1063,13 +1063,15 @@ def test_static_repeated_gap_stops_after_bounded_reads_without_skipping_or_refet
 
     adapter = StalledAdapter(page)
     cache = StaticPopulationCache()
+    cursor = None
     for _ in range(5):
         result = static_catalog_population(
             adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
-            row_limit=100, cache=cache,
+            row_limit=100, cache=cache, cursor_state=cursor,
         )
         assert [item.key for item in result[1].rows] == ["p1-0"]
         assert result[2]["complete"] is False
+        cursor = {"rows": [item.to_dict() for item in result[1].rows], "static_index": result[2]["_static_resume"]}
     assert adapter.fetch_calls[1:] == [["https://shop.test/cat?p=2"]] * 2
     assert result[2]["stop_reason"] == "static_fetch_incomplete"
     assert result[2]["static_index"]["next_url_index"] == 0
@@ -1131,3 +1133,34 @@ def test_static_pending_pages_respect_row_bound_and_can_resume_after_it():
     assert len(adapter.fetch_calls) == 2
     assert result[2]["complete"] is True
     assert [item.key for item in result[1].rows] == [f"p{index}-0" for index in range(1, 6)]
+
+def test_fresh_static_read_can_recover_after_stalled_continuation_without_refetching_completed_pages():
+    page = static_page_fixture(total=5)
+
+    class RecoveringAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            if len(self.fetch_calls) <= 3:
+                results[0] = {"url": urls[0], "ok": False, "timeout": True}
+            return results
+
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = RecoveringAdapter(page)
+    core = GrounderCore(adapter)
+    try:
+        args = {"collection": "Products", "columns": ["title"], "scope": "traverse"}
+        result = core.read_rows(**args)
+        for _ in range(2):
+            assert result["data"]["coverage"]["stop_reason"] == "time_budget"
+            result = core.read_rows(**result["data"]["coverage_guidance"]["next_call"]["arguments"])
+        assert result["data"]["coverage"]["stop_reason"] == "static_fetch_incomplete"
+        assert not result.get("next")
+        assert "without a cursor" in result["data"]["continuation_action"]
+        assert len(adapter.fetch_calls) == 3
+        fresh = core.read_rows(**args)
+        assert fresh["data"]["coverage"]["complete"] is True
+        assert fresh["data"]["rows"] == [[f"Product {i}-0"] for i in range(1, 6)]
+        assert adapter.fetch_calls[1:] == [["https://shop.test/cat?p=2"]] * 3
+    finally:
+        core.close()

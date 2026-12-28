@@ -335,6 +335,8 @@ def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: di
             coverage["error_count"] = error_count
         if data.get("continuation"):
             action = "resume the top-level next cursor only if complete coverage is required"
+        elif coverage.get("stop_reason") == "static_fetch_incomplete" and static_index.get("stalled_reads"):
+            action = "after the timeout clears, retry the same read without a cursor to fill the gap"
         elif (data.get("scope") or {}).get("requested") == "visible":
             action = "if the task needs all rows, rerun this read_rows call with scope='traverse'"
         else:

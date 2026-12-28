@@ -193,3 +193,15 @@ def test_invalid_retained_plan_does_not_fall_back_to_a_single_spelling_guess():
     assert not error.get("corrected_call")
     assert not error["recovery"].get("corrected_call")
     assert not adapter.dispatched
+
+
+def test_visible_filter_does_not_suggest_only_one_end_of_a_range():
+    page = product_page()
+    page.elements.append(Element(3, "checkbox", "12", context="Capacity", tag="input", node_id="capacity12"))
+    core, adapter = core_for(page)
+    result = core.read_rows("C1", columns=["capacity"], where=[["capacity", "ge", 12], ["capacity", "le", 20]])
+    recovery = recovery_for(result)
+    assert recovery["visible_filter"]["present"]
+    assert "open_view_call" not in recovery["visible_filter"]
+    assert {item["field"] for item in recovery["omitted_constraints"]} == {"columns[0]", "where[0]", "where[1]"}
+    assert not adapter.dispatched

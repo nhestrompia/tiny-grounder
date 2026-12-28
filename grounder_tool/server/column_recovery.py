@@ -188,7 +188,9 @@ def unknown_column_error(
     names = list(dict.fromkeys(item["name"] for item in unknown))
     nearest = nearest_columns(name, specs)
     other = matching_collections(page, state, collection, name, plan)
-    facet = visible_facet(page, state, name, operator, value)
+    # A single page filter cannot represent a range or a conjunction. Keep the
+    # controls discoverable without suggesting an open that drops predicates.
+    facet = visible_facet(page, state, name, operator, value if len(plan.get("where") or []) <= 1 else None)
     fallback, omitted = _discovery_plan(plan, names)
     retained = _validated_plan(collection, fallback)
     recovery: dict[str, Any] = {

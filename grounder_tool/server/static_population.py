@@ -710,6 +710,12 @@ def static_catalog_population(
     if matched_stop is not None and matched_stop(list(entry.rows_by_key.values())):
         fetch_stop = "matched_row_bound"
     else:
+        # A continuation stops after repeated stalls. A new traversal can retry
+        # the missing page without throwing away the ordered prefix or later pages.
+        if (cursor_state is None and entry.stalled_reads >= STATIC_POPULATION_MAX_STALLED_READS
+                and len(entry.rows_by_key) < row_limit
+                and (page_bound_end is None or entry.next_index < page_bound_end)):
+            entry.stalled_reads = 0
         fetch_stop = _fetch_population_rows(
             adapter=adapter, surface=surface, urls=urls, reference=effective_collection,
             entry=entry, row_limit=row_limit, deadline=deadline, page_bound_end=page_bound_end,
