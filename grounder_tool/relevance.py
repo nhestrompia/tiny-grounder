@@ -37,6 +37,9 @@ def _label(text: str) -> tuple[str, ...]:
 def _term(word: str) -> str:
     if word in STOP_WORDS:
         return ''
+    # Numeric labels and identifiers have no stem or synonym.
+    if word.isdecimal():
+        return word
     root = stem(word) if word.endswith(('ing', 'ed', 's')) else word
     return _SYNONYMS.get(root, root)
 

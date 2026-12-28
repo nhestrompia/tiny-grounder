@@ -25,7 +25,8 @@ from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, nest_bare_answer_example, lenient_answer_value, normalise_done, validate_answer_schema
-from grounder_tool.server.snapshot import _uia_grid_context, collection_row_previews, compact_post_state, desktop_post_state, validate_snapshot_budget
+from grounder_tool.server.snapshot import _uia_grid_context, collection_row_previews, compact_post_state, desktop_post_state
+from grounder_tool.server.desktop_batch_reads import BatchSnapshot, DesktopBatchReadsMixin
 from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_ocr
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
@@ -61,7 +62,6 @@ from grounder_tool.server.refs import (
     commit_page,
     fingerprint_page,
     stale_recovery,
-    uia_identity_matches,
     validate_ref,
 )
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
@@ -155,7 +155,7 @@ def uia_text_marks_unsaved(text: Any) -> bool:
     return "document has been modified" in value or "unsaved changes" in value
 
 
-class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
+class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchReadsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
 
     def __init__(
@@ -3259,116 +3259,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["re_resolved"] = True
         return slim
 
-    def _check_batch_crop(self, surface: str | None, ref: str) -> str:
-        """Reject known-invalid crop targets before a write. The capture still checks the live tree."""
-        identity = revision = None
-        if SHORT_UIA_REF_RE.fullmatch(ref):
-            target, node, identity = self._uia_ref_registry.resolve(ref)
-        else:
-            if COMPACT_REF_RE.fullmatch(ref) and not REF_RE.fullmatch(ref):
-                ref = expand_ref(ref, self._resolve_surface(surface, read_only=True, platform="desktop").id)
-            target, revision, node = parse_ref(ref)
-        state = self._resolve_surface(surface or target, read_only=True, platform="desktop")
-        if state.id != target:
-            raise ServerError("invalid_argument", "read ref and surface must target the same surface")
-        if identity is not None:
-            element = state.refs.get(make_ref(target, state.revision, node))
-            current = element is not None and uia_identity_matches(identity, state.page, element)
-        else:
-            current = ref in state.refs and revision == state.revision
-        if not current:
-            raise ServerError("stale_ref", "read ref must belong to the current desktop revision")
-        return target
-
-    def _preflight_batch_read(
-        self, actions: list[dict[str, Any]], platform: str | None,
-    ) -> dict[str, Any] | None:
-        """Validate a desktop batch's optional read before the first write, including its target."""
-        reads = [
-            (index, op) for index, item in enumerate(actions)
-            if (op := str(item.get("op") or item.get("type") or "").casefold()) in {"snapshot", "find", "screenshot", "ocr"}
-        ]
-        if not reads or (self._batch_read_adapter(actions, platform=platform) not in {"ax", "uia"} and not self._desktop_only()):
-            return None
-        if len(reads) != 1 or reads[0][0] != len(actions) - 1:
-            raise ServerError(
-                "invalid_argument", "read steps (snapshot/find/screenshot/ocr) are allowed only as the last step of a batch",
-                {"dispatched": False},
-            )
-        op = reads[0][1]
-        read = dict(actions[-1], op=op)
-        try:
-            if op == "snapshot":
-                if set(read) - {"op", "type", "budget", "surface"}:
-                    raise ServerError("invalid_argument", "snapshot read step accepts only budget and surface")
-                if read.get("budget") is not None:
-                    validate_snapshot_budget(read["budget"])
-            elif op == "find":
-                if set(read) - {"op", "type", "text", "query", "surface"}:
-                    raise ServerError("invalid_argument", "find read step accepts text/query and surface")
-                query = read.get("text", read.get("query"))
-                if not isinstance(query, str) or not query.strip():
-                    raise ServerError("invalid_argument", "find read step requires non-empty text or query")
-                read["text"] = query
-            elif op == "screenshot":
-                if set(read) - {"op", "type", "surface", "ref", "max_side"}:
-                    raise ServerError("invalid_argument", "screenshot read step accepts surface, ref and max_side")
-                validate_mcp_max_side(read.get("max_side", 1024))
-            elif set(read) - {"op", "type", "surface", "ref"}:
-                raise ServerError("invalid_argument", "ocr read step accepts surface and ref")
-            surface, ref = read.get("surface"), read.get("ref")
-            if surface is not None and (not isinstance(surface, str) or not surface.strip()):
-                raise ServerError("invalid_argument", "read surface must be a non-empty string")
-            if ref is not None:
-                if not isinstance(ref, str) or not ref:
-                    raise ServerError("invalid_argument", "read ref must be a non-empty string")
-                read["surface"] = self._check_batch_crop(surface, ref)
-            elif surface is not None:
-                self._resolve_surface(surface, read_only=True, platform="desktop")
-        except AdapterError as exc:
-            raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
-        except ServerError as exc:
-            raise self._undispatched_error(exc) from exc
-        return read
-
-    def _run_batch_read(
-        self, read: dict[str, Any], batch_surface: str, opened: list[dict[str, Any]],
-        platform: str | None, *, batch_state: SurfaceState | None, batch_started: float,
-        reusable_page: Page | None,
-    ) -> dict[str, Any] | tuple[dict[str, Any], bytes, str]:
-        """Run the prevalidated read. Explicit targets and crop refs win over desktop arrivals."""
-        surface = read.get("surface")
-        if not surface:
-            # Follow only registered desktop window ids from the uncompressed arrival inventory.
-            surface = batch_surface or None
-            for item in opened or []:
-                if not isinstance(item, dict):
-                    continue
-                target = self.states.get(str(item.get("surface") or item.get("id") or ""))
-                if target is not None and target.adapter in {"ax", "uia"}:
-                    surface = target.id
-                    if item.get("active") is True:
-                        break
-        state = self._resolve_surface(surface, read_only=True, attach_frontmost=True, platform=platform)
-        if state.adapter not in {"ax", "uia"}:
-            raise ServerError("wrong_surface", "desktop batch reads require a desktop surface")
-        if read["op"] == "snapshot":
-            # Recheck freshness after resolving the target, which can refresh the surface inventory.
-            if (
-                state is batch_state and state.adapter == "ax"
-                and reusable_page is not None and state.page is reusable_page
-                and state.extracted_at >= batch_started
-                and state.extracted_at_mutation == state.mutations
-                and self._ax_page_settled(state)
-            ):
-                return self._snapshot_from_page(state, reusable_page, budget=read.get("budget"))
-            return self.snapshot(surface=state.id, budget=read.get("budget"))
-        if read["op"] == "find":
-            return self.find_text(text=read["text"], surface=state.id)
-        if read["op"] == "ocr":
-            return self.ocr(state.id, read.get("ref"))
-        return self.screenshot_image(state.id, read.get("ref"), max_side=read.get("max_side", 1024))
-
     def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
         target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
@@ -3608,6 +3498,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     touched_state.image_frame = None
         state = self.states.get(pinned_surface) if pinned_surface else None
         last_committed = state.page if state is not None else None
+        # Capture before window discovery or receipt construction can refresh the inventory.
+        snapshot = None
+        if trailing_read is not None and trailing_read["op"] == "snapshot" and stopped_at is None:
+            snapshot = BatchSnapshot.capture(state, last_committed, batch_started, actions, final_extraction_error)
         base_page = first_before if first_before is not None else initial_page
         final_diff = None
         if base_page is not None and last_committed is not None:
@@ -3771,60 +3665,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data = compact_uia_act_receipt(data, state.id)
         result_surface = state.id if state is not None else (pinned_surface or "")
         result_revision = state.revision if state is not None else 0
-        if trailing_read is not None:
-            if stopped_at is not None:
-                data["then"] = {"skipped": "batch stopped"}
-            else:
-                # A wait may have changed the UI without incrementing the mutation count.
-                last_op = (actions[-1].get("op") or actions[-1].get("type")) if actions else None
-                reuse = last_committed if last_op and str(last_op).casefold() != "wait" and final_extraction_error is None else None
-                read_envelope = self._call(
-                    result_surface,
-                    lambda: self._run_batch_read(
-                        trailing_read, result_surface, opened, validated_platform,
-                        batch_state=state, batch_started=batch_started, reusable_page=reuse,
-                    ),
-                    tool="act_read", arguments=trailing_read,
-                )
-                if isinstance(read_envelope, tuple):
-                    read_envelope, image_bytes, mime_type = read_envelope
-                    data["_then_image_payload"] = {"data": image_bytes, "mime_type": mime_type}
-                if "error" in read_envelope:
-                    data["then"] = {"kind": trailing_read["op"], "error": read_envelope.get("error")}
-                else:
-                    data["then"] = {
-                        "kind": read_envelope.get("kind"),
-                        "surface": read_envelope.get("surface"),
-                        "revision": read_envelope.get("revision"),
-                        "data": read_envelope.get("data"),
-                    }
-                    result_surface = str(read_envelope.get("surface") or result_surface)
-                    result_revision = int(read_envelope.get("revision") or result_revision)
-        image_payload = data.pop("_then_image_payload", None)
-        envelope = self._envelope(result_surface, result_revision, "act", data)
-        if isinstance(image_payload, dict):
-            envelope["_then_image_payload"] = image_payload
-        return envelope
+        if trailing_read is None:
+            return self._envelope(result_surface, result_revision, "act", data)
+        if stopped_at is not None:
+            data["then"] = {"skipped": "batch stopped"}
+            return self._envelope(result_surface, result_revision, "act", data)
 
-    def _batch_read_adapter(self, actions: list[dict[str, Any]], platform: str | None = None) -> str | None:
-        """Resolve a batch's starting adapter without dispatching a step."""
-        if not actions:
-            return None
-        first = actions[0]
-        hint = first.get("surface")
-        ref = first.get("ref")
-        if not isinstance(ref, str):
-            fields = first.get("fields") if isinstance(first.get("fields"), list) else []
-            ref = next((item.get("ref") for item in fields if isinstance(item, dict) and isinstance(item.get("ref"), str)), None)
-        if not hint and isinstance(ref, str):
-            try:
-                hint = self._uia_ref_registry.surface_for_ref(ref) if SHORT_UIA_REF_RE.fullmatch(ref) else parse_ref(ref)[0]
-            except Exception:
-                pass
-        try:
-            return self._resolve_surface(str(hint) if hint else None, read_only=True, attach_frontmost=True, platform=platform).adapter
-        except ServerError:
-            return None
+        return self._finish_batch_read(
+            trailing_read, data, result_surface, result_revision, opened, validated_platform, snapshot,
+        )
 
     def windows_opened_since(self, before_ids: set[str], *, parent_surface: str | None = None) -> list[dict[str, Any]]:
         """Titled surfaces present now that were absent when the caller captured `before_ids`."""

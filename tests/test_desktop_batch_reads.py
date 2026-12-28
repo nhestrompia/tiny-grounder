@@ -486,3 +486,63 @@ def test_ax_trailing_snapshot_checks_mutations_after_resolving_its_surface(ax_ba
     assert dumps["count"] == 2
     assert state.extracted_at_mutation == state.mutations
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("change", ["state", "page", "revision", "mutations", "extraction", "invalidated"])
+def test_batch_snapshot_rejects_replaced_or_invalidated_evidence(ax_batch, change):
+    from copy import copy
+    from grounder_tool.server.desktop_batch_reads import BatchSnapshot
+
+    _, _, _, state, _, _ = ax_batch
+    state.extracted_at_mutation = state.mutations
+    state.extracted_at = 12.0
+    captured = BatchSnapshot.capture(state, state.page, 10.0, [{"op": "click"}], None)
+    assert captured is not None and captured.matches(state)
+    if change == "state":
+        state = copy(state)
+    elif change == "page":
+        state.page = copy(state.page)
+    elif change == "revision":
+        state.revision += 1
+    elif change == "mutations":
+        state.mutations += 1
+        state.extracted_at_mutation = state.mutations
+    elif change == "extraction":
+        state.extracted_at += 1
+    elif change == "invalidated":
+        state.extracted_at_mutation = -1
+    assert not captured.matches(state)
+
+
+@pytest.mark.parametrize("actions,extracted_at,error", [
+    ([], 11.0, None),
+    ([{"type": "WAIT"}], 11.0, None),
+    ([{"op": "click"}], 9.0, None),
+    ([{"op": "click"}], 10.0, None),
+    ([{"op": "click"}], 11.0, {"code": "unavailable"}),
+])
+def test_batch_snapshot_requires_successful_observation_after_start(ax_batch, actions, extracted_at, error):
+    from grounder_tool.server.desktop_batch_reads import BatchSnapshot
+
+    _, _, _, state, _, _ = ax_batch
+    state.extracted_at_mutation = state.mutations
+    state.extracted_at = extracted_at
+    assert BatchSnapshot.capture(state, state.page, 10.0, actions, error) is None
+
+
+def test_window_discovery_invalidates_reuse_even_if_generation_counters_match(ax_batch, monkeypatch):
+    core, _, surface, state, dumps, calls = ax_batch
+    original = core.windows_opened_since
+
+    def refresh(*args, **kwargs):
+        opened = original(*args, **kwargs)
+        state.last_dispatch_at = state.extracted_at - 10
+        state.mutations += 1
+        state.extracted_at_mutation = state.mutations
+        return opened
+
+    monkeypatch.setattr(core, "windows_opened_since", refresh)
+    result = core.act([click(surface, state), {"op": "snapshot"}])
+    assert result["data"]["then"]["kind"] == "snapshot"
+    assert dumps["count"] == 2
+    assert len(calls) == 1
