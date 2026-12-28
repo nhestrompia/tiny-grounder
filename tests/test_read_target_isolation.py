@@ -6,6 +6,7 @@ import json
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.mcp_app import build_mcp
 from grounder_tool.server.refs import ref_for_element
@@ -209,8 +210,45 @@ def test_read_selection_tracks_only_a_surviving_window(outcome):
     try:
         out = core.snapshot("uia-2")
         assert ("error" in out) == (outcome != "success")
+        if outcome != "success":
+            assert out["error"]["code"] == "unavailable"
         expected = {"success": "uia-2", "migrated": "uia-3"}.get(outcome)
         assert core._last_resolved_surface_id == expected
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("read", ["find", "find_text", "read_rows", "screenshot_image"])
+def test_provider_failure_on_active_window_does_not_redirect_a_later_key(read):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    adapter.list_surfaces = lambda: [
+        {"id": sid, "kind": "test", "title": sid, "active": sid == "uia-2"} for sid in adapter.pages
+    ]
+    core._last_resolved_surface_id = "uia-1"
+    original = adapter.extract
+
+    def fail(surface, node_id=None):
+        assert surface == "uia-2"
+        raise AdapterError("unavailable", "provider failed")
+
+    adapter.extract = fail
+    adapter.capabilities = dict(adapter.capabilities, screenshot=True)
+    adapter.screenshot = fail
+    try:
+        if read == "find":
+            out = core.find("active", "Name")
+        elif read == "find_text":
+            out = core.find_text("Name", "active")
+        elif read == "read_rows":
+            out = core.read_rows("items", surface="active")
+        else:
+            out = core.screenshot_image("active")
+        assert out["error"]["code"] == "unavailable", out
+        adapter.extract = original
+        _background_windows(adapter)
+        assert "error" not in core.act({"op": "key", "chord": "DELETE"})
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
     finally:
         core.close()
 

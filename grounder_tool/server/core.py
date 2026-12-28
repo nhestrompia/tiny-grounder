@@ -482,12 +482,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         })
         return ServerError(error.code, error.detail, recovery)
 
-    def _call_read(self, surface: str, fn, *, tool: str, arguments: dict[str, Any]):
+    def _call_read(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
         """A failed observation cannot authorize a later unqualified keypress.
 
-        Snapshot, find and visual reads may fail after resolving a window. Keep
-        their normal selection on success. On failure retain only a previous
-        target whose state still exists, including certified window migration.
+        A read can fail after selecting a window. On failure, restore the
+        previous target only if its state survived, including certified migration.
         """
         previous = self.states.get(getattr(self, "_last_resolved_surface_id", None))
         result = self._call(surface, fn, tool=tool, arguments=arguments)
@@ -904,7 +903,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                                 break
             return self._envelope(state.id, state.revision, "find", data)
 
-        return self._call(surface or "", impl)
+        return self._call_read(surface or "", impl)
 
     # ---- visual reads -----------------------------------------------------------------
 

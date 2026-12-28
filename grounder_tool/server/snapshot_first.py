@@ -1510,7 +1510,7 @@ class SnapshotOperationsMixin:
         if getattr(self, "_ref_less_snapshot_given", False):
             return error
         try:
-            state = self._resolve_surface(None, read_only=True, platform=platform)
+            state = self._resolve_surface(None, read_only=True, platform=platform, remember_selection=False)
         except ServerError:
             return error
         if isinstance(self._adapter(state), DesktopAdapter) or state.page is not None:
@@ -1585,7 +1585,7 @@ class SnapshotOperationsMixin:
                 if str(action.get("op") or "").casefold() == "expand" and not action.get("ref"):
                     label = str(action.get("name") or action.get("label") or action.get("text") or "").strip()
                     if label:
-                        target = self._resolve_surface(action.get("surface"), read_only=True)
+                        target = self._resolve_surface(action.get("surface"), read_only=True, remember_selection=False)
                         raise ServerError(
                             "invalid_argument", "expand requires a current element ref",
                             {"next_call": {
@@ -1854,4 +1854,4 @@ class SnapshotOperationsMixin:
             return out
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
-        return self._call(probe, impl, tool="read_rows", arguments=arguments)
+        return self._call_read(probe, impl, tool="read_rows", arguments=arguments)
