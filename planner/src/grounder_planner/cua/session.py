@@ -236,7 +236,7 @@ class CuaSession:
             self.result.generated_tokens += u.generated_tokens
             self.result.prefill_ms += u.prefill_ms
             self.result.decode_ms += u.decode_ms
-            actions = parse_on_frame(self.family, turn.content, frame)
+            actions = focus_typing(parse_on_frame(self.family, turn.content, frame))
             self.trace.write("model", turn=self.result.turns, text=turn.content[-3000:],
                              actions=[a.to_dict() for a in actions], usage=u.__dict__)
             self.result.steps.append({"turn": self.result.turns, "actions": [a.to_dict() for a in actions],
@@ -274,6 +274,16 @@ class CuaSession:
                 if note:
                     break
         self.result.outcome = "turn_cap"
+
+
+def focus_typing(actions: list[Action]) -> list[Action]:
+    """A type that names a point (Fara's harness) clicks there first; (0, 0) means "type at the caret"."""
+    out: list[Action] = []
+    for a in actions:
+        if a.kind == "type" and not a.ref and a.x is not None and a.y is not None and (a.x > 1 or a.y > 1):
+            out.append(Action("click", x=a.x, y=a.y))
+        out.append(a)
+    return out
 
 
 def _summary(a: Action) -> str:

@@ -11,7 +11,7 @@ from grounder_planner.cua import dataset
 from grounder_planner.cua.models import (Action, build_messages, parse, parse_on_frame, prepare_image, to_pixels,
                                          tool_calls)
 from grounder_planner.cua.offline_eval import score
-from grounder_planner.cua.session import CuaSession, chord, crop_box, pick_element, plan_action
+from grounder_planner.cua.session import CuaSession, chord, crop_box, focus_typing, pick_element, plan_action
 from grounder_planner.providers.base import ProviderError, ProviderTurn, StepUsage
 from grounder_planner.session import Limits, Trace
 
@@ -281,3 +281,8 @@ def test_provider_rejects_remote_endpoint():
 
     with pytest.raises(ProviderError):
         OpenAIVlmProvider("https://api.example.com")
+
+
+def test_focus_typing_clicks_named_point_but_not_origin():
+    out = focus_typing([Action("type", x=120.0, y=40.0, text="hi"), Action("type", x=0.0, y=0.0, text="yo")])
+    assert [a.kind for a in out] == ["click", "type", "type"] and (out[0].x, out[0].y) == (120.0, 40.0)
