@@ -98,11 +98,14 @@ def test_plan_action_desktop_and_web():
     ref = plan_action(Action("click", ref="web-1:r2:n5"), "web", "", (800, 600))
     assert ref.calls == [("act", {"action": {"op": "click", "ref": "web-1:r2:n5"}})]
     dbl = plan_action(Action("double_click", x=1.0, y=2.0), "desktop", "windows", (800, 600))
-    assert len(dbl.calls[0][1]["actions"]) == 2
+    assert dbl.calls[0][1]["action"] == {"op": "click_at", "x": 1.0, "y": 2.0, "clicks": 2}
     assert plan_action(Action("terminate", status="success"), "web", "", (1, 1)).done == {"completed": True}
     assert plan_action(Action("terminate", text="42"), "web", "", (1, 1)).done == {"answered": "42"}
     assert "blocked" in plan_action(Action("ask", text="which one?"), "web", "", (1, 1)).done
-    assert plan_action(Action("right_click", x=1.0, y=1.0), "desktop", "macos", (9, 9)).unsupported
+    rc = plan_action(Action("right_click", x=125.0, y=50.0), "desktop", "macos", (1280, 800), (1.25, 1.25))
+    assert rc.calls[0][1]["action"] == {"op": "click_at", "x": 100.0, "y": 40.0, "button": "right"}
+    win = plan_action(Action("click", x=125.0, y=50.0), "desktop", "windows", (1280, 800), (1.25, 1.25))
+    assert win.calls[0][1]["action"] == {"op": "click_at", "x": 125.0, "y": 50.0}  # uia: delivered-image pixels
     assert plan_action(Action("navigate", text="https://a.test"), "web", "", (1, 1)).calls[0][0] == "open"
 
 
@@ -237,7 +240,7 @@ def test_session_desktop_click_type_done(tmp_path):
     res = _run(s)
     assert res.outcome == "done" and res.answer == {"completed": True}
     acts = [a for n, a in client.calls if n == "act"]
-    assert acts[0]["action"]["op"] == "click_at" and acts[0]["action"]["x"] == pytest.approx(500 / 999 * 1919 / 2.7, abs=0.2)
+    assert acts[0]["action"]["op"] == "click_at" and acts[0]["action"]["x"] == pytest.approx(500 / 999 * 1919 / 2.7 / 0.5, abs=0.4)  # image px / scale = window points
     assert acts[1]["action"] == {"op": "type", "text": "hi"}
     assert acts[2]["action"] == {"op": "key", "chord": "CMD+S"}
     assert client.calls[-1] == ("done", {"result": {"completed": True}})
@@ -286,3 +289,18 @@ def test_provider_rejects_remote_endpoint():
 def test_focus_typing_clicks_named_point_but_not_origin():
     out = focus_typing([Action("type", x=120.0, y=40.0, text="hi"), Action("type", x=0.0, y=0.0, text="yo")])
     assert [a.kind for a in out] == ["click", "type", "type"] and (out[0].x, out[0].y) == (120.0, 40.0)
+
+
+def test_session_desktop_one_point_per_screenshot(tmp_path):
+    # click_at is one-shot per screenshot: a second point in the same reply waits for the next screenshot
+    client = FakeClient("desktop")
+    two = ('<tool_call>{"name": "computer_use", "arguments": {"action": "click", "coordinate": [100, 100]}}</tool_call>'
+           '<tool_call>{"name": "computer_use", "arguments": {"action": "type", "text": "a"}}</tool_call>'
+           '<tool_call>{"name": "computer_use", "arguments": {"action": "click", "coordinate": [900, 900]}}</tool_call>')
+    done = '<tool_call>{"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}}</tool_call>'
+    s = CuaSession(client, FakeProvider([two, done]), "g", "desktop", Limits(max_turns=5), Trace(tmp_path / "t.jsonl"),
+                   family="mage", desktop_os="windows")
+    assert _run(s).outcome == "done"
+    ops = [a["action"]["op"] for n, a in client.calls if n == "act"]
+    assert ops == ["click_at", "type"]
+    assert [n for n, _ in client.calls].count("screenshot") == 2

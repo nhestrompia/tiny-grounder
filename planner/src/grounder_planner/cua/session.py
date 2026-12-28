@@ -68,7 +68,15 @@ class Plan:
     unsupported: str = ""
 
 
-def plan_action(a: Action, platform: str, desktop_os: str, image_size: tuple[int, int]) -> Plan:
+COORDINATE_OPS = ("click", "double_click", "triple_click", "right_click", "drag")
+
+
+def plan_action(a: Action, platform: str, desktop_os: str, image_size: tuple[int, int],
+                image_scale: tuple[float, float] = (1.0, 1.0)) -> Plan:
+    """tiny-grounder calls for one model action. Desktop points are image pixels of the screenshot: Windows
+    click_at takes those, macOS takes window points (image pixels / image.scale)."""
+    sx, sy = (image_scale if desktop_os == "macos" else (1.0, 1.0))
+    sx, sy = (sx or 1.0), (sy or 1.0)
     if a.ref and a.kind in ("click", "double_click", "triple_click", "right_click"):
         op = "context_menu" if a.kind == "right_click" and platform == "desktop" else "click"
         return Plan(calls=[("act", {"action": {"op": op, "ref": a.ref}})])
@@ -77,11 +85,13 @@ def plan_action(a: Action, platform: str, desktop_os: str, image_size: tuple[int
             return Plan(unsupported=f"{a.kind} without a coordinate")
         if platform == "web":
             return Plan(resolve_point=(a.x, a.y, a.kind))
+        step: dict[str, Any] = {"op": "click_at", "x": round(a.x / sx, 1), "y": round(a.y / sy, 1)}
+        n = {"click": 1, "double_click": 2, "triple_click": 3, "right_click": 1}[a.kind]
+        if n > 1:
+            step["clicks"] = n
         if a.kind == "right_click":
-            return Plan(unsupported="right click at a point (tiny-grounder opens context menus on refs)")
-        n = {"click": 1, "double_click": 2, "triple_click": 3}[a.kind]
-        step = {"op": "click_at", "x": round(a.x, 1), "y": round(a.y, 1)}
-        return Plan(calls=[("act", {"actions": [dict(step) for _ in range(n)]} if n > 1 else {"action": step})])
+            step["button"] = "right"
+        return Plan(calls=[("act", {"action": step})])
     if a.kind == "type":
         step: dict[str, Any] = {"op": "type", "text": a.text or ""}
         if a.ref:
@@ -96,7 +106,8 @@ def plan_action(a: Action, platform: str, desktop_os: str, image_size: tuple[int
         return Plan(calls=[("act", {"action": {"op": "scroll", "direction": "up" if dy > 0 else "down",
                                                 "pages": pages}})])
     if a.kind == "drag" and platform == "desktop" and None not in (a.x, a.y, a.x2, a.y2):
-        return Plan(calls=[("act", {"action": {"op": "drag", "x": a.x, "y": a.y, "to_x": a.x2, "to_y": a.y2}})])
+        return Plan(calls=[("act", {"action": {"op": "drag", "x": round(a.x / sx, 1), "y": round(a.y / sy, 1),
+                                                "to_x": round(a.x2 / sx, 1), "to_y": round(a.y2 / sy, 1)}})])
     if a.kind == "navigate" and platform == "web" and a.text:
         return Plan(calls=[("open", {"destination": a.text})])
     if a.kind == "back" and platform == "web":
@@ -242,12 +253,15 @@ class CuaSession:
             self.result.steps.append({"turn": self.result.turns, "actions": [a.to_dict() for a in actions],
                                       "wall_ms": u.wall_ms})
             note = ""
+            acted = False
             for a in actions[:5]:
+                if acted and self.platform == "desktop" and a.kind in COORDINATE_OPS and not a.ref:
+                    break  # click_at is one-shot per screenshot: the model sees the new screen before the next point
                 if a.kind == "invalid":
                     self.result.invalid_calls += 1
                     note = "(your last reply had no valid tool call)"
                     break
-                plan = plan_action(a, self.platform, self.desktop_os, size)  # type: ignore[arg-type]
+                plan = plan_action(a, self.platform, self.desktop_os, size, scale)  # type: ignore[arg-type]
                 if plan.done is not None:
                     await self.call("done", {"result": plan.done})
                     self.result.done_called, self.result.done_args = True, {"result": plan.done}
@@ -271,6 +285,7 @@ class CuaSession:
                         note = f"(failed: {r.error_code} {r.error_detail[:120]})"
                         break
                 self.history.append(_summary(a))
+                acted = True
                 if note:
                     break
         self.result.outcome = "turn_cap"
