@@ -1,0 +1,346 @@
+"""Runner for the everyday benchmark (spoken-style requests on the Mac and Windows VMs).
+
+Agents run exactly as in the demo app benches: the same proxy, prompt, call budget, tiny-grounder arm and agent
+launch (`demo.macapps.bench.execute` / `demo.winapps.bench.execute`). Only the task setup and the checker differ:
+they come from everyday/tasks.json and run through everyday/vm_mac.py, everyday/vm_win.py (VM state) and
+everyday/live.py (answers against live public values). demo/ is imported, never modified.
+
+Every VM attempt holds the shared per-VM lock (/tmp/tg-macvm.lock, /tmp/tg-winvm.lock) for one task, with an owner
+file, released in `finally`, then waits 30 s. Runs are resumable: a task with a record in the output folder is
+skipped. A deadline stops the loop before the 2 h background-job limit.
+
+    uv run --extra demo python -m everyday.bench run --agent claude:claude-haiku-5-5 --platform mac --out runs/everyday/haiku
+    uv run --extra demo python -m everyday.bench validate --platform win
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import shlex
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from everyday import live
+
+REPO = Path(__file__).resolve().parents[1]
+TASKS = Path(__file__).with_name("tasks.json")
+LOCKS = {"mac": Path("/tmp/tg-macvm.lock"), "win": Path("/tmp/tg-winvm.lock")}
+OWNER = "t3/everyday-bench"
+GAP_SECONDS = 30
+STALE_SECONDS = 1800
+WIN_DIR = r"C:\tg-scratch\everyday"
+WIN_PY = r"C:\Program Files\Python312-arm64\python.exe"
+HAIKU_BUDGET = 5.0
+
+
+def load_tasks() -> list[dict]:
+    return json.loads(TASKS.read_text(encoding="utf-8"))["tasks"]
+
+
+def plat(task: dict) -> str:
+    return "mac" if task["platform"] == "mac" else "win"
+
+
+# ------------------------------------------------------------------ locks
+
+class VMLock:
+    """mkdir lock with an owner file; stale-lock rule from the shared run scripts."""
+
+    def __init__(self, kind: str, label: str, log: Path) -> None:
+        self.path = LOCKS[kind]
+        self.label = label
+        self.log = log
+
+    def stale(self) -> bool:
+        owner = self.path / "owner"
+        try:
+            text = owner.read_text(encoding="utf-8")
+            age = time.time() - owner.stat().st_mtime
+        except OSError:
+            return False
+        if text.startswith(OWNER) or age < STALE_SECONDS:
+            return False
+        alive = subprocess.run(["pgrep", "-fl", "winapps.bench|macapps.bench"], capture_output=True, text=True,
+                               env={**os.environ, "LC_ALL": "C"}).stdout.strip()
+        return not alive
+
+    def __enter__(self) -> "VMLock":
+        while True:
+            try:
+                self.path.mkdir()
+                break
+            except FileExistsError:
+                if self.stale():
+                    dest = self.log.parent / f"stale-owner-{self.path.name}-{int(time.time())}.txt"
+                    try:
+                        (self.path / "owner").rename(dest)
+                        self.path.rmdir()
+                        print(f"STALE LOCK released: {self.path} (owner moved to {dest})", flush=True)
+                    except OSError:
+                        pass
+                    continue
+                time.sleep(20)
+        (self.path / "owner").write_text(f"{OWNER} {self.label} {datetime.now():%Y-%m-%d %H:%M:%S}\n", encoding="utf-8")
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            (self.path / "owner").unlink(missing_ok=True)
+            self.path.rmdir()
+        except OSError:
+            pass
+
+
+# ------------------------------------------------------------------ VM helper transport
+
+class Mac:
+    def __init__(self) -> None:
+        from demo.macapps.vm import VMConfig
+        self.vm = VMConfig.from_env_or_args()
+        self.deployed = False
+
+    def deploy(self) -> None:
+        from demo.macapps.vm import deploy, put, run_vm
+        if not self.deployed:
+            deploy(self.vm, sync_tiny_source=True)  # bench-macapps/remote.py and the tiny-grounder source
+            self.deployed = True
+        run_vm(self.vm, ["mkdir", "-p", "bench-everyday"], timeout=10)
+        put(self.vm, Path(__file__).with_name("vm_mac.py"), "bench-everyday/vm_mac.py")
+        put(self.vm, TASKS, "bench-everyday/tasks.json")
+
+    def op(self, operation: str, task_id: str, answer: str = "", timeout: float = 120) -> dict:
+        from demo.macapps.vm import remote_json
+        cmd = ('cd "$HOME/bench-everyday" && "$HOME/tg/.venv/bin/python" vm_mac.py ' + operation + " "
+               + shlex.quote(task_id) + (" --answer " + shlex.quote(answer) if answer else ""))
+        return remote_json(self.vm, ["sh", "-c", cmd], timeout=timeout)
+
+
+class Win:
+    def __init__(self) -> None:
+        from demo.winapps.vm import VMConfig
+        self.vm = VMConfig.from_env_or_args()
+        self.deployed = False
+
+    def deploy(self) -> None:
+        from demo.winapps.vm import deploy, put, remote_ps
+        if not self.deployed:
+            deploy(self.vm, sync_tiny_source=True)
+            self.deployed = True
+        remote_ps(self.vm, f"New-Item -ItemType Directory -Force -Path '{WIN_DIR}' | Out-Null", 20)
+        put(self.vm, Path(__file__).with_name("vm_win.py"), WIN_DIR.replace("\\", "/") + "/vm_win.py")
+        put(self.vm, TASKS, WIN_DIR.replace("\\", "/") + "/tasks.json")
+
+    def op(self, operation: str, task_id: str, answer: str = "", timeout: float = 150) -> dict:
+        from demo.winapps.vm import collect_job, run_interactive
+        args = [WIN_PY, WIN_DIR + r"\vm_win.py", operation, task_id] + (["--answer", answer] if answer else [])
+        result = run_interactive(self.vm, f"everyday-{operation}-{task_id}", {"command": args, "cwd": WIN_DIR},
+                                 timeout=timeout)
+        for _ in range(8):
+            lines = [line for line in str(result.get("stdout") or "").splitlines() if line.strip()]
+            if lines:
+                try:
+                    return json.loads(lines[-1])
+                except json.JSONDecodeError:
+                    pass
+            time.sleep(0.4)
+            if result.get("jobdir"):
+                result = {**result, **collect_job(self.vm, str(result["jobdir"]))}
+        return {"ok": False, "message": "no helper JSON: " + str(result.get("stderr", ""))[-300:]}
+
+
+def check_task(host: Any, task: dict, answer: str) -> dict:
+    """Score one finished attempt: answers on the host against live values, state in the VM."""
+    if task["check"]["type"] == "answer":
+        try:
+            passed, message = live.check_answer(task["check"]["answer"], answer)
+        except Exception as exc:
+            return {"ok": False, "passed": False, "message": f"live source error: {exc}"}
+        return {"ok": True, "passed": passed, "message": message}
+    return host.op("check", task["id"], answer)
+
+
+# ------------------------------------------------------------------ agent attempts (demo execute, patched helpers)
+
+def bench_task(task: dict) -> SimpleNamespace:
+    return SimpleNamespace(id=task["id"], goal=task["request"], split="held_out", held_out=True,
+                           max_calls=int(task["max_calls"]), timeout_seconds=int(task["timeout_seconds"]))
+
+
+def run_attempt(agent_spec: str, task: dict, host: Any, out: Path) -> dict:
+    if plat(task) == "mac":
+        import demo.macapps.bench as B
+
+        def helper_command(operation: str, task_id: str = "", answer: str = "") -> list[str]:
+            return ["__everyday__", operation, task_id, answer]
+
+        original = B.remote_json
+
+        def remote_json(vm: Any, args: list[str], timeout: float = 30.0) -> dict:
+            if not args or args[0] != "__everyday__":
+                return original(vm, args, timeout)
+            _, operation, task_id, answer = args
+            if operation == "prepare":
+                return host.op("prepare", task_id, timeout=180)
+            if operation == "check":
+                result = check_task(host, task, answer)
+                host.op("cleanup", task_id)  # the Mac bench has no cleanup call of its own
+                return result
+            return host.op(operation, task_id, answer)
+        B.remote_helper_command, B.remote_json = helper_command, remote_json
+        agent = B.resolve_agent(agent_spec)
+        return B.execute(agent, "tiny-grounder", bench_task(task), 0, out, host.vm, int(task["timeout_seconds"]))
+    import demo.winapps.bench as B
+
+    def run_helper(vm: Any, operation: str, task_id: str, answer: str = "", timeout: float = 90.0, turn: Any = None) -> dict:
+        if operation == "check":
+            return check_task(host, task, answer)
+        return host.op(operation, task_id, answer, timeout=max(timeout, 150))
+    B.run_helper = run_helper
+    agent = B.resolve_agent(agent_spec)
+    return B.execute(agent, "tiny-grounder", bench_task(task), 0, out, host.vm, int(task["timeout_seconds"]))
+
+
+def record_path(out: Path, agent_spec: str, task_id: str) -> Path:
+    from demo.cli_bench import slug
+    agent = agent_spec.split(":", 1)[1]
+    return out / "logs" / f"{slug(agent)}__tiny-grounder__{task_id}__0.json"
+
+
+def spent(roots: list[Path]) -> float:
+    total = 0.0
+    for root in roots:
+        for path in root.glob("*/logs/*.json"):
+            try:
+                total += float(json.loads(path.read_text(encoding="utf-8")).get("cost_usd") or 0)
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+    return total
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)]
+    out_root = Path(args.out)
+    out = out_root / args.platform
+    out.mkdir(parents=True, exist_ok=True)
+    host = Mac() if args.platform == "mac" else Win()
+    deadline = time.time() + args.max_minutes * 60
+    log = out_root / f"{args.platform}.log"
+    for i, task in enumerate(tasks, 1):
+        if record_path(out, args.agent, task["id"]).exists():
+            continue
+        if time.time() > deadline:
+            print(f"== deadline reached; rerun to resume ({datetime.now():%H:%M})", flush=True)
+            return 0
+        if args.budget:
+            used = spent([out_root])
+            if used + args.reserve > args.budget:
+                print(f"== budget stop: ${used:.3f} spent, ${args.budget} budget (reserve ${args.reserve})", flush=True)
+                return 0
+        print(f"== {datetime.now():%H:%M:%S} [{i}/{len(tasks)}] {task['id']}: {task['request']}", flush=True)
+        with VMLock(args.platform, task["id"], log):
+            host.deploy()
+            try:
+                record = run_attempt(args.agent, task, host, out)
+            except Exception as exc:  # harness error: record nothing so a rerun retries the task
+                print(f"   harness error: {type(exc).__name__}: {exc}", flush=True)
+                record = None
+        if record is not None:
+            state = "PASS" if record.get("success") else ("INVALID" if not record.get("valid", True) else "FAIL")
+            print(f"   {state} wall={record.get('wall_seconds')}s calls={record.get('tool_calls')} "
+                  f"cost={record.get('cost_usd')} done={record.get('done_called')} answer={str(record.get('answer'))[:60]!r} "
+                  f"checker={str(record.get('checker_message') or record.get('invalid_reason'))[:140]}", flush=True)
+        time.sleep(GAP_SECONDS)
+    print(f"== {args.platform} done ({datetime.now():%H:%M})", flush=True)
+    return 0
+
+
+# ------------------------------------------------------------------ checker validation
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    """For each task: setup, then the checker must FAIL on the untouched state; then the scripted goal (not the GUI)
+    must make it PASS where one exists. Answer tasks are checked with a wrong and a correct (live) answer."""
+    tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)]
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    results_path = out / f"validate-{args.platform}.jsonl"
+    done = {}
+    if results_path.exists():
+        for line in results_path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            done[row["id"]] = row
+    host = Mac() if args.platform == "mac" else Win()
+    for task in tasks:
+        if task["id"] in done and not args.redo:
+            continue
+        row: dict[str, Any] = {"id": task["id"], "checker_type": task["checker_type"]}
+        with VMLock(args.platform, "validate " + task["id"], out / "validate.log"):
+            host.deploy()
+            prep = host.op("prepare", task["id"], timeout=180)
+            row["prepare"] = prep.get("message")
+            if not prep.get("ok"):
+                row.update(untouched="setup_failed", goal="skipped")
+            else:
+                if task["check"]["type"] == "answer":
+                    wrong = check_task(host, task, live.WRONG_ANSWER)
+                    row["untouched"] = "fail" if not wrong.get("passed") else "PASSED_WRONGLY"
+                    try:
+                        good_answer = live.expected_answer(task["check"]["answer"])
+                        good = check_task(host, task, good_answer)
+                        row["goal"] = "pass" if good.get("passed") else "FAILED"
+                        row["goal_message"] = f"{good_answer!r}: {good.get('message')}"
+                    except Exception as exc:
+                        row.update(goal="FAILED", goal_message=f"live source error: {exc}")
+                elif task["check"]["type"] == "answer_winver":
+                    wrong = host.op("check", task["id"], live.WRONG_ANSWER)
+                    row["untouched"] = "fail" if not wrong.get("passed") else "PASSED_WRONGLY"
+                    row["goal"] = "not_scripted"
+                else:
+                    untouched = host.op("check", task["id"])
+                    row["untouched"] = ("fail" if untouched.get("ok") and not untouched.get("passed") else
+                                        "PASSED_WRONGLY" if untouched.get("passed") else "error")
+                    row["untouched_message"] = untouched.get("message")
+                    if task.get("goal"):
+                        g = host.op("goal", task["id"], timeout=180)
+                        passed = host.op("check", task["id"]) if g.get("ok") else g
+                        row["goal"] = "pass" if passed.get("passed") else "FAILED"
+                        row["goal_message"] = passed.get("message")
+                    else:
+                        row["goal"] = "not_scripted"
+            host.op("cleanup", task["id"])
+        print(json.dumps(row, ensure_ascii=False)[:400], flush=True)
+        done[task["id"]] = row
+        results_path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in done.values()), encoding="utf-8")
+        time.sleep(args.gap)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--agent", required=True, help="claude:claude-haiku-5-5 or planner:skills-e2b")
+    run.add_argument("--platform", choices=["mac", "win"], required=True)
+    run.add_argument("--out", required=True)
+    run.add_argument("--tasks", nargs="*")
+    run.add_argument("--max-minutes", type=float, default=105)
+    run.add_argument("--budget", type=float, default=0.0, help="stop before the summed cost_usd under --out would pass this")
+    run.add_argument("--reserve", type=float, default=0.15, help="assumed worst cost of the next task")
+    val = sub.add_parser("validate")
+    val.add_argument("--platform", choices=["mac", "win"], required=True)
+    val.add_argument("--out", default="runs/everyday/validate")
+    val.add_argument("--tasks", nargs="*")
+    val.add_argument("--redo", action="store_true")
+    val.add_argument("--gap", type=float, default=GAP_SECONDS)
+    args = parser.parse_args(argv)
+    return cmd_run(args) if args.cmd == "run" else cmd_validate(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
