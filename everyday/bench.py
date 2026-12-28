@@ -156,6 +156,15 @@ class Win:
         put(self.vm, TASKS, WIN_DIR.replace("\\", "/") + "/tasks.json")
 
     def op(self, operation: str, task_id: str, answer: str = "", timeout: float = 150) -> dict:
+        out = self._op(operation, task_id, answer, timeout)
+        if not out.get("ok") and str(out.get("message", "")).startswith("no helper JSON") and operation != "goal":
+            # the first scheduled-task launch after a quiet spell can come back empty; the helper ops are idempotent
+            print(f"[win] {operation} {task_id}: empty helper output, running it again", flush=True)
+            time.sleep(10)
+            out = self._op(operation, task_id, answer, timeout)
+        return out
+
+    def _op(self, operation: str, task_id: str, answer: str = "", timeout: float = 150) -> dict:
         from demo.winapps.vm import collect_job, run_interactive
         args = [WIN_PY, WIN_DIR + r"\vm_win.py", operation, task_id] + (["--answer", answer] if answer else [])
         result = with_retries(f"{operation} {task_id}", lambda: run_interactive(
