@@ -173,3 +173,63 @@ async def test_a_completed_note_on_a_change_goal_is_not_turned_into_an_answer(tm
                                       goal="Task: add up the amounts, replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
     assert not any(e.get("type") == "completed_as_answer" for e in events)
     assert result.done_args is None or "answered" not in result.done_args["result"]
+
+
+async def test_after_a_read_on_a_question_the_hint_says_answer(tmp_path):
+    # regression (E2B Windows d1 wpf-config-port-2): the same read three times instead of answering
+    app = MiniDesktop(platform="windows", title="service.ini - Notepad", editor="[server]\nport = 8561\n")
+    turns = [turn("read_value", query=None, target=None), turn("finish", status="answered", answer="8561")]
+    result, provider, _ = await session(app, turns, tmp_path, desktop_os="windows",
+                                        goal="Task: report the port number set in the [server] section.")
+    assert "finish answered" in provider.prompts[1][-1]["content"]
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor="a: 1\nTOTAL: ???\n")
+    turns = [turn("read_value", query=None, target=None), turn("finish", status="completed", answer=None)]
+    _, provider, _ = await session(app, turns, tmp_path, desktop_os="windows",
+                                   goal="Task: replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
+    assert "finish answered" not in provider.prompts[1][-1]["content"]  # a change goal gets no answer hint
+
+
+def test_compute_works_over_the_rows_a_list_read_kept():
+    from grounder_planner.skills_session import read_lines
+    data = {"text": "2 row(s) matching '.csv', out of 16 row(s)\nname: a-12.csv\nname: b-7.csv",
+            "rows": ["name: a-12.csv", "name: b-7.csv"]}
+    assert read_lines(data) == "name: a-12.csv\nname: b-7.csv"
+    assert read_lines({"text": "x: 1"}) == "x: 1"
+
+
+async def test_compute_refuses_a_filter_that_keeps_no_line():
+    # regression (E2B Windows d1 wpf-count-csv): lines_with="evidence" gave count = 0
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor="x")
+    ctx = ctx_for(app)
+    ctx.evidence = ["name: a.csv\nname: b.csv"]
+    res = await execute(REG.get("compute"), ctx, {"op": "count", "lines_with": "evidence", "lines_without": None})
+    assert not res.ok and res.error.startswith("no_lines")
+    res = await execute(REG.get("compute"), ctx, {"op": "count", "lines_with": ".csv", "lines_without": None})
+    assert res.ok and res.data["result"] == "2"
+
+
+async def test_a_failed_selection_does_not_hold_back_a_verified_append(tmp_path):
+    # regression (E2B Mac d1 notes-append-line): find_and_select failed ("disabled"), the note was reached by a
+    # click and the append verified, yet every completed finish was refused for the pending selection
+    from test_skills import Client
+    from planner_fakes import FakeProvider
+    from grounder_planner.session import Limits, SessionResult, Trace
+    from grounder_planner.skills.base import SkillResult
+    from grounder_planner.skills_session import SkillsSession
+
+    async def reasons(goal: str) -> list[str]:
+        app = MiniDesktop(editor="Orbit plan\nLine two.")
+        trace = tmp_path / f"t{len(goal)}.jsonl"
+        s = SkillsSession(Client(app), FakeProvider([]), goal, "desktop", Limits(max_turns=4), Trace(trace),
+                          desktop_os="macos")
+        s.pending = {'find_and_select:{"item": "Orbit"}': "find_and_select -> failed: disabled"}
+        s.verified_any = True
+        s.history = [SkillResult(skill="append_text", args={"text": "Line two.", "new_line": True}, ok=True,
+                                 verified=True, data={"before": "Orbit plan"})]
+        s.result = SessionResult(outcome="running")
+        await s._finish({"status": "completed", "answer": None}, s.result)
+        events = [json.loads(line) for line in trace.read_text().splitlines()]
+        return [e["reason"] for e in events if e.get("type") == "finish_refused"]
+
+    assert not any("find_and_select" in r for r in await reasons("Task: append this exact line at the end: Line two."))
+    assert any("find_and_select" in r for r in await reasons("Task: select the note named Orbit and leave it selected."))

@@ -46,6 +46,9 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
             value = ""
         filters[key] = value
     kept, nums = values(ctx.evidence[-1], filters["lines_with"], filters["lines_without"])
+    if not kept and (filters["lines_with"] or filters["lines_without"]):
+        ctx.fail("no_lines", f"no line of the latest read passes the filter (lines_with={filters['lines_with']!r}, "
+                 f"lines_without={filters['lines_without']!r}): use a short text from the lines, or no filter", final=True)
     if op == "count":
         result: float = len(kept)
     elif not nums:

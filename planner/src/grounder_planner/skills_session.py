@@ -194,6 +194,14 @@ def answer_shape_problem(goal: str, answer: Any) -> str:
     return ""
 
 
+def read_lines(data: dict[str, Any]) -> str:
+    """What compute works over: the rows a list read kept (not its summary line), else the text read."""
+    rows = data.get("rows")
+    if isinstance(rows, list) and rows and all(isinstance(r, str) for r in rows):
+        return "\n".join(rows)
+    return str(data["text"])
+
+
 def answer_core(answer: str, supported: Any) -> str:
     """The single supported value inside a sentence answer: a quoted part, the text after "is"/":", or a number."""
     cands: list[str] = re.findall(r"[\"'\u201c\u2018]([^\"'\u201d\u2019]{1,80})[\"'\u201d\u2019]", answer)
@@ -520,6 +528,14 @@ class SkillsSession(PlannerSession):
 
     def next_hint(self) -> str:
         """After a verified change: say what the goal still asks (a save) or that finishing is allowed."""
+        last = self.history[-1] if self.history else None
+        if (last is not None and last.ok and last.data.get("text") and self.registry.get(last.skill) is not None
+                and self.registry.get(last.skill).kind == "read" and last.skill != "compute"):
+            core = goal_core(self.goal)
+            if not goal_intents(core, web=self.platform_key() == "web"):
+                # a question: the read is the evidence; reading it again shows nothing new
+                return ("the evidence above was read: if it answers the goal, finish answered with that value copied "
+                        "exactly (a count it states needs no compute)")
         acts = [(i, r) for i, r in enumerate(self.history) if r.ok and r.verified is True
                 and (self.registry.get(r.skill) is not None and self.registry.get(r.skill).kind == "act")]
         if not acts or self.history[-1] is not acts[-1][1]:
@@ -589,7 +605,7 @@ class SkillsSession(PlannerSession):
 
         return SkillContext(self.platform_key(), run_one, last=self._last_receipt, settle_wait=2.0, goal=self.goal,
                             ranker=self.ranker, state=self.cstate, window_targets=dict(self.window_targets),
-                            evidence=[str(r.data["text"]) for r in self.history if r.ok and r.skill != "compute"
+                            evidence=[read_lines(r.data) for r in self.history if r.ok and r.skill != "compute"
                                       and isinstance(r.data.get("text"), str)])
 
     _skill_name = ""
@@ -678,12 +694,16 @@ class SkillsSession(PlannerSession):
                 status = "answered"
                 self.trace.write("completed_as_answer", answer=args["answer"])
         if status == "completed":
-            why = self.pending and ("a change is not verified (" + "; ".join(self.pending.values()) + ")")
+            intents = goal_intents(goal_core(self.goal), web=self.platform_key() == "web")
+            # a selection changes nothing the goal checks unless the goal asks for one: an unverified
+            # find_and_select does not hold back a finish whose postcondition is checked below
+            blocking = {k: v for k, v in self.pending.items()
+                        if not (k.startswith("find_and_select") and not any(i.kind == "select" for i in intents))}
+            why = blocking and ("a change is not verified (" + "; ".join(blocking.values()) + ")")
             if not why and not self.verified_any:
                 why = "no skill result is verified yet"
             if not why:
                 # the goal-derived postcondition: every intent met by a verified change of its kind, on its target
-                intents = goal_intents(goal_core(self.goal), web=self.platform_key() == "web")
                 problems = unmet(intents, await self.facts(intents))
                 self.trace.write("postcondition", intents=[i.label() for i in intents], unmet=problems)
                 why = "; ".join(problems)
