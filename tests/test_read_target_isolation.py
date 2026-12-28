@@ -297,6 +297,7 @@ def test_single_crop_uses_short_ref_owner_with_active_web(surface):
 @pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("action,code", [
     ({"op": "read_text"}, "unsupported"),
+    ({"op": "READ_TEXT"}, "invalid_argument"),
     ({"type": "read_text"}, "unsupported"),
     ({"read_text": {}}, "unsupported"),
     ({"op": "wait", "ms": -1}, "invalid_argument"),
@@ -372,5 +373,48 @@ def test_failed_text_ref_cannot_retarget_shell_fallback(batch):
         assert error["code"] == "unsupported"
         assert "error" not in core.act({"op": "key", "chord": "DELETE"})
         assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("failure", [None, {"op": "read_text"}, {"op": "wait", "ms": -1}])
+def test_successful_ref_write_replaces_an_older_background_pin(batch, failure):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._last_resolved_surface_id = "uia-2"
+    try:
+        state = core.states["uia-1"]
+        click = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+        if batch:
+            result = core.act([click, failure] if failure else [click])
+        else:
+            assert "error" not in core.act(click)
+            result = core.act(dict(failure, surface="uia-1")) if failure else None
+        if failure:
+            error = (result.get("error") or result["data"]["steps"][-1]["error"])
+            assert error["code"] == ("invalid_argument" if failure["op"] == "wait" else "unsupported")
+        assert "error" not in core.act({"op": "key", "chord": "DELETE"})
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1", "uia-1"]
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_failed_ref_dispatch_does_not_replace_an_established_window(batch):
+    core, adapter = _uia_batch_core()
+    adapter.pages["uia-2"] = make_page(base_elements())
+    _background_windows(adapter)
+    core._sync_surfaces()
+    core._last_resolved_surface_id = core._last_ref_surface = "uia-2"
+    adapter.dispatch_error = AdapterError("unavailable", "dispatch refused", {"pre_dispatch": True})
+    try:
+        state = core.states["uia-1"]
+        click = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+        result = core.act([click] if batch else click)
+        error = result["data"]["steps"][0]["error"] if batch else result["error"]
+        assert error["code"] == "unavailable"
+        assert core._last_resolved_surface_id == core._last_ref_surface == "uia-2"
     finally:
         core.close()

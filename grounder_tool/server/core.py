@@ -487,7 +487,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         if not isinstance(action, dict):
             return False
         op = action.get("op") or action.get("type")
-        return op == "read_text" or (not op and "read_text" in action)
+        return str(op).strip().casefold() == "read_text" or (not op and "read_text" in action)
 
     def _call_read(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
         """A failed observation cannot authorize a later unqualified keypress.
@@ -2923,6 +2923,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 max(0.0, elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)),
             )
             return pending
+        # Ref routing bypasses _resolve_surface. When Windows subsequently loses
+        # foreground information, the last dispatched ref must outrank an older
+        # window selection. Never promote a rejected, pending or closed target.
+        if spec.get("ref") and not surface_closed and self.states.get(state.id) is state:
+            self._last_ref_surface = state.id
+            if state.adapter == "uia" and spec["op"] not in {"read_text", "hover"}:
+                self._last_resolved_surface_id = state.id
         if step is not None:
             data = {
                 "status": "settled",

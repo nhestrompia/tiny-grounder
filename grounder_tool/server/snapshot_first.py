@@ -1349,7 +1349,6 @@ class SnapshotOperationsMixin:
                 revision = action.get("revision", state.revision)
                 if isinstance(revision, bool) or not isinstance(revision, int):
                     raise ServerError("invalid_argument", "action.revision must be an integer when supplied")
-                self._last_ref_surface = surface_id
                 clean["ref"] = ref_text
                 return clean, surface_id, revision
             if COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
@@ -1365,7 +1364,6 @@ class SnapshotOperationsMixin:
                 raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
             if action.get("revision") not in (None, revision):
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
-            self._last_ref_surface = surface_id
             clean["ref"] = ref_text
             return clean, surface_id, revision
 
