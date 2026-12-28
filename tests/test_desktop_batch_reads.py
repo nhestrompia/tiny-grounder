@@ -119,9 +119,13 @@ def test_ax_trailing_snapshot_has_current_refs(ax_batch):
     assert "error" not in core.act({"op": "click", "ref": ref})
 
 
-def test_ax_trailing_snapshot_reuses_only_settled_same_batch_dump(ax_batch, monkeypatch):
+@pytest.mark.parametrize("same_tick", [False, True])
+def test_ax_trailing_snapshot_reuses_only_settled_same_batch_dump(ax_batch, monkeypatch, same_tick):
     core, adapter, surface, state, dumps, calls = ax_batch
     original_extract = core._extract
+    if same_tick:
+        # A coarse monotonic clock can return one value throughout a fast batch.
+        monkeypatch.setattr("time.monotonic", lambda: 100.0)
 
     def settled_extract(target, **kwargs):
         page = original_extract(target, **kwargs)
@@ -488,20 +492,40 @@ def test_ax_trailing_snapshot_checks_mutations_after_resolving_its_surface(ax_ba
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("actions,extracted_at,error", [
-    ([], 11.0, None),
-    ([{"type": "WAIT"}], 11.0, None),
-    ([{"op": "click"}], 9.0, None),
-    ([{"op": "click"}], 10.0, None),
-    ([{"op": "click"}], 11.0, {"code": "unavailable"}),
+@pytest.mark.parametrize("actions,generation,error", [
+    ([], 11, None),
+    ([{"type": "WAIT"}], 11, None),
+    ([{"op": "click"}], 9, None),
+    ([{"op": "click"}], 10, None),
+    ([{"op": "click"}], 11, {"code": "unavailable"}),
 ])
-def test_batch_snapshot_requires_successful_observation_after_start(ax_batch, actions, extracted_at, error):
+def test_batch_snapshot_requires_successful_observation_after_start(ax_batch, actions, generation, error):
     from grounder_tool.server.desktop_batch_reads import BatchSnapshot
 
     _, _, _, state, _, _ = ax_batch
     state.extracted_at_mutation = state.mutations
-    state.extracted_at = extracted_at
-    assert BatchSnapshot.capture(state, state.page, 10.0, actions, error) is None
+    state.ax_walk_generation = generation
+    assert BatchSnapshot.capture(state, state.page, 10, actions, error) is None
+
+
+def test_intervening_ax_walk_invalidates_batch_reuse_even_on_one_clock_tick(ax_batch, monkeypatch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    other = adapter.open_target("app", "Other")
+    core._sync_surfaces()
+    dumps["count"] = 0
+    monkeypatch.setattr("time.monotonic", lambda: 100.0)
+
+    def discover(*args, **kwargs):
+        state.last_dispatch_at = state.extracted_at - 10
+        core._extract(core.states[other], allow_cache=False)
+        return []
+
+    monkeypatch.setattr(core, "windows_opened_since", discover)
+    result = core.act([click(surface, state), {"op": "snapshot"}])
+    assert result["data"]["then"]["surface"] == surface
+    assert len(calls) == 1
+    assert dumps["count"] == 3  # post-action, intervening surface, original surface again
+    assert state.ax_walk_generation > core.states[other].ax_walk_generation
 
 
 @pytest.mark.parametrize("change", ["unchanged", "state", "page", "revision", "mutations", "extraction", "invalidated"])

@@ -268,6 +268,8 @@ class SurfaceState:
     # before grinding an attempt away against them.
     extraction_ms_worst: float = 0.0
     uia_ref_registry: UIARefRegistry | None = field(default=None, repr=False)
+    # Sequence of this surface's last committed AX walk, across all surfaces in the core.
+    ax_walk_generation: int = 0
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:

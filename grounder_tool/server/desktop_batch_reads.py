@@ -31,25 +31,27 @@ class BatchSnapshot:
     revision: int
     mutations: int
     extracted_at: float
+    walk_generation: int
 
     @classmethod
     def capture(
-        cls, state: SurfaceState | None, page: Page | None, started: float,
+        cls, state: SurfaceState | None, page: Page | None, initial_ax_walk: int,
         actions: list[dict[str, Any]], extraction_error: dict[str, str] | None,
     ) -> BatchSnapshot | None:
         if state is None or state.adapter != "ax" or page is None or page is not state.page:
             return None
-        if not actions or extraction_error is not None or state.extracted_at <= started:
+        if not actions or extraction_error is not None or state.ax_walk_generation <= initial_ax_walk:
             return None
         # A wait can change the observed UI without updating the mutation count.
         if _operation(actions[-1]) == "wait" or state.extracted_at_mutation != state.mutations:
             return None
-        return cls(state, page, state.revision, state.mutations, state.extracted_at)
+        return cls(state, page, state.revision, state.mutations, state.extracted_at, state.ax_walk_generation)
 
-    def matches(self, target: SurfaceState) -> bool:
+    def matches(self, target: SurfaceState, latest_ax_walk: int) -> bool:
         """Surface resolution can refresh the inventory or invalidate the captured page."""
         return (
             target is self.state and target.page is self.page and target.revision == self.revision
+            and latest_ax_walk == self.walk_generation == target.ax_walk_generation
             and target.extracted_at == self.extracted_at
             and target.mutations == target.extracted_at_mutation == self.mutations
         )
@@ -204,7 +206,7 @@ class DesktopBatchReadsMixin:
         if state.adapter not in {"ax", "uia"}:
             raise ServerError("wrong_surface", "desktop batch reads require a desktop surface")
         if read["op"] == "snapshot":
-            if snapshot is not None and snapshot.matches(state) and self._ax_page_settled(state):
+            if snapshot is not None and snapshot.matches(state, self._ax_walk_generation) and self._ax_page_settled(state):
                 return self._snapshot_from_page(state, snapshot.page, budget=read.get("budget"))
             return self.snapshot(surface=state.id, budget=read.get("budget"))
         if read["op"] == "find":

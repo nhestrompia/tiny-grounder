@@ -193,6 +193,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         self.relevance_oracle = relevance_oracle
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
+        self._ax_walk_generation = 0
         self._uia_ref_registry = UIARefRegistry()
         self._last_context_menu_ref: dict[str, str] = {}
         self._recent_surface: str | None = None
@@ -751,6 +752,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             commit_page(state, page)
             state.extracted_at_mutation = state.mutations
             state.extracted_at = time.monotonic()
+            if state.adapter == "ax":
+                # Elapsed time measures settling. A sequence proves walk ordering
+                # even if the operating system reports the same tick twice.
+                self._ax_walk_generation += 1
+                state.ax_walk_generation = self._ax_walk_generation
             self._detail_navigation.observe_collection(page)
             remember_collection_aliases(state, page)
             navigation_generation = getattr(adapter, "navigation_generation", None)
@@ -3321,7 +3327,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         diff_complete = True
         deferred_extract = False
         final_extraction_error: dict[str, str] | None = None
-        batch_started = time.monotonic()
+        initial_ax_walk = self._ax_walk_generation
 
         try:
             sync_out = self._sync_surfaces()
@@ -3539,7 +3545,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         # Capture before window discovery or receipt construction can refresh the inventory.
         snapshot = None
         if trailing_read is not None and trailing_read["op"] == "snapshot" and stopped_at is None:
-            snapshot = BatchSnapshot.capture(state, last_committed, batch_started, actions, final_extraction_error)
+            snapshot = BatchSnapshot.capture(state, last_committed, initial_ax_walk, actions, final_extraction_error)
         base_page = first_before if first_before is not None else initial_page
         final_diff = None
         if base_page is not None and last_committed is not None:
