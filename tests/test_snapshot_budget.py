@@ -672,3 +672,61 @@ def test_uia_budget_prioritizes_form_controls_over_empty_collections():
     assert len(data.get("collections", [])) <= 3
     assert data.get("omitted", {}).get("collections", 0) == len(collections) - len(data.get("collections", []))
     assert data.get("omitted", {}).get("other_controls", 0) > 0
+
+
+def test_web_search_input_survives_navigation_and_find_offers_same_action(browser_page):
+    from grounder_tool.server.find_text import find_text_data
+
+    links = "".join(f'<a href="/category/{i}">Category {i}</a> ' for i in range(50))
+    browser_page.set_content(f'<nav>{links}</nav><input role="combobox" aria-label="Search">')
+    page = extract_page_sync(browser_page)
+    state = SurfaceState("s", "web", "web.page")
+    commit_page(state, page)
+    data = snapshot_data(state, page, budget=500)
+    assert_exact_estimate(state, data, 500)
+    assert data["navigation"] and data["omitted"]["navigation"]
+    control = next(e for e in data["other_controls"] if e["label"] == "Search")
+    assert control["operations"] == ["type"]
+    action = control["example"]
+    assert action == {"op": "type", "ref": control["ref"], "text": "<query>", "replace": True, "submit": True}
+    assert find_text_data(state, page, "Search", 5)["next_call"]["arguments"]["action"] == action
+
+
+@pytest.mark.parametrize("reason", ["disabled", "readonly", "offscreen", "ambiguous", "dialog", "focused", "root", "query", "goal"])
+def test_search_input_does_not_override_scoped_or_ambiguous_snapshot(reason):
+    page = web_page()
+    search = _element(301, "combobox", "Search", tag="input", enabled=reason != "disabled",
+                      readonly=reason == "readonly", in_viewport=reason != "offscreen")
+    page.elements.append(search)
+    if reason == "ambiguous":
+        page.elements.append(_element(302, "searchbox", "Search products", tag="input"))
+    page.elements[0].active_region = reason == "dialog"
+    page.elements[0].focused = reason == "focused"
+    state = SurfaceState("s", "web", "web.page")
+    commit_page(state, page)
+    data = snapshot_data(state, page, budget=500, root="root" if reason == "root" else None,
+                         text="Navigation" if reason == "query" else None,
+                         ranking_text="Navigation" if reason == "goal" else "")
+    assert not any(e["label"] == "Search" for e in data.get("other_controls", []))
+    assert_exact_estimate(state, data, 500)
+
+
+def test_native_select_and_readonly_input_do_not_suggest_search_submission(browser_page):
+    from grounder_tool.server.control_ops import control_descriptor
+
+    browser_page.set_content('<input readonly role="combobox" aria-label="Search">'
+                             '<select aria-label="Search"><option>All</option></select>')
+    fields = {e.tag: control_descriptor(e, "r") for e in extract_page_sync(browser_page).elements}
+    assert "type" not in fields["input"]["operations"]
+    assert fields["input"]["example"] == {"op": "click", "ref": "r"}
+    assert fields["select"]["example"]["op"] == "select_option"
+
+
+@pytest.mark.parametrize("role", ["textbox", "combobox"])
+def test_search_related_label_does_not_suggest_submitting_an_ordinary_field(role):
+    from grounder_tool.server.control_ops import control_descriptor
+    from grounder_tool.server.find_text import _control_call
+
+    field = _element(1, role, "Search engine name", tag="input")
+    assert "submit" not in control_descriptor(field, "r")["example"]
+    assert "submit" not in _control_call(field, "r")["arguments"]["action"]

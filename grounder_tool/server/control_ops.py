@@ -11,6 +11,18 @@ from grounder.records import Element
 _OPERATION_ORDER = ("type", "fill", "select_option", "set_checked", "select", "expand", "adjust", "click", "hover", "focus", "key")
 
 
+def is_web_search_input(element: Element) -> bool:
+    """A search input can take text directly, including ARIA autocomplete comboboxes."""
+    return (
+        element.source == "dom" and element.tag.casefold() == "input"
+        and element.enabled and not element.readonly
+        and (element.role == "searchbox" or (
+            element.role in {"textbox", "combobox"}
+            and element.text.strip().rstrip(":… .").casefold() == "search"
+        ))
+    )
+
+
 def semantic_operations(element: Element, *, kind: str = "", role_defaults: bool = False) -> list[str]:
     """Operations implied by one extracted control's role/state, before adapter capability filtering."""
     role = element.role
@@ -23,11 +35,12 @@ def semantic_operations(element: Element, *, kind: str = "", role_defaults: bool
         if selected is None and role in {"option", "tab", "menuitem"}:
             selected = False
     ops: list[str] = []
-    if role in {"textbox", "searchbox"}:
+    input_combo = role == "combobox" and tag == "input" and element.source == "dom"
+    if (role in {"textbox", "searchbox"} or input_combo) and not element.readonly:
         ops.append("type")
     if role == "slider":
         ops.append("adjust")
-    if tag == "select" or role == "combobox" or element.submenu:
+    if tag == "select" or (role == "combobox" and not input_combo) or element.submenu:
         ops.append("select_option")
     if role in {"checkbox", "radio", "switch"} or checked is not None:
         ops.append("set_checked")
@@ -35,7 +48,7 @@ def semantic_operations(element: Element, *, kind: str = "", role_defaults: bool
         ops.append("select")
     if element.expanded is not None:
         ops.append("expand")
-    if role in {"button", "link", "checkbox", "radio", "switch", "option", "tab", "menuitem", "image", "other", "unknown"}:
+    if input_combo or role in {"button", "link", "checkbox", "radio", "switch", "option", "tab", "menuitem", "image", "other", "unknown"}:
         ops.append("click")
     if kind in {"tree", "menu", "tab"}:
         ops.append("select")
@@ -54,6 +67,8 @@ def supported_operations(element: Element, capabilities: dict[str, bool] | None 
 def operation_example(op: str, ref: str, element: Element | None = None) -> dict[str, Any]:
     """One syntactically valid act payload for `op`, using the real ref whenever possible."""
     if op == "type":
+        if element is not None and is_web_search_input(element):
+            return {"op": "type", "ref": ref, "text": "<query>", "replace": True, "submit": True}
         return {"op": "type", "ref": ref, "text": "text", "replace": True}
     if op == "fill":
         return {"op": "fill", "fields": [{"ref": ref, "text": "text"}]}

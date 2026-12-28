@@ -19,7 +19,7 @@ from grounder_tool.relevance import (
     rerank_fusion,
     rerank_relevance,
 )
-from grounder_tool.server.control_ops import control_descriptor
+from grounder_tool.server.control_ops import control_descriptor, is_web_search_input
 from grounder_tool.server.uia_serialization import compact_uia_data
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import row_search_text
@@ -906,6 +906,13 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
     elements = list(scoped.elements)
     grid_name_box, grid_control = _uia_grid_context(scoped) if state.adapter == "uia" else (None, None)
+    # Long navigation bars can consume the whole default budget. Give a unique
+    # visible search input the same weight as a collection on an unscoped page.
+    search_input = None
+    if state.adapter == "web" and not (root or text or ranking_text):
+        visible = [e for e in elements if e.in_viewport and e.node_id and is_web_search_input(e)]
+        if len(visible) == 1 and not any(e.active_region or e.focused for e in elements):
+            search_input = visible[0]
     by_id = {element.id: element for element in elements}
     query = RelevanceQuery(text or ranking_text or '')
     row_inputs = [
@@ -1076,7 +1083,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         candidate = _Candidate(
             ((-5, -1, -_attention(element), -int(bool(element.enabled)), _current_signal(element), order, 2)
              if element is grid_name_box else
-             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2)),
+             _priority(score.tier, score.bm25, _attention(element),
+                       2 if element is search_input else int(bool(element.enabled)), _current_signal(element), order, 2)),
             'other_controls',
             payload,
             boosted=element is grid_name_box or bool(oracle and oracle.element(element)),

@@ -1065,13 +1065,6 @@ class QueryOperationsMixin:
         complete = bool(coverage.get("complete")) or (isinstance(total, int) and rows_read >= total)
         scan_stop = str(coverage.get("stop_reason") or "")
         matched_rows = self._matched_count(page, merged, list(merged.rows), request) if filtered else rows_read
-        if filtered:
-            if isinstance(explicit_limit, int):
-                query_sufficient = complete or matched_rows >= required_rows
-            else:
-                query_sufficient = complete
-        else:
-            query_sufficient = required_rows > 0 and rows_read >= required_rows
         static_index = coverage.get("static_index") if isinstance(coverage.get("static_index"), dict) else {}
         resume = coverage.get("_static_resume") if isinstance(coverage.get("_static_resume"), dict) else {}
         attempted_pages = int(static_index.get("pages_attempted") or 0)
@@ -1089,6 +1082,14 @@ class QueryOperationsMixin:
                     scan_has_gaps = True
                     break
         clean_scanned_prefix = not scan_has_errors and not scan_has_gaps
+        # Enough surviving rows do not prove a ranked prefix when an earlier page is missing.
+        complete = complete and clean_scanned_prefix
+        if filtered:
+            query_sufficient = clean_scanned_prefix and (
+                complete or (isinstance(explicit_limit, int) and matched_rows >= required_rows)
+            )
+        else:
+            query_sufficient = clean_scanned_prefix and required_rows > 0 and rows_read >= required_rows
         best_first_definitive = bool(
             filtered and matched_rows and not complete and clean_scanned_prefix
             and (query_sufficient or scan_stop in {"time_budget", "page_bound", "matched_row_bound"})
@@ -1120,8 +1121,8 @@ class QueryOperationsMixin:
             )
             if best_first_definitive:
                 evidence += "; returned matches precede all unscanned matches in that order"
-            elif scan_has_errors or scan_has_gaps:
-                evidence += "; fetch errors or gaps mean this is not a definitive ranked prefix"
+        if not clean_scanned_prefix:
+            evidence += "; fetch errors or gaps mean this is not a definitive ranked prefix"
         coverage.update({
             "seen": rows_read,
             "total": total,
@@ -1140,6 +1141,13 @@ class QueryOperationsMixin:
         if best_first_definitive:
             coverage["best_first_definitive"] = True
             coverage["definitive_for"] = f"first {matched_rows} matched rows in {column} {direction} order"
+        elif query_sufficient and not complete and not filtered:
+            # The site's search relevance may have changed when the sort changed.
+            # No client-side predicate was applied to the ordered rows.
+            coverage["definitive_for"] = (
+                f"site results in {column} {direction} order only. "
+                "Check required attributes or apply where before ranking."
+            )
         merged_coverage = dict(merged.coverage)
         merged_coverage.update({key: value for key, value in coverage.items() if key in {"seen", "total", "complete", "state"}})
         merged = replace(merged, coverage=merged_coverage, sort=f"{column} {direction}")
@@ -1796,6 +1804,8 @@ class QueryOperationsMixin:
                 data[key] = value
         query_sufficient = bool(coverage.get("query_sufficient"))
         definitive = bool(coverage["complete"]) or query_sufficient
+        best_first_definitive = bool(coverage.get("best_first_definitive"))
+        winner_definitive = definitive or best_first_definitive
         filtered_rows = bool(request.where) and not (request.sort or request.measures or request.group_by)
         partial_reason = (
             "partial population coverage; matched rows are evidence only, not a complete population result"
@@ -1804,15 +1814,20 @@ class QueryOperationsMixin:
         )
         data["answerability"] = {
             "definitive": definitive,
-            "winner_definitive": definitive,
+            "winner_definitive": winner_definitive,
             "reason": "complete population coverage" if coverage["complete"] else (
                 "server-side native ordering makes the returned prefix definitive without scanning the population"
-                if query_sufficient else partial_reason
+                if query_sufficient else (
+                    "native ordering proves the first returned row, but the entire requested result is incomplete"
+                    if best_first_definitive else partial_reason
+                )
             ),
         }
         if not definitive:
             warnings = list(data.get("warnings") or [])
             notice = (
+                "partial coverage: native ordering proves the first returned row; the entire requested result is incomplete"
+                if best_first_definitive else
                 "partial coverage: matched rows are evidence only, not a complete population result"
                 if filtered_rows else
                 "partial coverage: the first row, min/max or argmax is not a definitive population winner"
@@ -1914,6 +1929,8 @@ class QueryOperationsMixin:
                 f"{linked_unchecked} remaining linked rows{estimate}; "
                 "continue this cursor to check them; skipped or errored rows are not verified"
             )
+        elif coverage.get("best_first_definitive"):
+            action = match_note + "the first returned row is definitive; continue this cursor if the entire requested result is required"
         elif broad:
             action = (
                 f"the population is broad; {match_note}prefer a narrower visible category, filter or search first, "

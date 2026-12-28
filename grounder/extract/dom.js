@@ -2610,6 +2610,7 @@
       abs_box: abs.map((v) => round(v, 1)),
       in_viewport: inViewport,
       enabled: !el.matches(":disabled") && !el.closest('[aria-disabled="true"]'),
+      readonly: !!el.readOnly || el.getAttribute("aria-readonly") === "true",
       conf: 1.0,
       source: "dom",
       href,
