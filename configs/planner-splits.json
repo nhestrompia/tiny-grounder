@@ -33,7 +33,7 @@
   "windows": {
    "confirmation": 13,
    "dev": 51,
-   "held_out": 44,
+   "held_out": 45,
    "validation": 11
   }
  },
@@ -7386,6 +7386,14 @@
     "51c3b6ed299fd356"
    ]
   },
+  "windows:settings:ev-win-bigger-pointer": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "5debde3ea128b9ec"
+   ]
+  },
   "windows:settings:ev-win-dark-mode": {
    "platform": "windows",
    "split": "held_out",
@@ -7408,7 +7416,8 @@
    "benchmark": "everyday",
    "task_hashes": [
     "17468fc8051d56c6",
-    "4ee7ff9d1cc86bfa"
+    "4ee7ff9d1cc86bfa",
+    "a5feb5ae7beec0e2"
    ]
   },
   "windows:settings:ev-win-taskbar-left": {
@@ -7761,6 +7770,14 @@
     "windows:settings:ev-win-volume",
     "windows:settings:ev-win-winver",
     "windows:snipping-tool:ev-win-screenshot"
+   ]
+  },
+  {
+   "date": "2026-12-28",
+   "rule": "append only: a family already in the split keeps its split; a new family is held_out if from a held-out benchmark, else u = int(sha256(salt:family_id)[:13], 16) / 16**13 places it: u < 0.20 confirmation, u < 0.35 validation, else dev",
+   "source": "tools/split_register.py",
+   "families": [
+    "windows:settings:ev-win-bigger-pointer"
    ]
   }
  ]

@@ -41,6 +41,9 @@ KILL = ["msedge", "notepad", "CalculatorApp", "mspaint", "Time", "Microsoft.Medi
         "SnippingTool", "ScreenClippingHost", "OpenWith", "wmplayer", "setup_wm"]
 HKCU_THEME = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 HKCU_ADV = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+HKCU_CURSORS = r"HKCU:\Control Panel\Cursors"
+HKCU_ACCESS = r"HKCU:\Software\Microsoft\Accessibility"
+BASELINE_POWER = {"ac": 300, "dc": 180}  # display off after, in seconds, as the VM had it
 BASELINE_REG = [  # (path, name, value or None for absent) the benchmark may change; restored after each task
     (HKCU_THEME, "AppsUseLightTheme", 1),
     (HKCU_THEME, "SystemUsesLightTheme", 1),
@@ -48,6 +51,8 @@ BASELINE_REG = [  # (path, name, value or None for absent) the benchmark may cha
     (HKCU_THEME, "ColorPrevalence", 0),
     (HKCU_ADV, "TaskbarAl", None),
     (HKCU_ADV, "HideFileExt", 0),
+    (HKCU_CURSORS, "CursorBaseSize", 32),
+    (HKCU_ACCESS, "CursorSize", None),
 ]
 REGBACKUP = HERE / "regbackup"  # reg.exe exports: <key>.baseline.reg (restore source) and timestamped pre-write copies
 
@@ -111,8 +116,18 @@ def reg_export(path: str, dest: Path) -> bool:
     return proc.returncode == 0
 
 
+def reg_key_exists(path: str) -> bool:
+    return ps(f"if (Test-Path '{path}') {{ 'yes' }} else {{ 'no' }}", 20).stdout.strip() == "yes"
+
+
 def reg_backup(path: str) -> Path:
-    """Export the whole key before any write, so every change can be undone from a file."""
+    """Export the whole key before any write, so every change can be undone from a file. A key that does not exist
+    yet has nothing to lose; a marker file records that it was absent."""
+    if not reg_key_exists(path):
+        REGBACKUP.mkdir(parents=True, exist_ok=True)
+        marker = REGBACKUP / f"{reg_slug(path)}.{time.strftime('%Y%m%d-%H%M%S')}.{time.time_ns() % 10**9:09d}.absent"
+        marker.write_text(reg_native(path) + " did not exist\n", encoding="utf-8")
+        return marker
     dest = REGBACKUP / f"{reg_slug(path)}.{time.strftime('%Y%m%d-%H%M%S')}.{time.time_ns() % 10**9:09d}.reg"
     if not reg_export(path, dest):
         raise RuntimeError(f"reg export failed for {reg_native(path)}; refusing to write")
@@ -209,18 +224,49 @@ def volume_set(level: int, muted: bool = False) -> None:
 def restore_baseline() -> list[str]:
     changed = [(path, name, want) for path, name, want in BASELINE_REG if reg_get(path, name) != want]
     for path in dict.fromkeys(p for p, _, _ in changed):
+        if reg_baseline_file(path).with_suffix(".absent").exists():
+            continue  # the key did not exist at baseline: removing the values a task added is the whole restore
         if not reg_baseline_file(path).exists():
             raise RuntimeError(f"no baseline export for {reg_native(path)}; run the regbaseline operation first")
         reg_import(path)  # restores every value the key had, not only the ones listed here
     for path, name, want in changed:
         if want is None and reg_get(path, name) is not None:  # values a task added are not in the export
             reg_set(path, name, None)
+    if any(name in ("CursorBaseSize", "CursorSize") for _, name, _ in changed):
+        apply_cursors()
+    power = power_display_timeout()
+    for line, want in BASELINE_POWER.items():
+        if power.get(line) != want:
+            set_power_display_timeout(line, want)
+            changed.append((None, f"display timeout {line}", want))
     still = [name for path, name, want in BASELINE_REG if reg_get(path, name) != want]
     if still:
         raise RuntimeError(f"baseline restore left {still} wrong")
     if changed:
         broadcast_settings()
     return [name for _, name, _ in changed]
+
+
+def apply_cursors() -> None:
+    """Reload the cursor set from the registry (SPI_SETCURSORS), so a size restored there shows at once."""
+    ps("Add-Type -Namespace W -Name C -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool "
+       "SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'; [W.C]::SystemParametersInfo(0x57, 0, "
+       "[System.IntPtr]::Zero, 3) | Out-Null", 30)
+
+
+def power_display_timeout() -> dict:
+    """Seconds until the display turns off on the current power scheme, plugged in (ac) and on battery (dc)."""
+    out = ps("powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE", 30).stdout
+    vals = {}
+    for line, key in (("AC", "ac"), ("DC", "dc")):
+        m = re.search(rf"Current {line} Power Setting Index:\s*0x([0-9a-fA-F]+)", out)
+        if m:
+            vals[key] = int(m.group(1), 16)
+    return vals
+
+
+def set_power_display_timeout(line: str, seconds: int) -> None:
+    ps(f"powercfg /change monitor-timeout-{line} {max(0, round(seconds / 60))}", 30)
 
 
 def reg_write_baseline() -> dict:
@@ -233,6 +279,11 @@ def reg_write_baseline() -> dict:
         base = reg_baseline_file(path)
         if base.exists():
             base.replace(base.with_suffix(f".{time.strftime('%Y%m%d-%H%M%S')}.old"))
+        base.with_suffix(".absent").unlink(missing_ok=True)
+        if not reg_key_exists(path):
+            base.with_suffix(".absent").write_text(reg_native(path) + " did not exist\n", encoding="utf-8")
+            files.append(base.with_suffix(".absent").name)
+            continue
         if not reg_export(path, base):
             return {"ok": False, "message": f"export failed for {reg_native(path)}"}
         files.append(base.name)
@@ -476,6 +527,12 @@ def run_op(op: dict, task_id: str) -> None:
         with zipfile.ZipFile(home(op["dst"]), "w") as z:
             for p in sorted(src.rglob("*")):
                 z.write(p, p.relative_to(src.parent))
+    elif kind == "power_display_timeout":
+        set_power_display_timeout(op.get("line", "ac"), int(op["minutes"]) * 60)
+    elif kind == "cursor_size":  # what the Accessibility > Mouse pointer size slider writes
+        reg_set(HKCU_ACCESS, "CursorSize", int(op["size"]))
+        reg_set(HKCU_CURSORS, "CursorBaseSize", 32 + 16 * (int(op["size"]) - 1))
+        apply_cursors()
     elif kind == "reg":
         reg_set(op["path"], op["name"], op.get("value"))
         if op.get("broadcast", True):
@@ -604,6 +661,9 @@ def check_one(spec: dict, task_id: str, answer: str) -> tuple[bool, str]:
                 return True, "bookmark found"
             time.sleep(1)
         return False, f"no matching bookmark ({len(text)} bytes of Bookmarks)"
+    if kind == "power_display_timeout":
+        vals = power_display_timeout()
+        return int(spec["seconds"]) in vals.values(), f"display off after (s): {vals}"
     if kind == "reg":
         value = reg_get(spec["path"], spec["name"])
         if "equals" in spec:

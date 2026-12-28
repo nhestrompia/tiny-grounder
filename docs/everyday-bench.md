@@ -27,7 +27,10 @@ browser 4, shopping-lookup 2, game 2.
 - Nothing is installed in the VMs. Every app a task needs was checked to be there first (Mac: Safari, Calculator,
   Calendar, Clock, Notes, Reminders, Stickies, TextEdit, Maps, Weather, Stocks, Dictionary, QuickTime, Music, Finder,
   System Settings; Windows: Edge, Notepad, Calculator, Paint, Media Player, Snipping Tool, Settings, Explorer).
-  The Windows Clock app renders a blank window in this VM, so the Windows set has no timer or alarm task.
+  The Windows Clock app renders a blank window in this VM, so the Windows set has no timer or alarm task. Windows
+  in the VM is not activated, which locks every Personalization page in Settings; dark mode and taskbar alignment
+  were therefore replaced by the display timeout and the pointer size (both outside Personalization). Transparency
+  stays, since Accessibility > Visual effects has the same switch.
 - Every task has a setup that puts the VM in a known state, a time budget (240 s, 35 tool calls) and a cleanup that
   puts it back. The Mac baseline (dark mode, volume, dock, scrolling, menu-bar clock) and the Windows baseline
   (theme, taskbar, file extensions, transparency) are restored before every task.
@@ -110,6 +113,8 @@ The `flaky` column of the task table has the reason per task. In short:
   but the content area stays blank and the title stays "Untitled", even after a forced restart of Safari and its
   WebKit helpers. Fixing it needs a VM reboot or a new GUI login, which this work may not do. Mac web results below
   are marked accordingly.
+- Haiku's first run of the Windows dark-mode task (correctly reported as blocked by activation) was set aside with
+  the task; it is not in the results.
 - The Windows VM's sshd drops connections for minutes at a time. The runner retries every copy and helper call and
   reruns a task whose setup failed before the agent started; such a run is not scored.
 - An early version of the Windows baseline restore recreated `HKCU\...\Themes\Personalize` (PowerShell `New-Item

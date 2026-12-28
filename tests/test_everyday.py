@@ -18,7 +18,7 @@ MAC_CHECKS = {"safari_url", "dark_mode", "defaults", "volume", "file", "zip", "n
               "calendar_event", "clock_alarm", "clock_timer", "stickies_contains", "ax_text", "app_not_running",
               "frontmost", "file_open_by", "answer_contains", "any", "all", "answer"}
 WIN_CHECKS = {"edge_url", "edge_tabs", "edge_bigger", "edge_bookmark", "reg", "volume", "file", "zip", "new_files",
-              "uia_title", "uia_text", "process_cmdline", "explorer_folder", "process_absent", "answer_contains", "answer_winver", "any",
+              "uia_title", "uia_text", "process_cmdline", "power_display_timeout", "explorer_folder", "process_absent", "answer_contains", "answer_winver", "any",
               "all", "answer"}
 
 
@@ -123,6 +123,7 @@ def test_registry_code_never_recreates_an_existing_key():
 def test_registry_writes_export_first_and_restore_imports(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(vm_win, "REGBACKUP", tmp_path)
+    monkeypatch.setattr(vm_win, "reg_key_exists", lambda path: True)
     monkeypatch.setattr(vm_win, "ps", lambda script, timeout=60: calls.append(("ps", script)) or
                         subprocess.CompletedProcess([], 0, "", ""))
 
@@ -141,6 +142,7 @@ def test_registry_writes_export_first_and_restore_imports(monkeypatch, tmp_path)
     want = {name: v for _, name, v in vm_win.BASELINE_REG}
     monkeypatch.setattr(vm_win, "reg_get", lambda path, name: state.get(name, want[name]))
     monkeypatch.setattr(vm_win, "broadcast_settings", lambda: None)
+    monkeypatch.setattr(vm_win, "power_display_timeout", lambda: dict(vm_win.BASELINE_POWER))
     vm_win.reg_baseline_file(vm_win.HKCU_THEME).write_text("baseline", encoding="utf-8")
     calls.clear()
 
@@ -161,3 +163,21 @@ def test_record_path_matches_the_demo_record_name():
     out = Path("runs/x/win")
     assert record_path(out, "claude:claude-haiku-5-5", "ev-a").name == "claude-claude-haiku-5-5__tiny-grounder__ev-a__0.json"
     assert record_path(out, "planner:skills-e2b", "ev-a").name == "planner-skills-e2b__tiny-grounder__ev-a__0.json"
+
+
+def test_a_key_absent_at_baseline_is_restored_by_removing_values(monkeypatch, tmp_path):
+    monkeypatch.setattr(vm_win, "REGBACKUP", tmp_path)
+    monkeypatch.setattr(vm_win, "reg_key_exists", lambda path: path != vm_win.HKCU_ACCESS)
+    state = {"CursorSize": 3}
+    want = {name: v for _, name, v in vm_win.BASELINE_REG}
+    monkeypatch.setattr(vm_win, "reg_get", lambda path, name: state.get(name, want[name]))
+    removed = []
+    monkeypatch.setattr(vm_win, "ps", lambda script, timeout=60: (removed.append(script), state.pop("CursorSize", None))
+                        and subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(vm_win, "apply_cursors", lambda: None)
+    monkeypatch.setattr(vm_win, "broadcast_settings", lambda: None)
+    monkeypatch.setattr(vm_win, "power_display_timeout", lambda: dict(vm_win.BASELINE_POWER))
+    vm_win.reg_baseline_file(vm_win.HKCU_ACCESS).with_suffix(".absent").write_text("absent", encoding="utf-8")
+    assert vm_win.restore_baseline() == ["CursorSize"]
+    assert any("Remove-ItemProperty" in s and "CursorSize" in s for s in removed)
+    assert list(tmp_path.glob("*.absent"))  # the pre-write backup of an absent key is a marker, not an export

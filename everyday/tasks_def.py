@@ -340,9 +340,11 @@ wweb("ev-web-win-retrievers", "show me pictures of golden retrievers", "any", "l
 # ============================================================== Windows desktop (25)
 
 DESK = {"op": "explorer"}
-task("ev-win-dark-mode", "switch to dark mode", "windows", "desktop", "Settings", "settings",
-     {"type": "reg", "path": THEME, "name": "AppsUseLightTheme", "equals": 0},
-     goal=[{"op": "reg", "path": THEME, "name": "AppsUseLightTheme", "value": 0}], start=DESK)
+# dark mode and taskbar alignment were dropped: this VM's Windows is not activated, which locks every Personalization
+# page in Settings, so neither can be done through the GUI (transparency stays: Accessibility > Visual effects has it)
+task("ev-win-screen-timeout", "set the screen to turn off after 15 minutes", "windows", "desktop", "Settings",
+     "settings", {"type": "power_display_timeout", "seconds": 900},
+     goal=[{"op": "power_display_timeout", "minutes": 15}], start=DESK)
 task("ev-win-volume", "turn the volume down to 30", "windows", "desktop", "Settings", "settings",
      {"type": "volume", "min": 25, "max": 35}, setup=[{"op": "volume", "level": 70}],
      goal=[{"op": "volume", "level": 30}], cleanup=[{"op": "volume", "level": 70}], start=DESK)
@@ -385,9 +387,9 @@ task("ev-win-calc-divide", "what's 1250 divided by 8", "windows", "desktop", "Ca
      answer("number", value=156.25, abs=0.001), start=DESK)
 task("ev-win-feet-cm", "how many centimeters is 5 feet", "windows", "desktop", "Calculator", "calculation",
      answer("number", value=152.4, abs=0.05), start=DESK)
-task("ev-win-taskbar-left", "move the taskbar icons to the left", "windows", "desktop", "Settings", "settings",
-     {"type": "reg", "path": ADV, "name": "TaskbarAl", "equals": 0},
-     goal=[{"op": "reg", "path": ADV, "name": "TaskbarAl", "value": 0}], start=DESK)
+task("ev-win-bigger-pointer", "make the mouse pointer bigger", "windows", "desktop", "Settings", "settings",
+     {"type": "reg", "path": r"HKCU:\Control Panel\Cursors", "name": "CursorBaseSize", "min": 33},
+     goal=[{"op": "cursor_size", "size": 3}], start=DESK)
 task("ev-win-transparency", "turn off transparency effects", "windows", "desktop", "Settings", "settings",
      {"type": "reg", "path": THEME, "name": "EnableTransparency", "equals": 0},
      goal=[{"op": "reg", "path": THEME, "name": "EnableTransparency", "value": 0}], start=DESK)

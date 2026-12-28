@@ -2763,8 +2763,8 @@
    "max_calls": 35
   },
   {
-   "id": "ev-win-dark-mode",
-   "request": "switch to dark mode",
+   "id": "ev-win-screen-timeout",
+   "request": "set the screen to turn off after 15 minutes",
    "platform": "windows",
    "surface": "desktop",
    "app": "Settings",
@@ -2776,17 +2776,13 @@
     "op": "explorer"
    },
    "check": {
-    "type": "reg",
-    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-    "name": "AppsUseLightTheme",
-    "equals": 0
+    "type": "power_display_timeout",
+    "seconds": 900
    },
    "goal": [
     {
-     "op": "reg",
-     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-     "name": "AppsUseLightTheme",
-     "value": 0
+     "op": "power_display_timeout",
+     "minutes": 15
     }
    ],
    "cleanup": [],
@@ -3212,8 +3208,8 @@
    "max_calls": 35
   },
   {
-   "id": "ev-win-taskbar-left",
-   "request": "move the taskbar icons to the left",
+   "id": "ev-win-bigger-pointer",
+   "request": "make the mouse pointer bigger",
    "platform": "windows",
    "surface": "desktop",
    "app": "Settings",
@@ -3226,16 +3222,14 @@
    },
    "check": {
     "type": "reg",
-    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-    "name": "TaskbarAl",
-    "equals": 0
+    "path": "HKCU:\\Control Panel\\Cursors",
+    "name": "CursorBaseSize",
+    "min": 33
    },
    "goal": [
     {
-     "op": "reg",
-     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-     "name": "TaskbarAl",
-     "value": 0
+     "op": "cursor_size",
+     "size": 3
     }
    ],
    "cleanup": [],
