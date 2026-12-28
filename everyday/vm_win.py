@@ -429,7 +429,7 @@ def url_matches(spec: dict, url: str, title: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     if host.startswith("consent.") or not url.startswith("http"):
         return False  # a consent interstitial carries the wanted URL in its query but shows nothing of it
-    text = unquote_plus(url) + " " + (title if spec.get("use_title", True) else "")
+    text = (unquote_plus(url) + " " + (title if spec.get("use_title", True) else "")).strip()
     if spec.get("not_search") and any(h in host for h in SEARCH_HOSTS):
         return False
     if spec.get("hosts") and not any(h in host for h in spec["hosts"]):

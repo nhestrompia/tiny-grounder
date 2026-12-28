@@ -371,7 +371,7 @@ def url_matches(spec: dict, url: str, title: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     if host.startswith("consent.") or not url.startswith("http"):
         return False  # a consent interstitial carries the wanted URL in its query but shows nothing of it
-    text = unquote_plus(url) + " " + (title if spec.get("use_title", True) else "")
+    text = (unquote_plus(url) + " " + (title if spec.get("use_title", True) else "")).strip()
     if spec.get("not_search") and any(h in host for h in SEARCH_HOSTS):
         return False
     if spec.get("hosts") and not any(h in host for h in spec["hosts"]):
@@ -422,7 +422,7 @@ def check_one(spec: dict, task_id: str, answer: str) -> tuple[bool, str]:
         results = [check_one(s, task_id, answer) for s in spec["checks"]]
         return any(r[0] for r in results), " | ".join(r[1] for r in results)
     if kind == "safari_url":
-        deadline = time.time() + 20  # Safari writes a visit when the load finishes, which lags on a busy VM
+        deadline = time.time() + 30  # Safari writes a visit when the load finishes, which lags on a busy VM
         while True:
             visits = safari_visits(since)
             hits = [u for u, t in visits if url_matches(spec, u, t)]

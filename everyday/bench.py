@@ -140,8 +140,16 @@ class Win:
     def op(self, operation: str, task_id: str, answer: str = "", timeout: float = 150) -> dict:
         from demo.winapps.vm import collect_job, run_interactive
         args = [WIN_PY, WIN_DIR + r"\vm_win.py", operation, task_id] + (["--answer", answer] if answer else [])
-        result = run_interactive(self.vm, f"everyday-{operation}-{task_id}", {"command": args, "cwd": WIN_DIR},
-                                 timeout=timeout)
+        for attempt in range(5):  # the VM's sshd drops connections now and then; helper ops are idempotent
+            try:
+                result = run_interactive(self.vm, f"everyday-{operation}-{task_id}", {"command": args, "cwd": WIN_DIR},
+                                         timeout=timeout)
+                break
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                if attempt == 4:
+                    raise
+                print(f"[win] {operation} {task_id}: transport error ({str(exc)[:80]}), retrying", flush=True)
+                time.sleep(20 * (attempt + 1))
         for _ in range(8):
             lines = [line for line in str(result.get("stdout") or "").splitlines() if line.strip()]
             if lines:

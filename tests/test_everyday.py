@@ -95,3 +95,7 @@ def test_url_matching():
                  "https://consent.google.com/m?continue=https://www.google.com/maps/search/coffee", "")
     assert m({"all": ["golden", "retriever"], "any": ["[?&](ia|iax)=images"]},
              "https://duckduckgo.com/?q=golden+retrievers&ia=images&iax=images", "")
+    # an end-anchored pattern sees the bare URL when titles are off
+    xkcd = {"hosts": ["xkcd.com"], "use_title": False, "all": [r"^https?://(www\.)?xkcd\.com/?$"]}
+    assert m(xkcd, "https://xkcd.com/", "xkcd: Something")
+    assert not m(xkcd, "https://xkcd.com/2000/", "")
