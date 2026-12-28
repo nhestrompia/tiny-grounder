@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Web actions avoid unused browser handles and record input timing alongside the initial page state. Broad ranked searches distinguish site search terms from explicit row filters.
+- Windows avoids repeated activation and focus work when the foreground window and target are confirmed. macOS action receipts expose operations for newly visible controls.
+- Finder can extend a partial file selection and rechecks the group before a transfer. Interactive macOS OCR labels fast results when accurate recognition stalls.
 - Windows snapshots prioritize the editable filename in crowded file dialogs. Text reads retain empty documents, line counts and final newline state.
 - Opening a macOS app by name can reopen its closed window when the titles match. Explicit window and process targets stay pinned.
 - Row queries report missing columns together and identify constraints omitted from a suggested discovery read.

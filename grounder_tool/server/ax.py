@@ -716,7 +716,15 @@ class AXAdapter(DesktopAdapter):
         if not self.capabilities.get(op):
             raise AdapterError("unsupported", self.capability_notes.get(op, f"AX action {op!r} is not implemented"))
         if op in AX_FILE_OPS:
-            return self._finder_file_op(surface, info, action)
+            try:
+                return self._finder_file_op(surface, info, action)
+            except AdapterError as exc:
+                # A refusal in one native step cannot establish that the whole composite
+                # failed before dispatch. Never instruct the caller to blindly replay it.
+                exc.pre_dispatch = False
+                if exc.code == "invalid_bounds" and not exc.recovery:
+                    exc.recovery = _occlusion_recovery(exc.detail, surface)
+                raise
         element = self._element_for_action(surface, node_id)
         enforce_desktop_safety(
             element,
@@ -955,20 +963,33 @@ class AXAdapter(DesktopAdapter):
             time.sleep(0.15)
             page = self.snapshot(surface)
             items = self._finder_items(page)
-            found = [(name, element) for name, element in ((n, self._finder_match(items, n)) for n, _e in found) if element is not None]
-        for index, (_name, element) in enumerate(found):
-            self._finder_run(surface, info, {"op": "select", **({"additive": True} if index else {})}, element)
+            targets = [(name, self._finder_match(items, name)) for name in names]
+            missing = [name for name, element in targets if element is None]
+            found = [(name, element) for name, element in targets if element is not None]
+        # A previous interrupted selection may already have selected most of the group.
+        # Extend only a positively observed subset. Always select at least one target to
+        # establish input focus before Cmd+C, and recheck the whole group afterward.
+        pending = [element for _, element in found if element.selected is not True]
+        extend = (
+            0 < len(pending) < len(found) and not missing and not extras(items)
+            and all(element.selected is False for element in pending)
+            and all(c.coverage.get("complete") is True for c in page.collections)
+        )
+        for index, element in enumerate(pending if extend else [element for _, element in found]):
+            self._finder_run(surface, info, {"op": "select", **({"additive": True} if extend or index else {})}, element)
         if not found:
             return [], missing
         page = self.snapshot(surface)
         items = self._finder_items(page)
+        if extend and not all(c.coverage.get("complete") is True for c in page.collections):
+            raise AdapterError("action_failed", "Finder selection changed to a partial view before verification")
         stray = extras(items)
         if stray:
             raise AdapterError("action_failed", "other items stayed selected with the requested files: " + ", ".join(stray[:8]))
         selected = []
         for name, _element in found:
             now = self._finder_match(items, name)
-            if now is not None and now.selected is not False:
+            if now is not None and (now.selected is True if extend else now.selected is not False):
                 selected.append(name)
         unselected = [name for name, _e in found if name not in selected]
         return selected, missing + unselected
@@ -1030,7 +1051,7 @@ class AXAdapter(DesktopAdapter):
                     self._finder_run(surface, info, {"op": "type", "text": name, "replace": True, "submit": True})
                     break
                 except AdapterError as exc:
-                    if "focused" not in str(exc.detail) or time.monotonic() >= deadline:
+                    if not exc.pre_dispatch or "focused" not in str(exc.detail) or time.monotonic() >= deadline:
                         raise
             created = self._finder_wait(surface, lambda page: self._finder_match(self._finder_items(page), name) is not None, 3.0)
             report: dict[str, Any] = {"op": op, "name": name, "created": created is not None}
@@ -1054,9 +1075,12 @@ class AXAdapter(DesktopAdapter):
                 time.sleep(0.15)
                 self._finder_enter(surface, info, destination)
                 self._finder_run(surface, info, {"op": "key", "chord": "cmd+option+v" if move else "cmd+v"})
-                arrived = self._finder_wait(
-                    surface, lambda page: all(self._finder_match(self._finder_items(page), n) is not None for n in names), 6.0,
-                )
+
+                def all_present(page: Page) -> bool:
+                    items = self._finder_items(page)
+                    return all(self._finder_match(items, name) is not None for name in names)
+
+                arrived = self._finder_wait(surface, all_present, 6.0)
                 final = arrived or self._last_pages.get(surface)
                 present = self._finder_items(final) if final is not None else {}
                 transferred = [n for n in names if self._finder_match(present, n) is not None]
@@ -1280,7 +1304,12 @@ class AXAdapter(DesktopAdapter):
             with os.fdopen(fd, "wb") as handle:
                 handle.write(png)
             try:
-                proc = subprocess.run([str(binary), ocr_path], capture_output=True, text=True, timeout=10)
+                # Only this child may fall back to fast recognition on a stalled Vision request.
+                # Older helpers ignore the flag and keep the accurate-only path.
+                proc = subprocess.run(
+                    [str(binary), ocr_path], capture_output=True, text=True, timeout=10,
+                    env={**os.environ, "TINY_GROUNDER_INTERACTIVE_OCR": ocr_path},
+                )
             except subprocess.TimeoutExpired as exc:
                 raise AdapterError("timeout", "ocrlines did not finish within 10s") from exc
             if proc.returncode != 0:
@@ -1301,6 +1330,8 @@ class AXAdapter(DesktopAdapter):
             "coordinate_frame": frame,
             "lines": lines[:200],
             "truncated": len(lines) > 200,
+            **({"recognition": "fast", "warning": "Accurate OCR was slow. Fast OCR may miss or misread text."}
+               if isinstance(raw, dict) and raw.get("recognition") == "fast" else {}),
         }
 
     def close(self) -> None:

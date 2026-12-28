@@ -1,0 +1,182 @@
+"""Synthetic broad-search replays; no captured values or live adapters."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from grounder.records import Cell
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.query_api import (
+    QueryRequest, _ranked_search_evidence, compact_query_data,
+)
+from tests.test_server_native_sort import NativeSortAdapter, catalog_page, row
+
+
+def search_page():
+    page = catalog_page(
+        "https://example.test/results?q=ceramic&q=blue&product_list_order=price&product_list_dir=desc",
+        [row("a", "Same title", 30), row("b", "Same title", 20), row("c", "Same title", 10)],
+        sort_value="price", descending_control=False, total=60, pager=False,
+    )
+    collection = page.collections[0]
+    collection.columns.append({"id": "material", "label": "Material"})
+    for item, material in zip(collection.rows, ["steel", "ceramic", "ceramic"]):
+        item.cells.append(Cell("material", material))
+    collection.filter = "source facet: blue"
+    return page
+
+
+def replay(*, detail="compact", where=None, page=None):
+    core = GrounderCore(NativeSortAdapter(page or search_page()))
+    try:
+        out = core.read_rows(
+            "Products", columns=["title", "material", "price"], where=where,
+            sort="-price", limit=1, scope="traverse", detail=detail,
+        )
+        assert "error" not in out, out
+        return out["data"]
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_native_search_prefix_does_not_imply_search_terms_are_row_predicates(detail):
+    data = replay(detail=detail)
+    evidence = data["ranked_search"]
+    assert evidence["where"] == []
+    assert evidence["guarantee"] == "requested_query"
+    if detail == "compact":
+        assert evidence["site_search"] == [["q", "ceramic"], ["q", "blue"]]
+        assert data["scope"]["source_filter"] == "source facet: blue"
+        assert data["coverage"]["native_sort"]["field"] == "price"
+        assert "apply where" in data["coverage"]["definitive_for"]
+    else:
+        assert evidence["source_query"] == [["q", "ceramic"], ["q", "blue"]]
+        assert evidence["source_filter"] == "source facet: blue"
+        assert evidence["source_match"] == "site_defined"
+        assert evidence["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
+        assert evidence["ordering"] == "native"
+        assert evidence["guarantee_scope"] == "source_results_with_explicit_where_only"
+        assert evidence["next_step"]["columns"] == ["title", "price", "material"]
+    assert data["coverage"]["query_sufficient"] is True
+    assert data["coverage"]["complete"] is False
+    assert data["rows"][0][1] == "steel"  # Deliberately irrelevant; never silently filtered.
+
+
+def test_one_corrected_read_preserves_rank_and_uses_explicit_attribute_predicate():
+    data = replay(where=["material", "eq", "ceramic"])
+    evidence = data["ranked_search"]
+    assert evidence["where"] == [{"column": "material", "op": "eq", "value": "ceramic"}]
+    assert data["coverage"]["native_sort"]["direction"] == "desc"
+    assert evidence["guarantee"] == "requested_query"
+    assert data["coverage"]["best_first_definitive"] is True
+    assert data["rows"][0][1] == "ceramic"
+    assert data["rows"][0][2]["value"] == 20
+
+
+def request(**changes):
+    base = QueryRequest("web", "cards-1", None, None, None, None,
+                        [{"column": "price", "direction": "desc"}], 1,
+                        "traverse", None, 1, None)
+    return replace(base, **changes)
+
+
+@pytest.mark.parametrize(
+    "coverage,answerability,expected",
+    [
+        ({"query_sufficient": True, "native_sort": {"field": "price"}},
+         {"definitive": True, "winner_definitive": True}, "requested_query"),
+        ({"best_first_definitive": True, "native_sort": {"field": "price"}},
+         {"definitive": False, "winner_definitive": True}, "first_match"),
+        ({"native_sort": {"field": "price"}, "error_count": 1},
+         {"definitive": False, "winner_definitive": False}, "sample_only"),
+        ({}, {"definitive": False, "winner_definitive": False}, "sample_only"),
+    ],
+)
+def test_guarantee_respects_existing_coverage_proof(coverage, answerability, expected):
+    page = search_page()
+    data = {
+        "coverage": {"seen": 3, "total": 60, "complete": False, **coverage},
+        "answerability": answerability, "filters": [{"column": "material", "op": "eq", "value": "ceramic"}],
+        "sort": [{"key": "price", "direction": "desc", "type": "column"}],
+    }
+    evidence = _ranked_search_evidence(data, page, page.collections[0], request())
+    assert evidence["guarantee"] == expected
+    assert evidence["ordering"] == ("native" if coverage.get("native_sort") else "local")
+    assert evidence["where"] == data["filters"]
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "unranked", "complete", "small", "desktop", "sql", "aggregate", "unknown_total"])
+def test_targeted_scope_does_not_expand_ordinary_receipts(kind):
+    page = search_page()
+    collection = page.collections[0]
+    req = request()
+    data = {"coverage": {"seen": 3, "total": 60, "complete": False},
+            "answerability": {"definitive": False, "winner_definitive": False}}
+    if kind == "ordinary":
+        page.url = "https://example.test/catalog?sort=price"
+        collection.filter = ""
+    elif kind == "unranked":
+        req = replace(req, sort=None)
+    elif kind == "complete":
+        data["coverage"].update(seen=60, complete=True)
+    elif kind == "small":
+        data["coverage"]["total"] = 6
+    elif kind == "desktop":
+        page.url = "ax://window"
+    elif kind == "sql":
+        req = replace(req, sql="select * from rows")
+    elif kind == "aggregate":
+        req = replace(req, measures=[{"op": "max", "column": "price"}])
+    elif kind == "unknown_total":
+        data["coverage"]["total"] = None
+    result = _ranked_search_evidence(data, page, collection, req)
+    assert (result is not None) == (kind == "unknown_total")
+
+
+def test_source_query_is_allowlisted_and_not_split_into_implicit_and_terms():
+    page = search_page()
+    page.url = "https://example.test/results?query=blue+ceramic&token=secret&p=3&sort=price"
+    collection = page.collections[0]
+    collection.filter = ""
+    data = {"coverage": {"seen": 3, "total": 60, "complete": False},
+            "answerability": {"definitive": False, "winner_definitive": False}}
+    evidence = _ranked_search_evidence(data, page, collection, request())
+    assert evidence["source_query"] == [["query", "blue ceramic"]]
+    assert evidence["where"] == []
+    assert "secret" not in json.dumps(evidence)
+    assert "source_filter" not in evidence
+
+
+def test_source_filter_without_recognized_search_parameter_is_retained():
+    page = search_page()
+    page.url = "https://example.test/results?custom=blue"
+    data = {"coverage": {"seen": 3, "total": 60, "complete": False},
+            "scope": {"source_filter": page.collections[0].filter},
+            "answerability": {"definitive": False, "winner_definitive": False}}
+    evidence = _ranked_search_evidence(data, page, page.collections[0], request())
+    assert evidence["source_filter"] == "source facet: blue"
+    assert "source_query" not in evidence
+    assert evidence["where"] == []
+
+
+def test_compact_search_limits_url_echo_and_keeps_source_provenance():
+    page = search_page()
+    page.url += "&q=" + "x" * 300
+    data = replay(page=page)
+    assert data["ranked_search"]["site_search_omitted"]
+    assert "x" * 300 not in json.dumps(data)
+    assert "source_filter" in data["scope"]
+
+
+@pytest.mark.parametrize("where", [None, ["material", "eq", "ceramic"]])
+def test_compact_receipt_is_smaller_than_original_and_preserves_rows_and_proof(where):
+    data = replay(where=where)
+    full = replay(detail="full", where=where)
+    baseline = compact_query_data({key: value for key, value in full.items() if key != "ranked_search"})
+    assert data["rows"] == baseline["rows"]
+    for key in ("complete", "seen", "total", "query_sufficient", "best_first_definitive"):
+        assert data["coverage"].get(key) == baseline["coverage"].get(key)
+    assert len(json.dumps(data)) < len(json.dumps(baseline))

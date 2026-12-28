@@ -659,6 +659,35 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
                 "role": entry.get("role"),
                 "label": receipt_label(str(entry.get("label") or ""), 72),
             })
+            if (
+                state.adapter == "ax" and kind == "element_added" and fresh_ref
+                and element is not None and state.page is page
+                and element.role == entry.get("role")
+                and element.text == entry.get("label", "")
+                and ("context" not in entry or element.context == entry["context"])
+                and element.role in {"textbox", "searchbox", "combobox", "spinbutton", "button",
+                                     "checkbox", "radio", "switch", "tab", "menuitem", "slider"}
+            ):
+                # The post-state control preview may omit a newly opened editor/menu. Its diff
+                # ref is already current: carry the same capabilities/state as a handle so the
+                # next action needs no find. Keep this data-only, without another hint/template.
+                control = _desktop_control_with_state(state, item)
+                for key in ("operations", "value", "checked", "selected", "expanded", "readonly", "parent"):
+                    if key in control:
+                        item[key] = control[key]
+                if element.context:
+                    item["parent"] = receipt_label(element.context, 72)
+                if not element.enabled or not element.in_viewport or element.readonly:
+                    item.pop("operations", None)
+                    if not element.enabled:
+                        item["enabled"] = False
+                    if not element.in_viewport:
+                        item["in_viewport"] = False
+                elif (
+                    element.role in {"textbox", "searchbox", "combobox", "spinbutton"}
+                    and element.value == ""
+                ):
+                    item["empty"] = True
         elif kind in {"dialog_changed", "alert_added", "page_replaced", "page_title_changed", "page_url_changed"}:
             item = {key: entry.get(key) for key in ("type", "before", "after", "text", "title", "url") if entry.get(key) not in (None, "", {}, [])}
         else:
@@ -666,7 +695,10 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
         if item:
             # Nested native editors often emit the same value/text transition through both their container
             # and child field. They are one visible change; keep the first, most structural report only.
-            identity = {key: value for key, value in item.items() if key != "ref"}
+            # Distinct added AX controls can have identical labels and state (e.g. form
+            # fields). Each current ref remains independently actionable, even then.
+            keep_ref = state.adapter == "ax" and kind == "element_added" and item.get("ref")
+            identity = item if keep_ref else {key: value for key, value in item.items() if key != "ref"}
             fingerprint = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str)
             if fingerprint in seen_without_refs:
                 continue

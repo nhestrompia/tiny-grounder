@@ -114,6 +114,15 @@ MUTATION_TRACKER_INIT_JS = r"""
 })();
 """
 
+# One renderer call binds the before-state and request tracking to the same
+# document. Use the same clock as fetch/XHR instrumentation and quiescence.
+BEFORE_INPUT_JS = """() => {
+  const before = (""" + META_JS + """)();
+  const started = performance.timeOrigin + performance.now();
+  if (window.__grounderMutationState) window.__grounderMutationState.inputStartedAt = started;
+  return [before, started];
+}"""
+
 DOM_QUIESCENCE_JS = r"""
 ({ capMs, quietMs, networkCapMs, inputStartedAt }) => new Promise((resolve) => {
   const state = window.__grounderMutationState || { count: 0, last: 0, requests: new Map() };
@@ -829,6 +838,8 @@ class WebAdapter:
         except PlaywrightError as exc:
             raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
         if not probe.get("ok"):
+            if probe.get("reason") == "the backing DOM node is gone":
+                raise AdapterError("stale_ref", probe["reason"])
             raise AdapterError("not_actionable", probe.get("reason") or "the target is not clickable")
         return probe
 
@@ -910,11 +921,11 @@ class WebAdapter:
         for index, item in enumerate(fields):
             node = str(item.get("node_id") or "")
             state = self.resolve(surface, node)
-            handle = self._element_handle(page, node)
-            if state is None or handle is None:
-                raise AdapterError("stale_ref", f"fill field {index} backing node is gone after dispatch began")
-            self._enforce_safety(state, str(item.get("op")))
             op = item.get("op")
+            handle = self._element_handle(page, node) if op != "type" else None
+            if state is None or (op != "type" and handle is None):
+                raise AdapterError("stale_ref", f"fill field {index} backing node is gone after dispatch began")
+            self._enforce_safety(state, str(op))
             if op == "type":
                 if not state.get("is_text"):
                     raise AdapterError("wrong_role", f"fill field {index} ({state.get('text')!r}) is not editable text")
@@ -1000,7 +1011,7 @@ class WebAdapter:
         page = self._page(surface)
         self._input_generations[surface] = self._input_generations.get(surface, 0) + 1
         op = action.get("op")
-        before = self.meta(surface)
+        before, input_started = self._guard(lambda: page.evaluate(BEFORE_INPUT_JS))
         field_receipts: list[dict[str, Any]] = []
 
         def perform() -> None:
@@ -1032,9 +1043,12 @@ class WebAdapter:
             state = self.resolve(surface, node_id)
             if state is None:
                 raise AdapterError("stale_ref", "the backing DOM node is gone")
-            handle = self._element_handle(page, node_id)
-            if handle is None:
-                raise AdapterError("stale_ref", "the backing DOM node is gone")
+            # Click, hover and type re-resolve and hit-test the node in _probe_click.
+            # Only operations that use a Playwright ElementHandle need to allocate one.
+            if op not in {"click", "type", "hover", "scroll"}:
+                handle = self._element_handle(page, node_id)
+                if handle is None:
+                    raise AdapterError("stale_ref", "the backing DOM node is gone")
             self._enforce_safety(state, str(op))
             if op == "click":
                 probe = self._probe_click(page, node_id)
@@ -1069,14 +1083,6 @@ class WebAdapter:
             else:
                 raise AdapterError("unsupported", f"unsupported web action {op!r}")
 
-        input_started = time.time() * 1000
-        try:
-            page.evaluate(
-                "(value) => { if (window.__grounderMutationState) window.__grounderMutationState.inputStartedAt = value; }",
-                input_started,
-            )
-        except PlaywrightError:
-            pass
         # "ended" marks a navigation that will never commit, such as a download, a 204 or an aborted request.
         navigation = {"requested": False, "committed": False, "ended": False}
 

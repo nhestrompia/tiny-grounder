@@ -907,7 +907,9 @@ def _input_click_control(control: Any, window: Any = None, additive: bool = Fals
         center = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
         if window is not None and not _control_lives_in_popup(control) and not _point_in_owned_popup(window, center):
             try:
-                activate_uia_window(window)
+                handle = _window_handle(window)
+                if not handle or foreground_window_handle() != handle or window_from_point_ancestor(center) != handle:
+                    activate_uia_window(window)
             except Exception:
                 pass
         if button != "left" or clicks != 1:
@@ -2442,6 +2444,20 @@ def _send_unicode_text(text: str) -> None:
         time.sleep(0.02)
 
 
+def _focus_control_for_input(window: Any, control: Any) -> None:
+    """Avoid SetFocus only when this exact live element already owns foreground input."""
+    try:
+        handle = _window_handle(window)
+        if handle and foreground_window_handle() == handle:
+            focused = control.element_info.element.CurrentHasKeyboardFocus
+            if focused is True or (type(focused) is int and focused in (1, -1)):
+                return
+    except Exception:
+        pass
+    # Missing/stale state is not evidence. Preserve the caller's existing exception policy.
+    control.set_focus()
+
+
 def _type_text_with_input(window: Any, control: Any | None, text: str, replace: bool, submit: bool) -> dict[str, Any]:
     """Type through the keyboard so applications observe real edit input rather than a UIA value write.
 
@@ -2453,7 +2469,7 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     try:
         if control is not None:
             try:
-                control.set_focus()
+                _focus_control_for_input(window, control)
             except Exception:
                 pass
         handle = _window_handle(window)
@@ -3989,7 +4005,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             _send_key_sequence(window, keys, vk_packet=False)
             return {"method": "SendInput", "modal_input": {"surface": f"uia-{modal[0]}", "title": modal[1][:100]}}
         if control is not None:
-            control.set_focus()
+            _focus_control_for_input(window, control)
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
             try:

@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.pager import pager_next, pager_prev
@@ -296,6 +296,58 @@ def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[
     return out
 
 
+def _ranked_search_evidence(
+    data: dict[str, Any], page: Page, collection: Collection, request: QueryRequest,
+) -> dict[str, Any] | None:
+    """Separate a broad source search from predicates actually checked by this query.
+
+    Search parameters describe the source, not an implicit AND over row titles. Keep
+    repeated parameters and their site-defined semantics; never turn them into where.
+    """
+    if not request.sort or request.sql is not None or request.measures or request.group_by or data["coverage"].get("complete"):
+        return None
+    source = urlparse(page.url)
+    if source.scheme not in {"http", "https"}:
+        return None
+    source_query = [
+        [key, value] for key, value in parse_qsl(source.query)
+        if key.casefold() in {"q", "query", "search", "search_query", "term", "keyword", "keywords"}
+    ]
+    scope = data.get("scope") or {}
+    source_filter = scope.get("source_filter")
+    if not source_query and not source_filter:
+        return None
+    coverage = data["coverage"]
+    total, seen = coverage.get("total"), coverage.get("seen")
+    broad = (
+        isinstance(total, int) and isinstance(seen, int) and total > 0 and seen / total < 0.25
+    ) or (total is None and not coverage.get("complete"))
+    if not broad:
+        return None
+    answerability = data["answerability"]
+    guarantee = "requested_query" if answerability["definitive"] else (
+        "first_match" if answerability["winner_definitive"] else "sample_only"
+    )
+    evidence = {
+        "source_match": "site_defined",
+        "where": data.get("filters") or [],
+        "sort": data.get("sort") or [],
+        "ordering": "native" if coverage.get("native_sort") else "local",
+        "guarantee": guarantee,
+        "guarantee_scope": "source_results_with_explicit_where_only",
+        "next_step": {
+            "action": "verify_required_attributes_or_set_where",
+            "columns": [column["id"] for column in collection.columns],
+            "preserve": ["sort", "source_query", "source_filter"],
+        },
+    }
+    if source_query:
+        evidence["source_query"] = source_query
+    if source_filter:
+        evidence["source_filter"] = source_filter
+    return evidence
+
+
 def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: dict[str, Any] | None = None) -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
     full_coverage = dict(data.get("coverage") or {})
@@ -304,6 +356,25 @@ def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: di
     for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_coverage", "linked_note", "duplicate_rows", "source_url"):
         if _present(data.get(key)):
             compact[key] = data[key]
+    if search := data.get("ranked_search"):
+        # The source filter, sort and visible columns already accompany the rows.
+        # Keep the actual predicates separate from the site's relevance ranking.
+        ranked = {"guarantee": search["guarantee"], "where": search["where"]}
+        if "source_query" in search:
+            pairs = search["source_query"]
+            if len(pairs) <= 4 and sum(len(value) for _, value in pairs) <= 120:
+                ranked["site_search"] = pairs
+            else:
+                ranked["site_search_omitted"] = True
+        if not coverage.get("definitive_for") or ranked["where"]:
+            ranked["scope"] = "Site results only. Use where for required attributes."
+        compact["ranked_search"] = ranked
+        if isinstance(coverage.get("native_sort"), dict):
+            # URL implementation details remain available with detail=full.
+            coverage["native_sort"] = {
+                k: v for k, v in coverage["native_sort"].items()
+                if k not in {"option_value", "order_parameter", "direction_parameter", "reason"}
+            }
     source = data.get("source_collection") if isinstance(data.get("source_collection"), dict) else {}
     collection = data.get("collection") or source.get("id")
     if _present(collection):
@@ -1842,6 +1913,9 @@ class QueryOperationsMixin:
         data["scope"]["requested"] = request.scope
         data["scope"]["max_pages"] = request.max_pages
         data["scope"]["traverse_row_limit"] = DEFAULT_TRAVERSE_ROW_LIMIT
+        ranked_search = _ranked_search_evidence(data, page, merged, request)
+        if ranked_search is not None:
+            data["ranked_search"] = ranked_search
         data["population"] = population_info(merged, result, traversal)
         duplicate_rows = _duplicate_row_groups(result.rows)
         if duplicate_rows:

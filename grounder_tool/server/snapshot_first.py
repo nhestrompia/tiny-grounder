@@ -1739,17 +1739,31 @@ class SnapshotOperationsMixin:
             normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
         return out, normalized
 
-    def _merge_read_rows_notes(self, out: dict[str, Any], normalized: dict[str, Any]) -> None:
-        combined = [*out["data"].get("interpreted_as", []), *normalized.get("interpreted_as", [])]
+    def _merge_read_rows_notes(self, out: dict[str, Any], normalized: dict[str, Any], *, compact: bool) -> None:
+        data = out["data"]
+        combined = [*data.get("interpreted_as", []), *normalized.get("interpreted_as", [])]
+        # An exact "-price" sort is already explicit in a native ranking. Keep
+        # aliases, changed semantics and all full-detail diagnostics.
+        native = (data.get("coverage") or {}).get("native_sort")
+        sort_echo = None
+        if compact and data.get("ranked_search") and isinstance(native, dict):
+            field, direction = native.get("field"), native.get("direction")
+            if field and direction in {"asc", "desc"}:
+                sort_echo = ("-" if direction == "desc" else "") + field
         deduped = []
         seen = set()
         for note in combined:
+            if (sort_echo and note.get("field") == "sort" and note.get("given") == sort_echo
+                    and note.get("interpreted_as") == [{"column": field, "direction": direction}]):
+                continue
             key = json.dumps(note, sort_keys=True, default=str)
             if key not in seen:
                 seen.add(key)
                 deduped.append(note)
         if deduped:
-            out["data"]["interpreted_as"] = deduped
+            data["interpreted_as"] = deduped
+        elif combined:
+            data.pop("interpreted_as", None)
 
     def read_rows(
         self,
@@ -1845,7 +1859,7 @@ class SnapshotOperationsMixin:
                 out["normalized_plan"] = normalized
             else:
                 out["kind"] = "read_rows"
-                self._merge_read_rows_notes(out, normalized)
+                self._merge_read_rows_notes(out, normalized, compact=detail_value == "compact")
                 if state.adapter == "uia" and isinstance(out.get("data"), dict):
                     out["data"] = compact_uia_read_rows(out["data"])
             if state.adapter == "uia":
