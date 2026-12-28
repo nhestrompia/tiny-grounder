@@ -384,7 +384,7 @@ class SnapshotOperationsMixin:
         arguments = {"surface": surface, "text": text, "root": root, "budget": budget}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(probe, impl, tool="snapshot", arguments=arguments)
+        return self._call_read(probe, impl, tool="snapshot", arguments=arguments)
 
 
     def _snapshot_from_page(self, state: SurfaceState, page: Any, *, text: str | None = None, root: str | None = None, budget: int | None = None) -> dict[str, Any]:
@@ -1311,7 +1311,7 @@ class SnapshotOperationsMixin:
         arguments = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(probe, impl, tool="find", arguments=arguments)
+        return self._call_read(probe, impl, tool="find", arguments=arguments)
 
     # ---- inferred-ref act --------------------------------------------------------------
 
@@ -1572,13 +1572,16 @@ class SnapshotOperationsMixin:
             if isinstance(action, dict):
                 if str(action.get("op") or action.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr", "wait"}:
                     try:
-                        target = self._resolve_surface(action.get("surface"), read_only=True, attach_frontmost=True)
+                        target = self._resolve_surface(
+                            self._batch_surface_hint(action), read_only=True, attach_frontmost=True,
+                            platform=validated_platform, remember_selection=False,
+                        )
                     except ServerError:
                         if any(getattr(adapter, "name", "") == "uia" for adapter in self.adapters.values()):
                             raise
                         target = None
                     if target is not None and target.adapter == "uia":
-                        return self._act_batch([action], detail=detail)
+                        return self._act_batch([action], detail=detail, platform=validated_platform)
                 if str(action.get("op") or "").casefold() == "expand" and not action.get("ref"):
                     label = str(action.get("name") or action.get("label") or action.get("text") or "").strip()
                     if label:

@@ -482,6 +482,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         })
         return ServerError(error.code, error.detail, recovery)
 
+    def _call_read(self, surface: str, fn, *, tool: str, arguments: dict[str, Any]):
+        """A failed observation cannot authorize a later unqualified keypress.
+
+        Snapshot, find and visual reads may fail after resolving a window. Keep
+        their normal selection on success. On failure retain only a previous
+        target whose state still exists, including certified window migration.
+        """
+        previous = self.states.get(getattr(self, "_last_resolved_surface_id", None))
+        result = self._call(surface, fn, tool=tool, arguments=arguments)
+        if isinstance(result, dict) and "error" in result:
+            self._last_resolved_surface_id = (
+                previous.id if previous is not None and self.states.get(previous.id) is previous else None
+            )
+        return result
+
     def _call(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
         try:
             return fn()
@@ -1014,7 +1029,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         arguments = {"surface": surface, "ref": ref, "inline": inline}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(str(surface or ""), impl, tool="screenshot", arguments=arguments)
+        return self._call_read(str(surface or ""), impl, tool="screenshot", arguments=arguments)
 
     def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280, platform: str | None = None):
         """Capture and compress one visual read for MCP ImageContent.
@@ -1092,7 +1107,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         arguments = {"surface": surface, "ref": ref, "max_side": max_side}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(
+        return self._call_read(
             str(surface or ""), impl, tool="screenshot",
             arguments=arguments,
         )
@@ -1118,7 +1133,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         arguments = {"surface": surface, "ref": ref}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(str(surface or ""), impl, tool="ocr", arguments=arguments)
+        return self._call_read(str(surface or ""), impl, tool="ocr", arguments=arguments)
 
     # ---- actions ----------------------------------------------------------------------
 

@@ -19,6 +19,8 @@ from grounder_tool.server.refs import (
 from grounder_tool.server.snapshot import validate_snapshot_budget
 from grounder_tool.server.visual import validate_mcp_max_side
 
+_READ_OPS = frozenset({"snapshot", "find", "screenshot", "ocr"})
+
 
 @dataclass(frozen=True, slots=True)
 class BatchSnapshot:
@@ -82,28 +84,35 @@ class DesktopBatchReadsMixin:
         """Inspect existing surfaces without attaching a window or changing the mutation target."""
         return self._resolve_surface(surface, read_only=True, platform=platform, remember_selection=False)
 
-    def _batch_read_adapter(self, actions: list[dict[str, Any]], platform: str | None = None) -> str | None:
-        """Resolve a batch's starting adapter without dispatching a step."""
-        if not actions:
-            return None
-        first = actions[0]
+    def _batch_surface_hint(self, first: dict[str, Any]) -> str | None:
+        """A concrete surface takes priority. A qualified ref overrides a focus alias."""
         hint = first.get("surface")
-        # Match _batch_step_route's canonicalization, including nested/scalar click
-        # aliases. Wait, read and row shorthand may not yet be canonical actions.
-        payload = {key: value for key, value in first.items() if key not in {"surface", "revision"}}
-        try:
-            action = normalise_action(payload, allow_focused_type=True)
-        except ServerError:
-            action = first
+        if hint not in (None, "current", "active"):
+            return str(hint)
+        # Match _batch_step_route's canonicalization, including nested/scalar click aliases.
+        action = first
+        op = _operation(first)
+        if op not in _READ_OPS and op != "wait":
+            payload = {key: value for key, value in first.items() if key not in {"surface", "revision"}}
+            try:
+                action = normalise_action(payload, allow_focused_type=True)
+            except ServerError:
+                # Row shorthand cannot be expanded until the surface is known.
+                pass
         ref = action.get("ref")
         if not isinstance(ref, str):
             fields = action.get("fields") if isinstance(action.get("fields"), list) else []
             ref = next((item.get("ref") for item in fields if isinstance(item, dict) and isinstance(item.get("ref"), str)), None)
+        if isinstance(ref, str) and (SHORT_UIA_REF_RE.fullmatch(ref) or REF_RE.fullmatch(ref)):
+            return self._action_ref_surface(ref)
+        return hint
+
+    def _batch_read_adapter(self, actions: list[dict[str, Any]], platform: str | None = None) -> str | None:
+        """Resolve a batch's starting adapter without dispatching a step."""
+        if not actions:
+            return None
         try:
-            if isinstance(ref, str) and hint in (None, "current", "active"):
-                if SHORT_UIA_REF_RE.fullmatch(ref) or REF_RE.fullmatch(ref):
-                    hint = self._action_ref_surface(ref)
-            return self._probe_batch_surface(str(hint) if hint else None, platform).adapter
+            return self._probe_batch_surface(self._batch_surface_hint(actions[0]), platform).adapter
         except ServerError:
             return None
 
@@ -116,7 +125,8 @@ class DesktopBatchReadsMixin:
             if COMPACT_REF_RE.fullmatch(ref) and not REF_RE.fullmatch(ref):
                 ref = expand_ref(ref, self._probe_batch_surface(surface).id)
             target, revision, node = parse_ref(ref)
-        state = self._probe_batch_surface(surface or target)
+        # Match _visual_target: only a concrete surface can contradict a qualified ref.
+        state = self._probe_batch_surface(target if surface in (None, "current", "active") else surface)
         if state.id != target:
             raise ServerError("invalid_argument", "read ref and surface must target the same surface")
         if identity is not None:
@@ -134,7 +144,7 @@ class DesktopBatchReadsMixin:
         """Validate a desktop batch's optional read before the first write, including its target."""
         reads = [
             (index, op) for index, item in enumerate(actions)
-            if (op := _operation(item)) in {"snapshot", "find", "screenshot", "ocr"}
+            if (op := _operation(item)) in _READ_OPS
         ]
         if not reads:
             return None
@@ -208,7 +218,7 @@ class DesktopBatchReadsMixin:
         opened: list[dict[str, Any]], platform: str | None, snapshot: BatchSnapshot | None,
     ) -> dict[str, Any]:
         """Keep write outcomes intact on read failure. Image bytes stay outside JSON."""
-        result = self._call(
+        result = self._call_read(
             surface, lambda: self._run_batch_read(read, surface, opened, platform, snapshot),
             tool="act_read", arguments=read,
         )
