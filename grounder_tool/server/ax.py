@@ -265,6 +265,9 @@ class AXAdapter(DesktopAdapter):
         # The walk generation currently held by the persistent helper. A dump for one surface evicts
         # every other surface's generation, so cached_action_available compares against this value.
         self._active_walk = ""
+        # A local sequence orders observations even with a coarse clock or a
+        # walkless helper reply. Native target validation still uses _active_walk.
+        self.walk_generation = 0
         self.dumper = dumper if dumper is not None else partial(
             dump_page, binary=axdump_binary, runner=self._helper_run_capture,
             manual_accessibility=manual_accessibility,
@@ -610,7 +613,7 @@ class AXAdapter(DesktopAdapter):
         def app_ready() -> bool:
             nonlocal last_error
             try:
-                self.dumper(app=app)
+                self._walk(app=app)
                 return True
             except Exception as exc:  # app launch is asynchronous; keep the concrete error for the final message
                 last_error = exc
@@ -621,6 +624,11 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("open_failed", f"{app!r} did not become observable: {detail}")
         return self._register(app)
 
+    def _walk(self, **kwargs: Any) -> Page:
+        # Even a failed or uncommitted walk may displace the helper's last tree.
+        self.walk_generation += 1
+        return self.dumper(**kwargs)
+
     def snapshot(self, surface: str) -> Page:
         info = self._surfaces.get(surface)
         if info is None:
@@ -630,7 +638,7 @@ class AXAdapter(DesktopAdapter):
             kwargs["window_title"] = str(info["window_title"])
         self._take_helper_cache()
         try:
-            page = self.dumper(**kwargs)
+            page = self._walk(**kwargs)
         except AxdumpError as exc:
             # A failed dump exports no generation; any previously recorded walk is unverifiable now.
             self._active_walk = ""

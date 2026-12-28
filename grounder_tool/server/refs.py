@@ -268,7 +268,7 @@ class SurfaceState:
     # before grinding an attempt away against them.
     extraction_ms_worst: float = 0.0
     uia_ref_registry: UIARefRegistry | None = field(default=None, repr=False)
-    # Sequence of this surface's last committed AX walk, across all surfaces in the core.
+    # Adapter walk that supplied the committed AX page. Direct commits have no walk evidence.
     ax_walk_generation: int = 0
 
 
@@ -428,6 +428,7 @@ def commit_page(state: SurfaceState, page: Page) -> bool:
     if bump:
         state.revision += 1
         state.fingerprint = fingerprint
+    state.ax_walk_generation = 0
     state.page = page
     refs: dict[str, Element] = {}
     for element in page.elements:

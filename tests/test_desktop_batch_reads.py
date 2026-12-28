@@ -508,7 +508,10 @@ def test_batch_snapshot_requires_successful_observation_after_start(ax_batch, ac
     assert BatchSnapshot.capture(state, state.page, 10, actions, error) is None
 
 
-def test_intervening_ax_walk_invalidates_batch_reuse_even_on_one_clock_tick(ax_batch, monkeypatch):
+@pytest.mark.parametrize("event", ["committed", "uncommitted", "direct", "failed", "recommit", "cache_hit"])
+def test_intervening_ax_walk_invalidates_batch_reuse_even_on_one_clock_tick(ax_batch, monkeypatch, event):
+    from grounder_tool.server.refs import commit_page
+
     core, adapter, surface, state, dumps, calls = ax_batch
     other = adapter.open_target("app", "Other")
     core._sync_surfaces()
@@ -517,14 +520,31 @@ def test_intervening_ax_walk_invalidates_batch_reuse_even_on_one_clock_tick(ax_b
 
     def discover(*args, **kwargs):
         state.last_dispatch_at = state.extracted_at - 10
-        core._extract(core.states[other], allow_cache=False)
+        if event == "direct":
+            adapter.snapshot(other)
+        elif event == "failed":
+            def unavailable(**kwargs):
+                raise AdapterError("unavailable", "no tree")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(adapter, "dumper", unavailable)
+                with pytest.raises(AdapterError, match="no tree"):
+                    adapter.snapshot(other)
+        elif event == "recommit":
+            commit_page(state, state.page)
+        elif event == "cache_hit":
+            assert core._extract(state) is state.page
+        else:
+            core._extract(core.states[other], allow_cache=False, commit=event == "committed")
         return []
 
     monkeypatch.setattr(core, "windows_opened_since", discover)
     result = core.act([click(surface, state), {"op": "snapshot"}])
     assert result["data"]["then"]["surface"] == surface
     assert len(calls) == 1
-    assert dumps["count"] == 3  # post-action, intervening surface, original surface again
+    expected = {"failed": 2, "recommit": 2, "cache_hit": 1}
+    assert dumps["count"] == expected.get(event, 3)
+    assert state.ax_walk_generation == adapter.walk_generation
     assert state.ax_walk_generation > core.states[other].ax_walk_generation
 
 
@@ -564,3 +584,30 @@ def test_window_discovery_rechecks_snapshot_evidence_before_reuse(ax_batch, monk
     ref = read["data"]["other_controls"][0]["ref"]
     assert "error" not in core.act({"op": "click", "ref": ref})
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("foreground", [("uia-1",), (), ("uia-2",), ("uia-2", "uia-3")])
+def test_trailing_read_only_follows_an_unambiguous_active_arrival(foreground):
+    from tests.test_server_action_batch import base_elements, make_page
+
+    core, adapter = _uia_batch_core()
+    adapter._surfaces = {"uia-1": {"pid": 42}}
+    adapter.list_surfaces = lambda: [
+        {"id": sid, "kind": "desktop.window", "title": sid, "pid": 42,
+         "active": sid in (foreground if adapter.dispatched else ("uia-1",))}
+        for sid in adapter.pages
+    ]
+
+    def open_windows(*_args):
+        adapter.pages.update({"uia-2": make_page(base_elements()), "uia-3": make_page(base_elements())})
+
+    adapter.effect = open_windows
+    try:
+        state = core.states["uia-1"]
+        action = {"op": "click", "ref": ref_for_element(state, state.page.elements[0])}
+        data = core.act([action, {"op": "snapshot"}])["data"]
+        assert [item["surface"] for item in data["windows_opened"]] == ["uia-2", "uia-3"]
+        assert data["then"]["surface"] == ("uia-2" if foreground == ("uia-2",) else "uia-1")
+        assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
+    finally:
+        core.close()

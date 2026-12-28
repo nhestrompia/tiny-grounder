@@ -64,19 +64,19 @@ def _operation(item: dict[str, Any]) -> str:
 def read_surface(
     explicit: str | None, batch_surface: str, opened: list[dict[str, Any]], states: dict[str, SurfaceState],
 ) -> str | None:
-    """Prefer an explicit surface or crop owner, then an active registered desktop arrival."""
+    """Only a uniquely active desktop arrival may override the implicit batch target."""
     if explicit:
         return explicit
-    surface = batch_surface or None
+    active = set()
     for item in opened or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("active") is not True:
             continue
         target = states.get(str(item.get("surface") or item.get("id") or ""))
         if target is not None and target.adapter in {"ax", "uia"}:
-            surface = target.id
-            if item.get("active") is True:
-                break
-    return surface
+            active.add(target.id)
+    if len(active) == 1:
+        return next(iter(active))
+    return batch_surface or None
 
 
 class DesktopBatchReadsMixin:
@@ -206,7 +206,8 @@ class DesktopBatchReadsMixin:
         if state.adapter not in {"ax", "uia"}:
             raise ServerError("wrong_surface", "desktop batch reads require a desktop surface")
         if read["op"] == "snapshot":
-            if snapshot is not None and snapshot.matches(state, self._ax_walk_generation) and self._ax_page_settled(state):
+            if (snapshot is not None and snapshot.matches(state, getattr(self._adapter(state), "walk_generation", 0))
+                    and self._ax_page_settled(state)):
                 return self._snapshot_from_page(state, snapshot.page, budget=read.get("budget"))
             return self.snapshot(surface=state.id, budget=read.get("budget"))
         if read["op"] == "find":

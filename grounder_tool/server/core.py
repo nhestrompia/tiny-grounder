@@ -193,7 +193,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         self.relevance_oracle = relevance_oracle
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
-        self._ax_walk_generation = 0
         self._uia_ref_registry = UIARefRegistry()
         self._last_context_menu_ref: dict[str, str] = {}
         self._recent_surface: str | None = None
@@ -753,10 +752,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             state.extracted_at_mutation = state.mutations
             state.extracted_at = time.monotonic()
             if state.adapter == "ax":
-                # Elapsed time measures settling. A sequence proves walk ordering
-                # even if the operating system reports the same tick twice.
-                self._ax_walk_generation += 1
-                state.ax_walk_generation = self._ax_walk_generation
+                state.ax_walk_generation = getattr(adapter, "walk_generation", 0)
             self._detail_navigation.observe_collection(page)
             remember_collection_aliases(state, page)
             navigation_generation = getattr(adapter, "navigation_generation", None)
@@ -3327,7 +3323,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         diff_complete = True
         deferred_extract = False
         final_extraction_error: dict[str, str] | None = None
-        initial_ax_walk = self._ax_walk_generation
+        initial_ax_walk = getattr(self.adapters.get("ax"), "walk_generation", 0)
 
         try:
             sync_out = self._sync_surfaces()
