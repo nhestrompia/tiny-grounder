@@ -59,7 +59,7 @@ def request(args, stdio):
     if "--act" not in args:
         if config.get("loading"):
             index = len((root / "requests.jsonl").read_text().splitlines())
-            label = "Loading…" if index == 1 else "Loaded control"
+            label = "Loading…" if index <= config["loading"] else "Loaded control"
             dump["elements"][0].update(text=label, visible_text=label)
             return {"ok": True, "result": dump, "cache": {"walk": f"walk-{index}"}}
         return {"ok": True, "result": dump} if stdio else dump
@@ -210,10 +210,10 @@ def test_silent_or_partial_failure_returns_unknown_without_replay(monkeypatch, w
         core.close()
 
 
-@pytest.mark.parametrize("stability", ["quick", "standard"])
-def test_open_never_commits_a_transient_readiness_tree_as_the_settled_page(wire, stability):
+@pytest.mark.parametrize("stability,walks", [("quick", 3), ("standard", 4)])
+def test_open_samples_past_a_transient_post_readiness_tree(wire, stability, walks):
     configure, requests = wire
-    binary = configure(loading=True)
+    binary = configure(loading=2)
 
     def dumper(**kwargs):
         return dump_page(**kwargs, binary=binary, runner=adapter._helper_run_capture)
@@ -221,12 +221,14 @@ def test_open_never_commits_a_transient_readiness_tree_as_the_settled_page(wire,
     adapter = AXAdapter(opener=lambda app: None, dumper=dumper, axdump_binary=binary)
     core = GrounderCore(adapter)
     try:
-        state, _ = core._open_explicit_state({"app": "Fixture"}, "current", stability)
+        opened = core.open({"app": "Fixture"}, stability=stability)
+        assert "error" not in opened, opened
+        state = core.states[opened["surface"]]
         assert state.page.elements[0].text == "Loaded control"
-        assert adapter._surfaces[state.id]["cache_walk"] == "walk-2"
+        assert adapter._surfaces[state.id]["cache_walk"] == f"walk-{walks}"
         assert adapter.cached_action_available(state.id, "ax1")
         assert "error" not in core.snapshot(surface=state.id)
-        assert adapter._surfaces[state.id]["cache_walk"] == "walk-3"
+        assert adapter._surfaces[state.id]["cache_walk"] == f"walk-{walks + 1}"
         assert len({request["pid"] for request in requests()}) == 1
     finally:
         core.close()

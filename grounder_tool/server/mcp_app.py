@@ -100,7 +100,7 @@ SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window as an image; 
 DESKTOP_SCREENSHOT_DESCRIPTION = "Capture image for visual layout/errors; act receipts carry state. ref crops one element."
 MIXED_SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window; ref crops one element. Full desktop window reads can authorize gated coordinates."
 OPEN_DESCRIPTION = "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."
-READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. Resume bounded scope='traverse' scans with coverage_guidance.next_call. row_links expose detail hrefs/next_call."
+READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."
 RUN_DESCRIPTION = "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows('Orders',{scope:'traverse',linked:'item'}) uses the read_rows linked scan, including cursor/coverage."
 MACOS_DESKTOP_OPEN_DESCRIPTION = "Open one native app or listed App::window target by exact name; never a URL, file path or document. Example: open({'app':'TextEdit'})"
 WINDOWS_DESKTOP_OPEN_DESCRIPTION = "Open one native app by exact name, a listed window/surface target, or {'document': path}; never a URL."

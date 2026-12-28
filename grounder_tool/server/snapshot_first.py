@@ -507,8 +507,10 @@ class SnapshotOperationsMixin:
                     return latest
             return latest
         pre_open_fingerprint = state.fingerprint
-        latest = self._extract(state)
-        last_fingerprint = fingerprint_page(latest)
+        # AX may finish loading a window or change the frontmost document without a
+        # dispatched mutation. Comparing a cached page to itself cannot prove stability.
+        latest = self._extract(state, allow_cache=state.adapter != "ax")
+        last_fingerprint = state.fingerprint
         if pre_open_fingerprint and last_fingerprint == pre_open_fingerprint:
             # Re-opening a surface this server already observed, and activation changed nothing: the
             # content is definitionally settled, so the re-read loop below would only spend 0.25s+ and
@@ -522,8 +524,8 @@ class SnapshotOperationsMixin:
             elapsed = time.monotonic() - started
             if elapsed < 0.25:
                 return None
-            latest = self._extract(state)
-            fingerprint = fingerprint_page(latest)
+            latest = self._extract(state, allow_cache=state.adapter != "ax")
+            fingerprint = state.fingerprint
             # The content floor is one element, not five: tiny utility windows (a bare sticky note
             # is close/zoom/collapse plus one text area) never reach five, so their opens always
             # burned the full cap even though the tree was stable from the start. Fingerprint
@@ -538,10 +540,9 @@ class SnapshotOperationsMixin:
         """Take one short stability sample for scripted explicit URL opens without a three-second receipt wait."""
         if getattr(self._adapter(state), "settled_after_open", False):
             return self._extract(state)
-        first = self._extract(state)
+        self._extract(state)
         time.sleep(0.1)
-        latest = self._extract(state)
-        return latest if fingerprint_page(latest) == fingerprint_page(first) else latest
+        return self._extract(state, allow_cache=state.adapter != "ax")
 
     # ---- open ------------------------------------------------------------------------
 

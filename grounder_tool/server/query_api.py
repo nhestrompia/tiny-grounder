@@ -333,7 +333,9 @@ def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: di
             coverage["end_evidence"] = evidence[:180]
         if error_count:
             coverage["error_count"] = error_count
-        if data.get("continuation"):
+        if (data.get("coverage_guidance") or {}).get("next_call"):
+            action = "for complete coverage, copy coverage_guidance.next_call"
+        elif data.get("continuation"):
             action = "resume the top-level next cursor only if complete coverage is required"
         elif coverage.get("stop_reason") == "static_fetch_incomplete" and static_index.get("stalled_reads"):
             action = "after the timeout clears, retry the same read without a cursor to fill the gap"
