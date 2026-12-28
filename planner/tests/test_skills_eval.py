@@ -157,3 +157,24 @@ def test_run_items_is_resumable_and_sends_the_grammar(tmp_path):
     assert sent[0]["temperature"] == 0.0 and sent[0]["thinking_budget_tokens"] == 0
     rows = se.load_jsonl(out)
     assert rows[-1]["generated_tokens"] == 8 and rows[-1]["decode_ms"] == 40.0
+
+
+def test_error_classes():
+    rd = item("read_value", {"query": "port"}, kind="read")
+    assert se.error_class(rd, se.score_one(rd, '{"skill":"finish","args":{"status":"completed","answer":null}}')) == "premature_finish"
+    assert se.error_class(rd, se.score_one(rd, '{"skill":"read_rows","args":{}}')) == "wrong_skill"
+    ck = item("click", {"target": "Save changes"})
+    assert se.error_class(ck, se.score_one(ck, '{"skill":"click","args":{"target":"Cancel"}}')) == "wrong_target"
+    ty = item("type_into", {"target": "Name:", "text": "beta.txt"})
+    assert se.error_class(ty, se.score_one(ty, '{"skill":"type_into","args":{"target":"Name:","text":"b"}}')) == "wrong_text"
+    fin = item("finish", {"status": "completed"}, kind="completed")
+    assert se.error_class(fin, se.score_one(fin, '{"skill":"save","args":{}}')) == "missed_finish"
+
+
+def test_gave_up_terminal_is_not_gold(tmp_path):
+    runs = tmp_path / "runs"
+    write_trace(runs, "gave-up", True, [
+        *step(1, {"skill": "report_blocked", "args": {"reason": "The call budget of 50 was used up; task not finished."}},
+              [ev("skill", skill="report_blocked", ok=True, verified=None), ev("done", ok=True)])])
+    items, _, _ = se.build([("h", "mac", runs)], se.Splits(splits_file(tmp_path, {"gave-up": "dev"})))
+    assert items == []

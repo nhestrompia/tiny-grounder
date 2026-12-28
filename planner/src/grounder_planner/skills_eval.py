@@ -15,7 +15,8 @@ Three steps, all offline (recorded traces in, a llama-server on this host, no VM
 
 Gold steps also drop: a decision the planner refused (invalid, repeat, finish refused), an act that ran but did not
 verify, and a verified act that the same run later redid on the same target with other arguments (it turned out
-wrong). Splits come from ``configs/planner-splits.json``; tasks whose data rights are ``research_only`` are skipped.
+wrong), and a terminal skill whose reason says the run gave up (call budget used up, task not finished) even
+though the checker passed. Splits come from ``configs/planner-splits.json``; tasks whose data rights are ``research_only`` are skipped.
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ DEFAULTS = {("read_rows", "mode"): "contains", ("shortcut", "times"): 1, ("type_
             ("type_into", "submit"): False, ("find_and_select", "search"): False, ("replace_text", "every"): False,
             ("append_text", "new_line"): True, ("copy_text", "new_item"): True, ("toggle", "checked"): True}
 STATE_LINE = re.compile(r'^\s*-\s+(?P<role>[\w ]+?)\s+"(?P<label>(?:[^"\\]|\\.)*)"')
+GAVE_UP = re.compile(r"\bcall budget\b|\b(?:not|un)\s*finished\b|ran out", re.I)
 QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
 
@@ -180,6 +182,8 @@ def gold_steps(steps: list[Step]) -> list[Step]:
     for idx, st in enumerate(steps):
         if st.outcome not in ("verified", "read_ok", "finish", "terminal"):
             continue
+        if st.outcome == "terminal" and GAVE_UP.search(str(st.args.get("reason") or "")):
+            continue  # the checker passed on state the run left, but the gold model gave up: not a gold decision
         if st.outcome == "verified":
             key = primary_key(st.name)
             if key and key in st.args:
@@ -585,6 +589,97 @@ def scored(items: list[dict[str, Any]], pred_path: Path) -> dict[str, dict[str, 
 # ---------------------------------------------------------------- cli
 
 
+def _f(v: Any) -> str:
+    return "-" if v is None else f"{100 * v:.1f}"
+
+
+def report(items: list[dict[str, Any]], specs: list[str]) -> str:
+    """Model x split: full / lenient / skill / args / finish-kind (macro over platforms), then per platform."""
+    head = ["| model | split | n | full | full (lenient reads) | skill | args | finish kind | trajectories all-right |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    plat = ["| model | split | platform | n | full | skill | args | finish kind (n) | trajectories all-right (n) |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    lat = ["| model | decisions | median ms | p90 ms | decode tok/s | prefill tok/s | generated tokens (median) | "
+           "peak RSS MB | errors |", "|---|---|---|---|---|---|---|---|---|"]
+    skills: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        name, _, paths = spec.partition("=")
+        pred_path, _, mem_path = paths.partition(",")
+        summ = summarise(items, scored(items, Path(pred_path)))
+        for split in ("dev", "validation"):
+            if split not in summ:
+                continue
+            sp = summ[split]
+            m = sp["macro"]
+            trajs = [r["trajectory_ok"] for r in sp["platforms"].values() if r.get("trajectory_ok") is not None]
+            head.append(f"| {name} | {split} | {sp['n']} | {_f(m.get('full_ok'))} | {_f(m.get('full_lenient_ok'))} | "
+                        f"{_f(m.get('skill_ok'))} | {_f(m.get('args_ok'))} | {_f(m.get('kind_ok'))} | "
+                        f"{_f(statistics.mean(trajs)) if trajs else '-'} |")
+            for p, r in sp["platforms"].items():
+                plat.append(f"| {name} | {split} | {p} | {r['n']} | {_f(r.get('full_ok'))} | {_f(r.get('skill_ok'))} | "
+                            f"{_f(r.get('args_ok'))} | {_f(r.get('kind_ok'))} ({r['n_finish']}) | "
+                            f"{_f(r.get('trajectory_ok'))} ({r['n_trajectories']}) |")
+            if split == "dev":
+                skills[name] = sp["per_skill"]
+        la = summ["latency"]
+        rss = "-"
+        if mem_path and Path(mem_path).exists():
+            mem = json.loads(Path(mem_path).read_text())
+            rss = str(mem.get("max_rss_mb") or mem.get("peak_rss_mb_sampled") or "-")
+        lat.append(f"| {name} | {la['n']} | {la['median_ms']:.0f} | {la['p90_ms']:.0f} | {la['decode_tok_s_median']} | "
+                   f"{la['prefill_tok_s_median']} | {la['generated_tokens_median']:.0f} | {rss} | {la['errors']} |")
+    names = list(skills)
+    all_sk = sorted({k for v in skills.values() for k in v})
+    sk = ["| skill (dev) | n | " + " | ".join(names) + " |", "|---|---|" + "---|" * len(names)]
+    for k in all_sk:
+        n = next((v[k]["n"] for v in skills.values() if k in v), 0)
+        sk.append(f"| {k} | {n} | " + " | ".join(_f(skills[m].get(k, {}).get("full_ok")) for m in names) + " |")
+    return "\n".join(["### Accuracy (macro over platforms, %)", *head, "", "### Per platform (%)", *plat, "",
+                      "### Latency and memory", *lat, "", "### Full-decision accuracy per gold skill (dev, %)", *sk])
+
+
+def error_class(item: dict[str, Any], score: dict[str, Any]) -> str:
+    """premature_finish | missed_finish | wrong_skill | wrong_target | wrong_text | wrong_finish | ok."""
+    if score["full_ok"]:
+        return "ok"
+    if not score["parsed"]:
+        return "unparsed"
+    terminal = {FINISH, *TERMINAL_KIND}
+    gold, pred = item["gold_skill"], score["pred_skill"]
+    if pred in terminal and gold not in terminal:
+        return "premature_finish"
+    if gold in terminal and pred not in terminal:
+        return "missed_finish"
+    if not score["skill_ok"]:
+        return "wrong_skill"
+    if gold == FINISH or gold in TERMINAL_KIND:
+        return "wrong_finish"
+    if any(k in TARGET_KEYS or (gold == "menu_path" and k == "path") for k in score["bad_keys"]):
+        return "wrong_target"
+    return "wrong_text"
+
+
+def taxonomy(items: list[dict[str, Any]], preds: dict[str, dict[str, Any]], split: str = "dev",
+             examples: int = 5) -> str:
+    by_id = {it["id"]: it for it in items}
+    counts: dict[str, int] = defaultdict(int)
+    picked: dict[str, list[str]] = defaultdict(list)
+    rows = [(by_id[i], p) for i, p in preds.items() if by_id[i]["split"] == split]
+    for it, p in rows:
+        c = error_class(it, p["score"])
+        counts[c] += 1
+        if c != "ok" and len(picked[c]) < examples:
+            goal = it["user"].split("\n", 1)[0][:140]
+            picked[c].append(f"- [{it['platform']}] {goal}\n  - gold: `{it['gold_skill']} {json.dumps(it['gold_args'])[:160]}`"
+                             f"\n  - model: `{p['score']['pred_skill']} {json.dumps(p['score']['pred_args'])[:160]}`")
+    total = len(rows) or 1
+    out = [f"| class ({split}) | n | share |", "|---|---|---|"]
+    out += [f"| {k} | {v} | {100 * v / total:.1f}% |" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
+    for k, ex in picked.items():
+        out += ["", f"**{k}**", *ex]
+    return "\n".join(out)
+
+
 def parse_run_spec(spec: str) -> tuple[str, str, Path]:
     """``label:platform:folder``."""
     label, platform, folder = spec.split(":", 2)
@@ -613,6 +708,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--set", type=Path, required=True)
     s.add_argument("--pred", type=Path, required=True)
     s.add_argument("--out", type=Path, default=None, help="write the summary json here")
+    rp = sub.add_parser("report", help="markdown tables over several models' predictions")
+    rp.add_argument("--set", type=Path, required=True)
+    rp.add_argument("--model", action="append", required=True,
+                    help="name=predictions.jsonl[,memory.json] (memory from grounder-planner serve --memory-out)")
+    er = sub.add_parser("errors", help="error taxonomy with examples")
+    er.add_argument("--set", type=Path, required=True)
+    er.add_argument("--pred", type=Path, required=True)
+    er.add_argument("--split", default="dev")
+    er.add_argument("--examples", type=int, default=5)
     args = ap.parse_args(argv)
 
     if args.cmd == "build":
@@ -639,6 +743,12 @@ def main(argv: list[str] | None = None) -> int:
         have = len(load_jsonl(args.out)) if args.out.exists() else 0
         print(f"ran {n} item(s); {have}/{len(todo)} done", flush=True)
         return 0 if have >= len(todo) else 3
+    if args.cmd == "errors":
+        print(taxonomy(items, scored(items, args.pred), args.split, args.examples))
+        return 0
+    if args.cmd == "report":
+        print(report(items, args.model))
+        return 0
     preds = scored(items, args.pred)
     summary = summarise(items, preds)
     text = json.dumps(summary, indent=1)
