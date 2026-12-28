@@ -99,7 +99,54 @@ This is a strict test. One gold action per step, while a task often has several 
 field that the model clicks first, or saved with a shortcut the model reaches by the menu). So the absolute numbers
 undercount; the comparison between models is what counts.
 
+### How much the strict score undercounts
 
+I hand-labelled 27 of the 40 native misses of the best model so far (Fara1.5-9B 4-bit). I looked at each
+screenshot with the gold box and the model's point drawn on it, and judged whether the action would also have
+moved the task forward:
+
+| label | count | examples |
+|---|---|---|
+| valid alternative | 13 | clicked the found file instead of the search field; OK on the convert dialog; the combo box beside the gold label; a focus click or triple-click on the right field before typing; the cookie banner first; the date picker instead of typing the date |
+| near miss (right element, point on or just outside the box) | 3 | the New Event icon just above its label; the edge of "Admissions + Aid" |
+| wrong | 11 | an already active tab or already selected file; the wrong docs section; OK with the value still empty |
+
+Corrected accuracy for Fara1.5-9B 4-bit native:
+- **Strict: 29%** (16/56).
+- **52–57%** adding the labelled valid alternatives, then the near misses, with the 13 unlabelled misses counted as
+  wrong.
+- **About 63%** if the unlabelled misses split like the labelled ones.
+
+The labelling also found weak gold. In 4 of the 27, the OCR gold box sits on a label or header ("plain text?",
+"Earlier", "Continue playback?") instead of the control Haiku actually used, because receipts carry no element
+bounds. So the strict numbers are a floor. They rank the models, but they do not estimate the live success rate.
+The labels are in `runs/cua-models/offline/fara9b-4bit-native.miss-labels.json` (local only).
+
+### Where the time goes
+
+Median per step, native mode. There is no other overhead: HTTP, template and image handling take under 0.05 s.
+
+| model | quant | prompt tokens (≈ image + text) | prefill | decode | load |
+|---|---|---|---|---|---|
+| Mage-VL-Cowork 4B | 4-bit | 3036 (≈2040 + 1000) | 3.2 s at 956 tok/s | 7.6 s (309 tok at 41/s) | 1.1 s |
+| Mage-VL-Cowork 4B | 8-bit | 3036 | 3.3 s | 12.7 s (310 tok at 24/s) | 2.3 s |
+| Fara1.5-4B | 4-bit | 3053 (≈1260 + 1790) | 2.5 s at 1223 tok/s | 2.4 s (108 tok at 45/s) | 1.1 s |
+| Fara1.5-4B | 8-bit | 3053 | 2.6 s | 4.4 s (112 tok at 25/s) | 2.3 s |
+| Fara1.5-9B | 4-bit | 3053 | 4.8 s at 642 tok/s | 4.9 s (122 tok at 26/s) | 1.5 s |
+
+Image tokens are the canvas at one token per 32×32 px. That is 16-px patches merged 2×2, and the canvas sides are
+rounded to multiples of 32: Mage 1920×1088 → 2040; Fara 1440×896 → 1260.
+
+- **Mage's time is decode.** Its `<think>` block runs about 300 tokens, which is 70% of the step. A smaller image
+  barely helps; a shorter or skipped think block would.
+- **Fara's time splits evenly** between prefill and decode, and most of the prefill is text. Its system prompt and
+  tool schema come to about 1.6k tokens, identical at every step. Prefix caching would skip that: an estimated −1.3
+  s/step for Fara-4B and −2.5 s for Fara-9B. mlx-vlm 0.8.6 has automatic prefix caching (`APC_ENABLED=1`), but only
+  in its own server (`mlx_vlm.server`), not in the `generate()` call this repo's server uses. Moving to that server,
+  or keeping a prompt cache in `mlx_server`, is the next speed step.
+- **Resolution.** A 1024×640 canvas would cut Fara's image from 1260 to 640 tokens: about −0.5 s (4B) or −1.0 s
+  (9B). <!-- LOWRES -->
+- **Load time is not a factor.** 1–2.3 s once per session, with the weights already in the page cache.
 
 ## The adapter
 
