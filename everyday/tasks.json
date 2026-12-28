@@ -3761,26 +3761,19 @@
    },
    "check": {
     "type": "reg",
-    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings",
-    "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED",
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+    "name": "ToastEnabled",
     "equals": 0
    },
    "goal": [
     {
      "op": "reg",
-     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings",
-     "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED",
+     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+     "name": "ToastEnabled",
      "value": 0
     }
    ],
-   "cleanup": [
-    {
-     "op": "reg",
-     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings",
-     "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED",
-     "value": null
-    }
-   ],
+   "cleanup": [],
    "flaky": "",
    "timeout_seconds": 240,
    "max_calls": 35

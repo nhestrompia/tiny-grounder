@@ -22,7 +22,7 @@ MAC_WEB_START = {"op": "safari_fresh", "url": "https://duckduckgo.com/"}
 WIN_WEB = "https://duckduckgo.com/"
 THEME = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 ADV = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-NOTIF = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"
+PUSH = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
 PLAYING = True
 
 T: list[dict] = []
@@ -444,10 +444,11 @@ task("ev-win-find-taxes", "which folder is my taxes-2025 file in", "windows", "d
 task("ev-win-close-calculator", "close the calculator", "windows", "desktop", "Calculator", "system",
      {"type": "process_absent", "name": "CalculatorApp"}, start={"op": "start", "target": "calc.exe", "wait": 4},
      goal=[{"op": "kill", "names": ["CalculatorApp"]}])
+# Settings > System > Notifications writes ToastEnabled under PushNotifications (seen after a live run); the
+# baseline restore puts it back on
 task("ev-win-notifications-off", "turn off notifications", "windows", "desktop", "Settings", "settings",
-     {"type": "reg", "path": NOTIF, "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED", "equals": 0},
-     goal=[{"op": "reg", "path": NOTIF, "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED", "value": 0}],
-     cleanup=[{"op": "reg", "path": NOTIF, "name": "NOC_GLOBAL_SETTING_TOASTS_ENABLED", "value": None}], start=DESK)
+     {"type": "reg", "path": PUSH, "name": "ToastEnabled", "equals": 0},
+     goal=[{"op": "reg", "path": PUSH, "name": "ToastEnabled", "value": 0}], start=DESK)
 
 
 def manifest() -> dict:

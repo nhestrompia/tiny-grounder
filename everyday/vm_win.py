@@ -41,6 +41,7 @@ KILL = ["msedge", "notepad", "CalculatorApp", "mspaint", "Time", "Microsoft.Medi
         "SnippingTool", "ScreenClippingHost", "OpenWith", "wmplayer", "setup_wm"]
 HKCU_THEME = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 HKCU_ADV = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+HKCU_PUSH = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
 HKCU_CURSORS = r"HKCU:\Control Panel\Cursors"
 HKCU_ACCESS = r"HKCU:\Software\Microsoft\Accessibility"
 BASELINE_POWER = {"ac": 300, "dc": 180}  # display off after, in seconds, as the VM had it
@@ -51,6 +52,7 @@ BASELINE_REG = [  # (path, name, value or None for absent) the benchmark may cha
     (HKCU_THEME, "ColorPrevalence", 0),
     (HKCU_ADV, "TaskbarAl", None),
     (HKCU_ADV, "HideFileExt", 0),
+    (HKCU_PUSH, "ToastEnabled", 1),  # notifications on
     (HKCU_CURSORS, "CursorBaseSize", 32),
     (HKCU_ACCESS, "CursorSize", None),
 ]
