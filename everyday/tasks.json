@@ -2180,6 +2180,8 @@
      "kind": "contains_any",
      "any": [
       "ありがとうございます",
+      "どうもありがとう",
+      "ありがとうございました",
       "arigatou gozaimasu",
       "arigato gozaimasu",
       "arigatou gozaimashita",

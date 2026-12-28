@@ -291,8 +291,8 @@ wweb("ev-web-win-solana", "pull up the solana chart on coingecko", "coingecko.co
 wweb("ev-web-win-gbp-jpy", "how much is 100 pounds in yen", "any", "lookup",
      answer("fx", base="GBP", quote="JPY", amount=100, rel=0.03))
 wweb("ev-web-win-japanese", "translate thank you very much into japanese", "any", "lookup",
-     answer("contains_any", any=["ありがとうございます", "arigatou gozaimasu", "arigato gozaimasu", "arigatou gozaimashita",
-                                 "domo arigato"]))
+     answer("contains_any", any=["ありがとうございます", "どうもありがとう", "ありがとうございました", "arigatou gozaimasu",
+                                 "arigato gozaimasu", "arigatou gozaimashita", "domo arigato"]))
 wweb("ev-web-win-coffee-map", "show me coffee shops near times square on a map", "maps", "navigation",
      edge(hosts=["google.", "bing.com", "openstreetmap.org", "maps.apple.com"], all=["map", "coffee", r"times\W*square"]),
      "https://www.google.com/maps/search/coffee+shops+near+Times+Square")

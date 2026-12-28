@@ -52,6 +52,8 @@ def outcome(rec: dict | None) -> str:
         return "invalid"
     if rec.get("success"):
         return "pass"
+    if rec.get("policy_violations"):  # the demo refuses typed URLs/paths; such a run fails whatever the checker says
+        return "policy"
     if claimed(rec) and not rec.get("checker_ok"):
         return "FALSE"
     return "fail"
@@ -79,9 +81,10 @@ def summary(name: str, tasks: list[dict], recs: dict[str, dict]) -> list[str]:
     cost = sum(float(r.get("cost_usd") or 0) for r in recs.values())
     passes = sum(1 for r in ran if r.get("success"))
     false = sum(1 for r in ran if outcome(r) == "FALSE")
+    policy = sum(1 for r in ran if outcome(r) == "policy")
     invalid = sum(1 for t in tasks if t["id"] in recs and not recs[t["id"]].get("valid", True))
     lines += [f"- ran {len(ran)}/{len(tasks)} tasks ({invalid} invalid); **success {passes}/{len(ran)} "
-              f"({100 * passes / len(ran):.0f}%)**; false successes {false}",
+              f"({100 * passes / len(ran):.0f}%)**; false successes {false}; failed on the typed-URL policy {policy}",
               f"- median wall {statistics.median(walls):.1f} s, median tool calls {statistics.median(calls):.0f}"
               + (f"; cost ${cost:.3f} total, ${cost / len(ran):.4f}/task" if cost else ""), ""]
     for title, key in (("platform", lambda t: f"{t['platform']} {t['surface']}"), ("category", lambda t: t["category"]),
@@ -146,13 +149,44 @@ def tasks_table(tasks: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+STATIC_ANSWERS = {"contains_any", "contains_all", "number", "number_range"}
+
+
+def rescore_static(root: Path) -> list[str]:
+    """Re-check stored answers of static-answer tasks against the current checker (exact: nothing live involved).
+    Used once a checker was found too strict; each change is written into the record with the old verdict."""
+    from everyday import live
+    tasks = {t["id"]: t for t in load_tasks()}
+    changed = []
+    for path in root.glob("*/logs/*__0.json"):
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        spec = (tasks.get(rec["task_id"], {}).get("check") or {}).get("answer")
+        if not spec or spec.get("kind") not in STATIC_ANSWERS or not rec.get("valid", True):
+            continue
+        ok, message = live.check_answer(spec, str(rec.get("answer") or ""))
+        if ok == bool(rec.get("checker_ok")):
+            continue
+        success = bool(ok and rec.get("done_called") and not rec.get("timed_out") and not rec.get("foreign_tools")
+                       and not rec.get("policy_violations"))
+        rec["rescored"] = {"checker_ok": rec.get("checker_ok"), "success": rec.get("success"),
+                           "checker_message": rec.get("checker_message"), "reason": "static answer checker widened"}
+        rec.update(checker_ok=ok, success=success, checker_message=message)
+        path.write_text(json.dumps(rec, indent=1, ensure_ascii=False), encoding="utf-8")
+        changed.append(f"{rec['task_id']}: checker_ok {rec['rescored']['checker_ok']} -> {ok}, success {success}")
+    return changed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", nargs="*", default=[], help="name=folder pairs")
     parser.add_argument("--tasks-table", action="store_true", help="print the task/checker table for the docs")
     parser.add_argument("--markdown", default="")
+    parser.add_argument("--rescore-static", default="", help="run folder whose static answers to re-check")
     args = parser.parse_args()
     tasks = load_tasks()
+    if args.rescore_static:
+        print("\n".join(rescore_static(Path(args.rescore_static))) or "nothing changed")
+        return 0
     if args.tasks_table:
         print(tasks_table(tasks))
         return 0
