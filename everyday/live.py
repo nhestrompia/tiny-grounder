@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import html
 import json
 import re
 import unicodedata
@@ -79,8 +80,17 @@ def hn_top_titles(n: int = 3) -> list[str]:
 
 
 def bbc_top_titles(n: int = 12) -> list[str]:
+    """The newest feed titles plus the top headlines of the bbc.com/news front page (which edition a browser gets
+    depends on where it is, and live pages lead the front page without ever reaching the feed)."""
     root = ET.fromstring(fetch("https://feeds.bbci.co.uk/news/rss.xml"))
-    return [item.findtext("title") or "" for item in root.iter("item")][:n]
+    titles = [item.findtext("title") or "" for item in root.iter("item")][:n]
+    try:
+        page = fetch("https://www.bbc.com/news").decode("utf-8", "replace")
+        cards = re.findall(r'data-testid="card-headline"[^>]*>(.*?)</h2>', page, re.S)
+        titles += [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in cards[:n]]
+    except Exception:  # the feed alone still scores
+        pass
+    return [t for t in dict.fromkeys(titles) if t]
 
 
 def current_temp_c(lat: float, lon: float) -> float:
