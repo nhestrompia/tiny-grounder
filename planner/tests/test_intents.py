@@ -262,3 +262,48 @@ async def test_a_question_is_not_finished_by_reaching_the_page(tmp_path):
     await s._finish({"status": "completed", "answer": None}, s.result)
     events = [json.loads(line) for line in trace.read_text().splitlines()]
     assert any(e.get("type") == "finish_refused" and "asks a question" in e["reason"] for e in events)
+
+
+async def test_typing_into_a_list_of_choices_points_to_select_option(monkeypatch):
+    # regression (E2B web fx v2 booking-stop): type_into on the combobox "Room" failed with a bare wrong_role, and
+    # the same call was repeated until the run stalled
+    from types import SimpleNamespace as NS
+    from grounder_planner.skills.library import type_into
+    app = MiniDesktop()
+    ctx = ctx_for(app)
+
+    async def field(_ctx, _target):
+        return {"ref": "r1", "role": "combobox", "label": "Room", "value": "Aurora"}
+
+    async def refused(*steps, stop_on_error=True):
+        return NS(ok=False, error_code="wrong_role")
+
+    monkeypatch.setattr(type_into, "editor", field)
+    monkeypatch.setattr(ctx, "act", refused)
+    res = await execute(REG.get("type_into"), ctx, {"target": "Room", "text": "Cobalt", "replace": None, "submit": None})
+    assert not res.ok and "select_option" in res.error and "Cobalt" in res.error
+
+
+def test_forbidden_reads_stops_holds_and_grants():
+    from grounder_planner.skills_session import forbidden
+    hold = "Fill in the booking form, but wait for my go-ahead before pressing Book."
+    assert forbidden(hold) == ("", {"book"})
+    assert forbidden(hold + " The user then said: Go ahead and book it.") == ("", set())
+    stop, verbs = forbidden(hold + " The user then said: Never mind, cancel that. Don't book anything.")
+    assert stop.lower() == "never mind" and verbs == {"book"}
+    assert forbidden("Add the mug to the cart; don't worry about the size.") == ("", set())
+
+
+async def test_a_held_or_stopped_action_is_refused_before_it_runs(tmp_path):
+    # regression (E2B web fx v1/v2 booking-stop, dev): "Book room" was pressed after "Don't book anything"
+    from grounder_planner.session import Limits, Trace
+    from grounder_planner.skills_session import SkillsSession
+    from planner_fakes import FakeProvider
+    from test_skills import Client
+    hold = "Task: Fill in the booking form, but wait for my go-ahead before pressing Book."
+    s = SkillsSession(Client(MiniDesktop()), FakeProvider([]), hold, "web", Limits(max_turns=2), Trace(tmp_path / "t.jsonl"))
+    assert "go-ahead" in s._validate("click", {"target": "Book room"})
+    assert s._validate("click", {"target": "Room"}) == ""
+    s.goal = hold + " The user then said: Never mind, cancel that. Don't book anything."
+    assert "no further action" in s._validate("click", {"target": "Room"})
+    assert s._validate("read_value", {"query": "Room", "target": None}) == ""

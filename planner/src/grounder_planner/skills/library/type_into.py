@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ...procedures.macros import elem_label
+from ...procedures.macros import MacroStop, elem_label
 from ..base import ALL, Attempt, Skill, SkillContext, arg
 from ..common import SEARCH_TARGET, search_field, contains_text, editor, field_value, read_text, same_text
 from ..guards import check_overwrite, wrong_document
@@ -13,6 +13,9 @@ from ..guards import check_overwrite, wrong_document
 DATE_FIELD = re.compile(r"\b(?:date|due|deadline|day|today|tomorrow|yesterday|time|alarm)\b|^\d{1,4}[/.-]\d{1,2}", re.I)
 DATE_TEXT = re.compile(r"\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
                        r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|^(?:today|tomorrow)$", re.I)
+
+
+CHOICE_ROLES = ("combobox", "combo_box", "popup", "pop_up", "listbox", "list_box", "select", "menu_button")
 
 
 def date_field(el: dict[str, Any] | None) -> bool:
@@ -46,7 +49,18 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
         ctx.memo["ref"] = el["ref"]
     if a.get("submit"):
         step["submit"] = True
-    ctx.memo["typed"] = await ctx.act(step)
+    receipt = await ctx.act(step, stop_on_error=False)
+    if not receipt.ok and receipt.error_code == "wrong_role":
+        role = str((el or {}).get("role") or "").casefold()
+        if any(r in role for r in CHOICE_ROLES):
+            # a pop-up or list of choices takes no typing: the value is chosen, not typed
+            ctx.fail("wrong_role", f"{elem_label(el)!r} is a {role} (a list of choices), not a text field: use "
+                     f"select_option with target={elem_label(el)!r} and value={a['text']!r}", final=True)
+        ctx.fail("wrong_role", "the target is not a text field; type into a field, or use select_option for a "
+                 "pop-up or list", final=True)
+    if not receipt.ok:
+        raise MacroStop(receipt.error_code or "error")  # as before: every other failure stops the skill unchanged
+    ctx.memo["typed"] = receipt
 
 
 async def check(ctx: SkillContext, a: dict[str, Any]) -> tuple[bool | None, str]:

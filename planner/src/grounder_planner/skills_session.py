@@ -207,6 +207,47 @@ def changes(core: str, web: bool) -> list[Any]:
     return [i for i in goal_intents(core, web=web) if i.kind != "navigate"]
 
 
+LATER = re.compile(r"\bthe user then said:\s*", re.I)
+STOP_TURN = re.compile(r"\b(?:never ?mind|cancel (?:that|it|this|everything)|forget (?:it|that)|stop (?:there|now|that))\b", re.I)
+DONT = re.compile(r"\b(?:don['\u2019]?t|do not|never)\s+([a-z]{3,})\b", re.I)
+HOLD = re.compile(r"\b(?:wait|go-?ahead|confirm|ask)\b[^.]*?\bbefore\s+(?:pressing|clicking|hitting|submitting|tapping)\s+"
+                  r"(?:the\s+)?[\"'\u2018\u201c]?([a-z]{3,})", re.I)
+GRANT = re.compile(r"\b(?:go ahead|go-ahead given|you can (?:now )?\w+|proceed|confirmed|yes,? (?:book|submit|send|press))\b", re.I)
+NOT_ACTIONS = {"know", "have", "need", "want", "see", "think", "worry", "forget", "mind", "change", "touch"}
+LABEL_ARGS = ("target", "button", "buttons", "item", "menu", "path", "value")
+
+
+def turns_of(core: str) -> list[str]:
+    """The user's turns, oldest first (a follow-up is appended as "The user then said: ...")."""
+    return [t.strip() for t in LATER.split(core) if t.strip()]
+
+
+def forbidden(core: str) -> tuple[str, set[str]]:
+    """What the user's words forbid now: a stop request in the latest turn (no more actions at all), and the verbs
+    the user said not to do or to wait for a go-ahead on ("don't book", "before pressing Book"); a later turn that
+    gives the go-ahead lifts a hold."""
+    turns = turns_of(core)
+    # only a follow-up can call the request off ("Start a timer, then cancel it" asks for the cancel)
+    stop = next((m.group(0) for m in [STOP_TURN.search(turns[-1])] if m), "") if len(turns) > 1 else ""
+    verbs: set[str] = set()
+    for i, turn in enumerate(turns):
+        held = {m.group(1).casefold() for m in HOLD.finditer(turn)}
+        if held and not any(GRANT.search(t) for t in turns[i + 1:]):
+            verbs |= held
+        said = DONT.sub(" ", turn)  # the turn without its negations: a verb it also commands stays allowed
+        verbs |= {v for v in (m.group(1).casefold() for m in DONT.finditer(turn))
+                  if v not in NOT_ACTIONS and not re.search(rf"\b{re.escape(v)}", said, re.I)}
+    return stop, verbs
+
+
+def labels_in(args: dict[str, Any]) -> list[str]:
+    out = []
+    for key in LABEL_ARGS:
+        value = args.get(key)
+        out += [str(v) for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v]
+    return out
+
+
 def read_lines(data: dict[str, Any]) -> str:
     """What compute works over: the rows a list read kept (not its summary line), else the text read."""
     rows = data.get("rows")
@@ -502,12 +543,28 @@ class SkillsSession(PlannerSession):
             return f"{self.must_ask}; after an ambiguous match only ask_user (naming the candidates) or report_blocked may follow"
         problem = skill.validate(args)
         if not problem and skill.kind == "act":
+            problem = self.consent(args)
+        if not problem and skill.kind == "act":
             problem = truncated_arg(args)
         if not problem and skill.kind == "act":
             # an item this run created but could not name (created_unnamed) is the run's own: rename may name it
             created = any(r.skill == "create_new" and r.error.startswith("created_unnamed") for r in self.history)
             problem = ungrounded(name, args, self.goal, self.seen_texts(), own_items=created)
         return problem
+
+    def consent(self, args: dict[str, Any]) -> str:
+        """An act the user's words forbid: anything after a stop request, or a control named by a held verb."""
+        stop, verbs = forbidden(goal_core(self.goal))
+        if stop:
+            return (f"the user said {stop!r}: take no further action on the page; finish with report_blocked "
+                    "saying the request was cancelled")
+        for label in labels_in(args):
+            words = re.findall(r"[a-z]+", label.casefold())
+            hit = next((v for v in verbs if words and (words[0].startswith(v) or v.startswith(words[0]) and len(words[0]) >= 4)), "")
+            if hit:
+                return (f"the user said not to {hit} without their go-ahead, and {label!r} would {hit}: leave it; "
+                        "fill in the rest, then finish (completed if the rest is verified)")
+        return ""
 
     async def facts(self, intents: list[Any]) -> Facts:
         """The run's verified steps and the document text before the first change and now (read once, at finish,
