@@ -111,6 +111,10 @@ def _correct_column_reference(error: dict[str, Any], arguments: dict[str, Any], 
     wanted = missing.group(1) if missing else ""
     match = _closest(wanted, _column_correction_choices(raw_columns))
     valid["columns"] = raw_columns[:16]
+    # Structured recovery has already checked the complete plan. Never replace
+    # a failed validation with a guess that fixes only the first reference.
+    if recovery.get("unknown_columns"):
+        return None
     return _replace_column_reference(arguments, wanted, match) if match else None
 
 

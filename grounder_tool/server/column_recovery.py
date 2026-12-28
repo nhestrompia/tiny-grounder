@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import difflib
+from copy import deepcopy
 from typing import Any
 
 from grounder.records import Collection, Page
+from grounder_tool.query import QueryError, validate_query_plan
 from grounder_tool.query.schema import column_matches, column_specs
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
@@ -50,14 +52,36 @@ def matching_collections(page: Page, state: SurfaceState | None, current: Collec
         unique = list({spec["id"]: spec for spec in found}.values())
         if len(unique) != 1:
             continue
+        retained = _validated_plan(collection, plan)
+        if retained is None:
+            continue
         handle = _collection_handle(page, collection, state)
         matches.append({
             "collection": handle,
             "title": names.get(collection.id, collection.label),
             "column": unique[0],
-            "read_rows_call": _read_rows_call(handle, plan),
+            "read_rows_call": _read_rows_call(handle, retained),
         })
     return matches[:3]
+
+
+def _validated_plan(collection: Collection, plan: dict[str, Any]) -> dict[str, Any] | None:
+    # Resolve using the same rules as read_rows, without entering error recovery recursively.
+    from grounder_tool.server.inputs import _normalize_column_references
+
+    retained = deepcopy(plan)
+    for key in ("columns", "where", "group_by", "measures", "sort"):
+        retained.setdefault(key, [])
+    _normalize_column_references(retained, collection, [])
+    if retained.pop("_unknown_columns", []):
+        return None
+    try:
+        validate_query_plan(collection, **{
+            key: retained.get(key) for key in ("columns", "where", "group_by", "measures", "sort", "limit")
+        })
+    except QueryError:
+        return None
+    return retained
 
 
 def _facet_control_payloads(page: Page, state: SurfaceState | None, wanted: str) -> list[dict[str, Any]]:
@@ -127,6 +151,27 @@ def fallback_read_rows_call(collection: str, plan: dict[str, Any], name: str) ->
     return _read_rows_call(collection, fallback)
 
 
+def _discovery_plan(plan: dict[str, Any], names: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    fallback = deepcopy(plan)
+    for name in names:
+        fallback = _plan_without_column(fallback, name)
+    # Sorts over omitted measures are also unavailable, even when they use an alias.
+    removed_measures = [item for item in plan.get("measures", []) if item not in fallback.get("measures", [])]
+    aliases = {
+        str(item.get("as") or f"{item.get('measure') or item.get('op')}({item.get('column')})")
+        for item in removed_measures if isinstance(item, dict)
+    }
+    for alias in aliases:
+        fallback["sort"] = [item for item in fallback.get("sort", []) if not _column_target(item, canonical_label(alias))]
+    omitted = [
+        {"field": f"{key}[{index}]", "value": deepcopy(item)}
+        for key in ("columns", "where", "group_by", "measures", "sort")
+        for index, item in enumerate(plan.get(key) or [])
+        if item not in fallback.get(key, [])
+    ]
+    return fallback, omitted
+
+
 def unknown_column_error(
     page: Page,
     state: SurfaceState | None,
@@ -136,27 +181,39 @@ def unknown_column_error(
     plan: dict[str, Any],
     operator: str | None = None,
     value: Any = None,
+    unknown_columns: list[dict[str, Any]] | None = None,
 ) -> ServerError:
     specs = column_specs(collection)
+    unknown = unknown_columns or [{"name": name, "operator": operator, "value": value}]
+    names = list(dict.fromkeys(item["name"] for item in unknown))
     nearest = nearest_columns(name, specs)
     other = matching_collections(page, state, collection, name, plan)
     facet = visible_facet(page, state, name, operator, value)
-    fallback_call = fallback_read_rows_call(_collection_handle(page, collection, state), plan, name)
+    fallback, omitted = _discovery_plan(plan, names)
+    retained = _validated_plan(collection, fallback)
     recovery: dict[str, Any] = {
         "available_columns": specs,
         "nearest_columns": nearest,
-        "fallback_call": fallback_call,
-        "corrected_call": fallback_call,
-        "action": "use an available column, copy a matching-collection call, apply the visible page filter, or use fallback_call without the unknown column constraint",
+        "unknown_columns": names,
+        "visible_filter": facet or {"present": False, "field": name},
+        "action": "Choose available columns or apply the visible filters.",
     }
+    if retained is not None:
+        call = _read_rows_call(_collection_handle(page, collection, state), retained)
+        recovery.update({
+            "fallback_call": call,
+            "corrected_call": call,
+            "corrected_call_kind": "relaxed_discovery",
+            "omitted_constraints": omitted,
+            "action": "The suggested read omits constraints. Use it for discovery only.",
+        })
     if other:
         recovery["matching_collections"] = other
         recovery["corrected_call"] = other[0]["read_rows_call"]
-    if facet:
-        recovery["visible_filter"] = facet
-        recovery.setdefault("corrected_call", facet.get("open_view_call"))
-    else:
-        recovery["visible_filter"] = {"present": False, "field": name}
+        recovery["corrected_call_kind"] = "matching_collection"
+        recovery["action"] = "Check the suggested collection before retrying."
+        if retained is not None:
+            recovery["action"] += " Only fallback_call omits constraints."
     detail = f"unknown column {name!r}; nearest columns: {', '.join(item['id'] for item in nearest[:3])}"
     if facet:
         detail += f"; a visible {name!r} filter is present on the page"

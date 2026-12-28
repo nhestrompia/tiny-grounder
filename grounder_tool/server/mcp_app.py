@@ -100,7 +100,7 @@ SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window as an image; 
 DESKTOP_SCREENSHOT_DESCRIPTION = "Capture image for visual layout/errors; act receipts carry state. ref crops one element."
 MIXED_SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window; ref crops one element. Full desktop window reads can authorize gated coordinates."
 OPEN_DESCRIPTION = "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."
-READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."
+READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. Resume bounded scope='traverse' scans with coverage_guidance.next_call. row_links expose detail hrefs/next_call."
 RUN_DESCRIPTION = "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows('Orders',{scope:'traverse',linked:'item'}) uses the read_rows linked scan, including cursor/coverage."
 MACOS_DESKTOP_OPEN_DESCRIPTION = "Open one native app or listed App::window target by exact name; never a URL, file path or document. Example: open({'app':'TextEdit'})"
 WINDOWS_DESKTOP_OPEN_DESCRIPTION = "Open one native app by exact name, a listed window/surface target, or {'document': path}; never a URL."
@@ -149,7 +149,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
 WINDOWS_DESKTOP_READ_ROWS_DESCRIPTION = (
     "Read/filter/sort/aggregate rows or one read-only SELECT. For counts/sums/any aggregate question go straight "
     "to sql or measures+where - a full row listing costs hundreds of tokens per hundred rows and is never needed "
-    "to count. scope='traverse' reads all pages."
+    "to count. scope='traverse' scans within budget."
 )
 
 
@@ -205,7 +205,7 @@ def desktop_instructions_for(platform: str | None) -> str:
 
 MIXED_WEB_INSTRUCTIONS = (
     "Web: Start with snapshot and prefer visible links over guessed URLs. Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
-    "find(text) greps controls, navigation and rows; prefer next_call. Use read_rows for rows or one read-only SELECT; use scope='traverse' when coverage is incomplete. Ranked retrieval uses sort plus limit. "
+    "find(text) greps controls, navigation and rows; prefer next_call. Use read_rows for rows or one read-only SELECT. For all rows use scope='traverse' and resume with coverage_guidance.next_call. Ranked retrieval uses sort plus limit. "
     "Display-only goals finish as navigation outcomes; otherwise finish with done using result={\"answered\": value}."
 )
 MIXED_MACOS_DESKTOP_INSTRUCTIONS = (
