@@ -432,7 +432,9 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
     }
     if include_value and element.value not in (None, ""):
         item["value"] = receipt_value_text(element.value, 100)
-    if element.focused and element.role in {"textbox", "searchbox", "combobox"}:
+    if element.readonly:
+        item["readonly"] = True
+    if element.focused and element.enabled and not element.readonly and element.role in {"textbox", "searchbox", "combobox"}:
         if element.value in (None, ""):
             item["empty"] = True
             item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<text>", "replace": True}
@@ -450,7 +452,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
         # Native list/tree labels often become inline editors when type is directed at the selected row;
         # the adapter implements that rename gesture even when AX reports the label as static/other.
-        if element.text and "type" not in operations:
+        if element.text and element.enabled and not element.readonly and "type" not in operations:
             operations.insert(0, "type")
         operations.append("context_menu")
     if operations:
@@ -475,6 +477,8 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     item.pop("example", None)
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
+        if element.readonly:
+            item["readonly"] = True
         if element.role == "menuitem":
             edit_ops = ["select_option"] if element.submenu else ["click"]
             if element.submenu:
@@ -483,7 +487,7 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
         else:
             edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
         if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
-            if element.text and "type" not in edit_ops:
+            if element.text and element.enabled and not element.readonly and "type" not in edit_ops:
                 edit_ops.insert(0, "type")
             edit_ops.append("context_menu")
         if edit_ops:
@@ -881,7 +885,7 @@ def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Elem
     for element in page.elements:
         if element is focused or not element.collection_row or element.role not in {"textbox", "searchbox", "combobox"}:
             continue
-        if element.value not in (None, "") or not element.enabled:
+        if element.value not in (None, "") or not element.enabled or element.readonly:
             continue
         label = re.sub(r"^add\s+", "", element.text.strip(), flags=re.IGNORECASE) or "detail"
         if not _goal_mentions_detail(label, goal):
@@ -909,9 +913,17 @@ def desktop_row_property_batch(state: SurfaceState, page: Page, goal: str = "") 
     }
 
 
+def _focused_inline_editor(page: Page) -> Element | None:
+    return next((
+        element for element in page.elements
+        if element.focused and element.collection_row and element.enabled and not element.readonly
+        and element.role in {"textbox", "searchbox"}
+    ), None)
+
+
 def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "") -> dict[str, Any] | None:
     """Copyable multi-field example when a native row creation leaves a blank inline editor focused."""
-    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    focused = _focused_inline_editor(page)
     if focused is None or focused.value not in (None, ""):
         return None
     actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
@@ -939,7 +951,7 @@ def desktop_created_row_batch(state: SurfaceState, page: Page, record_diff: dict
         return None
     candidates = [
         element for element in page.elements
-        if element.selected is True and element.collection_row and element.text and element.role != "menuitem"
+        if element.selected is True and element.collection_row and element.text and element.role != "menuitem" and element.enabled and not element.readonly
     ]
     if not candidates:
         return None
@@ -1045,7 +1057,7 @@ def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[s
     if desktop_datetime_editor_open(page):
         return {"actions": [{"op": "key", "chord": "Escape"}], "reason": "requested submit updated a date/time editor that is still open; press Escape to commit it"}
     focused = next((element for element in page.elements if element.focused and element.role in {"textbox", "searchbox", "combobox", "spinbutton"}), None)
-    if focused is None or focused.collection_row or focused.value in (None, ""):
+    if focused is None or focused.readonly or not focused.enabled or focused.collection_row or focused.value in (None, ""):
         return None
     if focused.tag == "AXTextArea" or (len(focused.abs_box) == 4 and focused.abs_box[2] >= 300 and focused.abs_box[3] >= 80):
         return None
@@ -1113,7 +1125,7 @@ def desktop_inline_commit_chord(element: Element, page: Page | None = None) -> s
 
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
     """Committing the focused row editor is the safest next step once it contains text."""
-    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    focused = _focused_inline_editor(page)
     if focused is not None and focused.value not in (None, ""):
         return {"actions": [{"op": "key", "chord": desktop_inline_commit_chord(focused, page)}]}
     return None
@@ -1236,7 +1248,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if inline_batch is None and data.get("creation_command") is True:
         inline_batch = desktop_created_row_batch(state, page, data.get("record_diff"))
     detail_actions = []
-    focused_editor = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    focused_editor = _focused_inline_editor(page)
     if inline_batch is None and focused_editor is not None:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:

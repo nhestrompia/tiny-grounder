@@ -47,17 +47,14 @@ _CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[0-9]+$")
 
 def _uia_grid_context(page: Page) -> tuple[Any | None, Any | None]:
     """Return the spreadsheet name box and its exposed grid control, when present."""
-    if not any(
-        element.role in {"edit", "textbox", "combobox"}
+    name_box = next((
+        element for element in page.elements
+        if element.role in {"edit", "textbox", "combobox"} and element.enabled and not element.readonly
         and (str(element.text or "").strip().casefold() == "name box"
-             or bool(_CELL_ADDRESS.fullmatch(str(element.text or "").strip())))
-        for element in page.elements
-    ):
+             or _CELL_ADDRESS.fullmatch(str(element.text or "").strip()))
+    ), None)
+    if name_box is None:
         return None, None
-    name_box = next((element for element in page.elements
-                     if element.role in {"edit", "textbox", "combobox"}
-                     and (str(element.text or "").strip().casefold() == "name box"
-                          or _CELL_ADDRESS.fullmatch(str(element.text or "").strip()))), None)
     cells = [element for element in page.elements
              if element.role in {"cell", "gridcell", "dataitem"}
              and _CELL_ADDRESS.fullmatch(str(element.text or "").strip())]

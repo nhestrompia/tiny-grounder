@@ -761,17 +761,24 @@ class AXAdapter(DesktopAdapter):
             inventory = self._window_inventory()
             if inventory is not None:
                 self._dispatch_windows[surface] = inventory
+
+        def dispatch_target(spec: dict[str, Any], target_id: str | None, target: Element | None) -> dict[str, Any]:
+            try:
+                return self._run_action(target_app, spec, target_id, target, window_title, pid, cache_walk)
+            except AdapterError as exc:
+                if exc.code == "invalid_bounds" and not exc.recovery:
+                    exc.recovery = _occlusion_recovery(exc.detail, surface)
+                raise
+
         try:
-            result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
+            result = dispatch_target(action, node_id, element)
         except AdapterError as exc:
-            if exc.code == "invalid_bounds" and not exc.recovery:
-                exc.recovery = _occlusion_recovery(exc.detail, surface)
             row = self._row_backing_element(surface, element) if op == "click" and exc.code == "not_actionable" else None
             if row is None:
                 raise
             # A list/outline row's text or cell rarely supports AXPress (System Settings sidebar labels);
             # choosing the row is what the click means, so select the owning row instead.
-            result = self._run_action(target_app, {"op": "select"}, row.node_id, row, window_title, pid, cache_walk)
+            result = dispatch_target({"op": "select"}, row.node_id, row)
             result = dict(result, method=f"{result.get('method', 'AX')} (row select fallback)")
         if action.get("discard_created_document") is True:
             self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))

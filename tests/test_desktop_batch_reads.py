@@ -376,3 +376,24 @@ def test_ax_occlusion_suggests_only_observation(ax_batch, monkeypatch, blocker, 
     assert recovery["dispatched"] == (False if pre_dispatch else "unknown")
     assert hint in recovery["action"]
     assert recovery["next_call"] == {"tool": tool, "arguments": {"surface": surface} if tool == "snapshot" else {}}
+
+
+def test_ax_row_selection_fallback_preserves_occlusion_recovery(ax_batch, monkeypatch):
+    core, adapter, surface, state, _, _ = ax_batch
+    adapter._active_walk = ""
+    attempts = []
+
+    def refuse(app, action, *args):
+        attempts.append(action["op"])
+        if action["op"] == "click":
+            raise AdapterError("not_actionable", "the row label has no AXPress")
+        raise AdapterError("invalid_bounds", "the referenced element is covered by "
+                           "a modal or overlay in the same window; next: inspect", pre_dispatch=True)
+
+    monkeypatch.setattr(adapter, "_run_action", refuse)
+    monkeypatch.setattr(adapter, "_row_backing_element", lambda *_: state.page.elements[-1])
+    result = core.act([click(surface, state), {"op": "key", "chord": "RETURN"}])
+    assert attempts == ["click", "select"]
+    recovery = result["data"]["steps"][0]["error"]["recovery"]
+    assert recovery["dispatched"] is False
+    assert recovery["next_call"] == {"tool": "snapshot", "arguments": {"surface": surface}}

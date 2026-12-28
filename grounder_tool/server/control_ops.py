@@ -108,6 +108,8 @@ def control_descriptor(
         "parent": element.context,
         "operations": ops,
     }
+    if element.readonly:
+        out["readonly"] = True
     if element.group:
         out["group"] = element.group
     if element.href:
@@ -118,7 +120,7 @@ def control_descriptor(
         out["selected"] = element.selected
     if element.expanded is not None:
         out["expanded"] = element.expanded
-    if element.role in {"textbox", "combobox", "searchbox", "spinbutton"}:
+    if not element.readonly and element.role in {"textbox", "combobox", "searchbox", "spinbutton"}:
         # Spreadsheet name boxes are editable controls whose live value is a cell reference (Excel and
         # LibreOffice share the pattern). They look identical to data-entry fields in flat control lists,
         # and mistaking one for the input line silently types data into a navigation control. The hint is

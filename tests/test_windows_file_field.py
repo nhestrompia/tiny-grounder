@@ -184,3 +184,40 @@ def test_ambiguous_fields_produce_no_recommendation():
     state = SurfaceState("uia-save", adapter="uia", kind="desktop.window")
     commit_page(state, page)
     assert windows_file_dialog_next_call(state, page, r"Save as C:\Documents\report.txt") is None
+
+
+@pytest.mark.parametrize("role", ["textbox", "combobox", "searchbox"])
+@pytest.mark.parametrize("focused", [False, True])
+def test_readonly_row_receipt_never_invites_typing_or_committing(role, focused):
+    from grounder_tool.server.receipts import (
+        desktop_element_state, desktop_inline_creation_batch, desktop_inline_commit_batch,
+        desktop_created_row_batch, desktop_inline_detail_actions,
+    )
+    field = Element(0, role, "Title", node_id="title", selected=True, focused=focused,
+                    collection_row=True, readonly=True)
+    page = dialog(field)
+    state = SurfaceState("uia-save", "uia", "desktop.window")
+    commit_page(state, page)
+    item = desktop_element_state(state, field, page=page)
+    assert item["readonly"] and item["selected"]
+    assert "type" not in item.get("operations", [])
+    assert not {"example", "input_hint", "finish_example", "editing"}.intersection(item)
+    assert desktop_inline_creation_batch(state, page) is None
+    diff = {"entries": [{"row_count": {"before": 0, "after": 1}}]}
+    assert desktop_created_row_batch(state, page, diff) is None
+    assert desktop_inline_detail_actions(state, page, page.elements[-1]) == []
+    field.value = "existing"
+    assert desktop_inline_commit_batch(page) is None
+
+
+def test_readonly_cell_label_is_not_an_editable_name_box():
+    from grounder_tool.server.snapshot import snapshot_data
+
+    field = Element(0, "textbox", "A1", node_id="title", readonly=True)
+    page = dialog(field)
+    state = SurfaceState("uia-save", "uia", "desktop.window")
+    commit_page(state, page)
+    control = next(c for c in snapshot_data(state, page)["other_controls"] if c.get("label") == "A1")
+    assert control["readonly"]
+    assert "example" not in control
+    assert "hint" not in control
