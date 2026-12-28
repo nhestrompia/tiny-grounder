@@ -7,6 +7,7 @@ tool_commit = "auto"
 
 [model]
 repo = "microsoft/Fara1.5-4B"
+revision = "776a33ae5b2ad503796a97ae20fdc66f61d2feea"  # converted from this commit
 path = "~/.cache/tg-cua-models/mlx-fara4b-4bit"
 quant = "MLX 4-bit (mlx-vlm convert, group 64) from the official bf16 weights"
 

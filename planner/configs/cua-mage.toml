@@ -7,6 +7,7 @@ tool_commit = "auto"
 
 [model]
 repo = "microsoft/Mage-VL-Cowork"
+revision = "6fbe7f91da477c1c73790dbb1f08d001b8626be1"  # converted from this commit
 path = "~/.cache/tg-cua-models/mlx-mage-4bit"
 quant = "MLX 4-bit (mlx-vlm convert, group 64) from the official bf16 weights"
 

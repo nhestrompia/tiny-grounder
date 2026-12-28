@@ -7,6 +7,7 @@ tool_commit = "auto"
 
 [model]
 repo = "extreme1228/ScaleCUA-qwen3.5-osworld"
+revision = "2ad1314b6076591e35f299b2efed214e2454deab"  # converted from this commit
 path = "~/.cache/tg-cua-models/mlx-scalecua-4bit"
 quant = "MLX 4-bit (mlx-vlm convert, group 64) from the official bf16 weights"
 
