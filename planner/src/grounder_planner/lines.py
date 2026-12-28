@@ -5,7 +5,7 @@ with ``"text_block"`` left as a placeholder in the header::
 
     {"surface":"uia-7995998","revision":1,"kind":"snapshot","data":{..., "navigation":"text_block", ...}}
     navigation:
-    u01:000 tab "orbit-note.txt. Unmodified." {"selected":true}
+    u01:000 tab "memo.txt. Unmodified." {"selected":true}
     u01:001 menuitem "File" {"kind":"menu","operations":["expand"]}
 
     other_controls:

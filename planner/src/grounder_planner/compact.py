@@ -359,7 +359,7 @@ class CompactSession(PlannerSession):
                     state.notes = [f"Rejected your last decision (not sent): {localize_chords(exc.message, desktop_os)}"]
                     if exc.code == "repeat_call" and decision.op != "act":
                         # a repeated read inside an act (ocr, find) must not ban act itself: the next turn is usually
-                        # the edit the read was for (code-transfer and finder-search-select stopped on "no act op")
+                        # the edit the read was for (two dev runs stopped on "no act op")
                         banned_ops = {decision.op}
                     if consecutive_rejects >= MAX_CONSECUTIVE_REJECTS:
                         result.outcome = "stalled"
@@ -494,7 +494,7 @@ class CompactSession(PlannerSession):
         receipt = await self._auto_call("act", {"action": {"op": "read_text", "ref": editor.ref}}, result, started,
                                         reason="read the open editor's text")
         if receipt is not None and receipt.ok:
-            # label the lines with the window's file ("pass.txt") so facts from two editors are never mixed up
+            # label the lines with the window's file ("memo.txt") so facts from two editors are never mixed up
             label = re.split(r"\s+-\s+", state.title or "", maxsplit=1)[0].strip().rsplit("\\", 1)[-1][:40] or "text"
             text = read_text_of(receipt)
             state.add_text_facts(receipt.surface or state.surface, text, label)
@@ -502,8 +502,8 @@ class CompactSession(PlannerSession):
 
     def _drop_dead_target(self, call: Call, receipt: Receipt) -> None:
         """After a stale ref's recovery snapshot: a target the snapshot did not list again (a closed sheet's button)
-        still holds the dead ref, and its id would only send it once more (finder-search-select and
-        textedit-plain-replica clicked one 3-4 times). Forget it; the next observation lists it again if it exists.
+        still holds the dead ref, and its id would only send it once more (dev runs clicked one 3-4
+        times). Forget it; the next observation lists it again if it exists.
         When the server says the target is gone, the sheet or popover it was on closed: every control of that
         window the recovery snapshot did not list again goes with it (Haiku tried the sheet's buttons one by one)."""
         el = self.cstate.elements.get(call.target.key) if call.target is not None else None
@@ -514,7 +514,7 @@ class CompactSession(PlannerSession):
 
     def _pane_text_facts(self, receipt: Receipt) -> None:
         """An act that typed into a document pane (Notepad++) reads the whole document back: its lines become the
-        file's facts, the true text that OCR garbles ("ss-AY-S6771" for S8-AY-5677 made Haiku redo a done edit)."""
+        file's facts, the true text that OCR garbles (a garbled code such as "ss-QR-S1234" for S1-QR-2345 made Haiku redo a done edit)."""
         data = receipt.data if isinstance(receipt.data, dict) else {}
         steps = data.get("steps") if isinstance(data.get("steps"), list) else []
         back = next((s["focus_readback"] for s in reversed(steps) if isinstance(s, dict)
@@ -529,7 +529,7 @@ class CompactSession(PlannerSession):
     async def _undo_doubled_typing(self, call: Call, data: dict[str, Any], result: SessionResult,
                                    started: float) -> Receipt | None:
         """uia types into a Scintilla pane (Notepad++) twice: Unicode input lands and the key fallback repeats it (every
-        ref-less type in the code-transfer traces read back "ACCESS CODE: S8ACCESS CODE: S8"). When the readback shows
+        ref-less type in one dev family's traces read back the line twice, "CODE: X1CODE: X1"). When the readback shows
         the text doubled and only a save follows, delete the second copy with BACKSPACE and save again."""
         acts = call.arguments.get("actions") or [call.arguments.get("action")]
         steps = data.get("steps") if isinstance(data.get("steps"), list) else []
@@ -816,8 +816,8 @@ class CompactSession(PlannerSession):
                 and "unable to find application" in norm(receipt.error_detail or "") \
                 and isinstance(call.arguments.get("destination"), dict) and call.arguments["destination"].get("app") \
                 and re.fullmatch(r"ax-[a-z0-9]+(?:-.*)?", state.surface or ""):
-            # no app has that name: it is a window of the app in front (Finder's "harbor-source"); macOS opens a
-            # window as "App::title" (finder-copy-three-windows looped on open {"app": "harbor-source"})
+            # no app has that name: it is a window of the app in front (a Finder folder window); macOS opens a
+            # window as "App::title" (a dev run looped on open {"app": <the folder's name>})
             app = state.surface[3:].split("-", 1)[0].capitalize()
             retry = await self._send("open", {"destination": {"window": f"{app}::{call.arguments['destination']['app']}"}},
                                      result, started, auto="no such app: open it as a window of the app in front")
@@ -851,7 +851,7 @@ class CompactSession(PlannerSession):
                 await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
                 self._drop_dead_target(call, receipt)
             elif receipt.error_code == "unknown_collection" and call.tool == "read_rows":
-                # the handle died with the window it was read on (crew-roster asked for C3 eleven times after a
+                # the handle died with the window it was read on (a dev run asked for one cell eleven times after a
                 # window switch): forget it, and list the window again so its current handles show
                 state.collections.pop(str(call.arguments.get("collection") or ""), None)
                 if "snapshot" in self.client.tools:
@@ -1015,7 +1015,7 @@ class CompactSession(PlannerSession):
             if self.cstate.platform == "desktop" and headers[:1] == ["name"] and 0 < len(rows) <= 20 \
                     and not data.get("measure_meta"):
                 # a folder listing names its files here: the rows can fall outside the ranked elements, and
-                # crew-roster asked the user whether the folder held more notes after reading all 4 rows
+                # a dev run asked the user whether the folder held more notes after reading all 4 rows
                 detail += ": " + ", ".join(str(r[0]) for r in rows if isinstance(r, list) and r)
             for key in ("value", "aggregate", "measures", "result"):
                 if data.get(key) not in (None, "", [], {}):
@@ -1075,7 +1075,7 @@ class CompactSession(PlannerSession):
         if state.desktop_os == "windows" and (not state.server_ops or {"copy_files", "move_files"} <= set(state.server_ops)):
             # the server's own one-level transfer (select, copy, open the subfolder, paste, verify), chained: copy
             # into the first folder, then move that copy down one level at a time. The clipboard route below left
-            # the VM's Paste disabled in copy-into; this one is the server's verified path.
+            # the VM's Paste disabled in a dev run; this one is the server's verified path.
             reached: list[str] = []
             why = ""
             for n, folder in enumerate(folders):
@@ -1112,7 +1112,7 @@ class CompactSession(PlannerSession):
         steps = args.get("actions") if isinstance(args.get("actions"), list) else []
         if state.desktop_os == "windows" and any(st.get("chord") == chord for st in steps if isinstance(st, dict)):
             # Explorer's command bar Copy/Cut: CTRL+C after a row click left the clipboard empty on the VM (the
-            # destination's Paste stayed disabled in copy-into); CTRL+C stays the fallback
+            # destination's Paste stayed disabled in a dev run); CTRL+C stays the fallback
             label = "Cut" if move else "Copy"
             if not command_button(label) and "find" in self.client.tools:
                 await auto("find", {"text": label, "k": 6}, f"find the command bar's {label} button")
@@ -1219,7 +1219,7 @@ class CompactSession(PlannerSession):
                          and el.ref and norm(el.name) == "items view"), "")
 
         # the command bar's Paste works whatever has focus; CTRL+V after typing a path can land in the address bar,
-        # and in an empty folder on its "This folder is empty." text (copy-into: nothing pasted), so the view is
+        # and in an empty folder on its "This folder is empty." text (a dev run: nothing pasted), so the view is
         # clicked first
         view = items_view_ref()
         tries: list[dict[str, Any]] = [{"action": {"op": "click", "ref": ref}} for ref in [paste_button()] if ref]

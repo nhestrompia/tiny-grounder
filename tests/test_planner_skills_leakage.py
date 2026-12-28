@@ -105,3 +105,62 @@ def test_skills_name_no_task_values_at_all():
     for path, text in texts.items():
         found = dev_leaks(text)
         assert not found, f"{path} names task values: " + "; ".join(f"{n!r} from {o}" for n, o in found[:10])
+
+
+# ---------------------------------------------------------------- comments and docstrings across planner/src
+
+SPLITS = REPO / "configs/planner-splits.json"
+PLAIN_PHRASES = {"one word"}  # ordinary English that one goal happens to contain
+
+
+def comment_texts() -> dict[str, list[tuple[int, str]]]:
+    """Every comment and docstring in planner/src, by file: where a past run is described, it must stay generic."""
+    import io
+    import tokenize
+
+    out: dict[str, list[tuple[int, str]]] = {}
+    for path in sorted(PLANNER_SRC.rglob("*.py")):
+        found = []
+        for tok in tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8")).readline):
+            if tok.type == tokenize.COMMENT or (tok.type == tokenize.STRING
+                                                and tok.string.lstrip("rbuRBU").startswith(('"""', "'''"))):
+                found.append((tok.start[0], tok.string))
+        out[str(path.relative_to(REPO))] = found
+    return out
+
+
+@lru_cache(maxsize=1)
+def task_id_pattern():
+    import json
+    import re
+
+    splits = json.loads(SPLITS.read_text(encoding="utf-8"))
+    families = set(splits["families"])
+    for block in splits.get("appended", []):
+        families |= set(block.get("families", []))
+    ids = {f.split(":")[-1] for f in families}
+    # comments drop the short family prefix ("wpf-", "fx-", "v7-")
+    ids |= {i.split("-", 1)[1] for i in ids if "-" in i and len(i.split("-", 1)[0]) <= 4}
+    ids = {i for i in ids if "-" in i and len(i) >= 8}
+    alternatives = "|".join(sorted(map(re.escape, ids), key=len, reverse=True))
+    return re.compile(rf"(?<![\w-])(?:{alternatives})(?:-\d+)?(?![\w-])", re.I), len(ids)
+
+
+def test_the_comment_guard_has_task_ids_and_catches_a_planted_one():
+    pattern, count = task_id_pattern()
+    assert count > 500
+    assert pattern.search("# finder-copy-three-windows looped here") and pattern.search("(npp-replace-2 stalled)")
+    assert not pattern.search("# a dev run looped here")
+
+
+def test_planner_comments_name_no_task_ids():
+    pattern, _ = task_id_pattern()
+    found = [f"{path}:{line}: {m.group(0)}" for path, toks in comment_texts().items() for line, text in toks
+             for m in pattern.finditer(text)]
+    assert not found, "comments name task ids (describe the run generically): " + "; ".join(found[:10])
+
+
+def test_planner_comments_name_no_task_values():
+    found = [f"{path}:{line}: {n!r} from {o}" for path, toks in comment_texts().items() for line, text in toks
+             for n, o in dev_leaks(text) if n not in PLAIN_PHRASES]
+    assert not found, "comments name task values (use generic examples): " + "; ".join(found[:10])

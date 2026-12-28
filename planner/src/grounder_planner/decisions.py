@@ -328,7 +328,7 @@ def _validate_step(step: Step, state: CompactState, visible: dict[str, Element],
     lines = getattr(state, "document_line_counts", {}).get(el.ref or "", 0)
     if action in ("replace", "replace_submit") and lines >= 2 and str(step.text or "").count("\n") + 1 < lines \
             and not WHOLE_TEXT.search(goal_core(state.goal)):
-        # npp-replace typed "juniper" over the whole 6-line batches.txt, saved it and reported success
+        # a dev run typed one word over a whole multi-line document, saved it and reported success
         how = "replace_text (find = the exact old text, text = the new)" if "replace_text" in legal else \
             "the app's Replace dialog (type only into its fields)"
         raise DecisionError("overwrites_document", f"{where}{el.eid} is the open document ({lines} lines): {action} "
@@ -339,7 +339,7 @@ def _validate_step(step: Step, state: CompactState, visible: dict[str, Element],
     if written and shown and action in (*REF_TYPE_ACTIONS, "replace_text") and norm(shown.group(1)) != norm(written) \
             and getattr(state, "desktop_os", "") == "windows" \
             and (el.role == "document" or re.search(r"editor|document|text area", el.name or "", re.I)):
-        # crew-roster wrote the roster into harbor-station.txt, the tab it had just read, and reported success
+        # a dev run wrote into the tab it had just read, not the goal's file, and reported success
         raise DecisionError("wrong_document", f"{where}the open document is {shown.group(1)}, but the goal writes into "
                                               f"{written}: switch to the {written} tab or window first, then write.")
     if action == "replace_text" and not (step.find and step.text is not None):
@@ -370,7 +370,7 @@ WRITE_TARGET = re.compile(r"\b(?:write|type|put|enter|add|append|paste)\b[^.]*?\
 
 
 def write_target(goal: str) -> str:
-    """The one file the goal writes into ("write them into roster.txt"), or ""."""
+    """The one file the goal writes into ("write them into memo.txt"), or ""."""
     found = {m.group(1).casefold() for m in WRITE_TARGET.finditer(goal_core(goal))}
     return found.pop() if len(found) == 1 else ""
 
@@ -590,7 +590,7 @@ def is_number(value: Any) -> bool:
 
 
 def clean_query(text: str) -> str:
-    """Small models sometimes spill JSON or a code fence into a string ("notes.txt}}```json {"): keep the text."""
+    """Small models sometimes spill JSON or a code fence into a string ("memo.txt}}```json {"): keep the text."""
     return re.split(r"\}\}|```|\\n\{", text, maxsplit=1)[0].strip().strip('"').strip()
 
 

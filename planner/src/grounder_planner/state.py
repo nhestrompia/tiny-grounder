@@ -262,7 +262,7 @@ def goal_constraints(goal: str) -> list[Constraint]:
     # Examples of an answer format are not constraints ("for example $123.00").
     core = re.sub(r"\b(?:for example|e\.g\.|such as)\s+[^.;,]+", " ", core, flags=re.I)
     # A start URL is where to go, not a value to find: its host and port ("127.0", "60200") never show on the page,
-    # so as constraints they stay unresolved and the planner keeps verifying (fx-catalog-ask stalled on them).
+    # so as constraints they stay unresolved and the planner keeps verifying (a dev run stalled on them).
     core = re.sub(r"\b(?:https?|file)://\S+|\b(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:/\S*)?", " ", core)
     seen: dict[str, Constraint] = {}
     for pattern in VALUE_PATTERNS:
@@ -708,7 +708,7 @@ class CompactState:
                 continue
             met = False
             if self.desktop_os == "windows" and self.title and len(v) > 3 and v in norm(self.title):
-                # Windows titles name the app and document ("notes.txt - Notepad", "Reports - File Explorer"): an
+                # Windows titles name the app and document ("memo.txt - Notepad", "Reports - File Explorer"): an
                 # app named in the goal is where the work happens, not a value still to be set.
                 c.resolved = True
                 continue
@@ -1084,7 +1084,7 @@ class CompactState:
 
     def goal_line_hint(self) -> str:
         """An OCR line on this window that the goal names (the line to change): say how to edit it in one act. Haiku
-        read the line, then went back and forth between the windows re-checking instead of editing (code-transfer)."""
+        read the line, then went back and forth between the windows re-checking instead of editing (a dev run)."""
         if self.platform != "desktop" or self.desktop_os != "windows":
             return ""
         if any(k[0] == "readtext" and k[1] == self.surface and k[2] != "ocr" for k in self.elements):
@@ -1096,7 +1096,7 @@ class CompactState:
                 continue
             m = re.match(r'^ocr "(.*)" @([-\d.]+),([-\d.]+)$', el.name)
             if not m or re.fullmatch(r"\s*[\w-]+\.\w{1,4}\s*", m.group(1)):
-                continue  # a tab or title showing a file name ("gate.txt") is not a line to edit
+                continue  # a tab or title showing a file name ("memo.txt") is not a line to edit
             text = re.sub(r"[^a-z0-9]", "", m.group(1).lower())
             if len(text) >= 6 and text in goal and (best is None or len(text) > best[0]):
                 best = (len(text), m)
