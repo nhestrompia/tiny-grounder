@@ -8,10 +8,24 @@ The checker in [tools/readme_bench.py](../tools/readme_bench.py) fixes the task 
 
 Use a Bash shell at the repository root with the locked development and demo dependencies, the Claude CLI authenticated, and the repository's WebArena-Verified dataset and evaluator installed. Follow the platform benchmark setup instructions for the disposable guests, including SSH environment variables and an unlocked GUI session. Run one environment at a time. Avoid running unrelated training or tests during timed measurements.
 
+Create a fresh directory for a new schedule. For a resume, set `OUT_ROOT` to the original directory. Keep the revision and lockfile record with the run. The checks below stop on changed tracked files, a different commit, or a changed lockfile. They cannot establish the origin of logs manually copied into a directory.
+
 ```bash
+set -euo pipefail
 export AGENT=claude:claude-haiku-5-5
-export OUT_ROOT="$PWD/runs/readme-$(git rev-parse --short HEAD)"
-mkdir -p "$OUT_ROOT"
+if [[ -z "${OUT_ROOT:-}" ]]; then
+  OUT_ROOT=$(mktemp -d "$PWD/runs/readme-$(git rev-parse --short HEAD).XXXXXXXX")
+  git rev-parse HEAD > "$OUT_ROOT/revision"
+  shasum -a 256 uv.lock > "$OUT_ROOT/lock.sha256"
+fi
+export OUT_ROOT
+printf 'Run directory %s\n' "$OUT_ROOT"
+verify_candidate() {
+  git diff --quiet HEAD --
+  git rev-parse HEAD | cmp - "$OUT_ROOT/revision"
+  shasum -a 256 -c "$OUT_ROOT/lock.sha256"
+}
+verify_candidate
 suite_tasks() { .venv/bin/python -c 'from tools.readme_bench import TASKS; import sys; print(TASKS[sys.argv[1]])' "$1"; }
 ```
 
@@ -22,8 +36,10 @@ Start only the disposable WebArena shopping and shopping-admin fixtures. Verify 
 ```bash
 .venv/bin/python -m tools.webarena_explore128 select --out "$OUT_ROOT/dev.yaml"
 for repeat in 1 2 3; do
+  verify_candidate
   OUT="$OUT_ROOT/web-$repeat" TASKS_FILE="$OUT_ROOT/dev.yaml" TASKS="$(suite_tasks web)" \
-    ARMS_LIST=grounder BINDER=none GOAL_CONTEXT=off bash runs/webarena/compare/run.sh || break
+    ARMS_LIST=grounder BINDER=none GOAL_CONTEXT=off bash runs/webarena/compare/run.sh
+  verify_candidate
 done
 ```
 
@@ -40,24 +56,38 @@ After the web run, stop its fixtures. Reserve each guest only while idle. The VM
 If a desktop runner stops after launch and leaves traces without an attempt record, resume stops before launching that cell again. Recover the original record or preserve the interrupted directory and repeat the entire schedule in a new directory. A server-side `done` event alone cannot establish final usage or the independent checker result.
 
 ```bash
+verify_candidate
 .venv/bin/python -m demo.winapps.bench --agent "$AGENT" --tools tiny-grounder \
   --tasks-file demo/winapps/devset.json --repeats 2 --out "$OUT_ROOT/win"
+verify_candidate
 ```
 
-Release Windows before starting the Mac. Build all three native helpers from the checkout, then run the two Mac suites sequentially.
+Release Windows before starting the Mac. Build all three native helpers from the checkout, then run the two Mac suites sequentially. On resume, verify the existing binaries against their original hashes. A changed build needs a fresh schedule.
 
 ```bash
-swift build --package-path grounder/extract/macos -c release
+verify_candidate
+if [[ ! -e "$OUT_ROOT/helpers.sha256" ]]; then
+  test ! -e "$OUT_ROOT/mac" && test ! -e "$OUT_ROOT/world" || exit 1
+  swift build --package-path grounder/extract/macos -c release
+  shasum -a 256 grounder/extract/macos/.build/release/{axdump,mouseclick,ocrlines} > "$OUT_ROOT/helpers.sha256"
+fi
+verify_mac_build() {
+  verify_candidate
+  shasum -a 256 -c "$OUT_ROOT/helpers.sha256"
+}
+verify_mac_build
 read -r -a mac_tasks <<< "$(suite_tasks mac)"
 .venv/bin/python -m demo.macapps.bench --agent "$AGENT" --tools tiny-grounder \
   --split dev --tasks "${mac_tasks[@]}" --repeats 3 --out "$OUT_ROOT/mac"
+verify_mac_build
 .venv/bin/python -m demo.macapps.bench --agent "$AGENT" --tools tiny-grounder \
   --task-file demo/macapps/macosworld.json --repeats 2 --out "$OUT_ROOT/world"
+verify_mac_build
 ```
 
 ## Interpret results
 
-Run `.venv/bin/python -m tools.readme_bench "$OUT_ROOT"`. The command exits nonzero for missing or invalid evidence or a missed published limit. It checks all 211 attempts, official web scores and desktop checker outcomes. It uses the median of the recorded wall times across attempts and arithmetic means of cost, input tokens and calls. The harness stores time to one decimal place.
+Run `verify_mac_build` and then `.venv/bin/python -m tools.readme_bench "$OUT_ROOT"` in the same shell. The Python checker validates the 211 attempts, official web scores and desktop checker outcomes. It exits nonzero for missing or invalid evidence or a missed published limit. The shell checks above verify the local revision and build separately. The metrics use the median of the recorded wall times across attempts and arithmetic means of cost, input tokens and calls. The harness stores time to one decimal place.
 
 The acceptance limits use the exact values printed in the README. This is intentionally conservative. An average of 135,001 tokens misses the 135k limit even though both display as 135k. Such a miss alone does not establish a regression relative to the original unrounded measurements. Keep the underlying aggregates when reporting the result.
 
