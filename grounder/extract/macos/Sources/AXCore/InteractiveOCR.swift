@@ -17,6 +17,21 @@ public final class InteractiveOCR {
     }
 
     public static func recognize(
+        imagePath: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        after delay: DispatchTimeInterval = .seconds(2),
+        accurate: @escaping () throws -> Data,
+        fallback: @escaping () throws -> Data?
+    ) throws -> Data {
+        // Collectors, redaction and task checkers use the synchronous accurate
+        // path, even if a flag intended for another image was inherited.
+        guard environment["TINY_GROUNDER_INTERACTIVE_OCR"] == imagePath else {
+            return try accurate()
+        }
+        return try race(after: delay, accurate: accurate, fallback: fallback)
+    }
+
+    static func race(
         after delay: DispatchTimeInterval = .seconds(2),
         accurate: @escaping () throws -> Data,
         fallback: @escaping () throws -> Data?

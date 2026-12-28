@@ -11,7 +11,7 @@ from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.query_api import (
     QueryRequest, _ranked_search_evidence, compact_query_data,
 )
-from tests.test_server_native_sort import NativeSortAdapter, catalog_page, row
+from tests.test_server_native_sort import NativeSortAdapter, catalog_page, paged_native_sort_core, row
 
 
 def search_page():
@@ -28,12 +28,12 @@ def search_page():
     return page
 
 
-def replay(*, detail="compact", where=None, page=None):
+def replay(*, detail="compact", where=None, page=None, sort="-price"):
     core = GrounderCore(NativeSortAdapter(page or search_page()))
     try:
         out = core.read_rows(
             "Products", columns=["title", "material", "price"], where=where,
-            sort="-price", limit=1, scope="traverse", detail=detail,
+            sort=sort, limit=1, scope="traverse", detail=detail,
         )
         assert "error" not in out, out
         return out["data"]
@@ -74,6 +74,40 @@ def test_one_corrected_read_preserves_rank_and_uses_explicit_attribute_predicate
     assert data["coverage"]["best_first_definitive"] is True
     assert data["rows"][0][1] == "ceramic"
     assert data["rows"][0][2]["value"] == 20
+
+
+@pytest.mark.parametrize("sort", ["-price", "price desc", "-Price"])
+def test_only_exact_sort_echo_is_omitted_from_compact_search(sort):
+    compact = replay(sort=sort)
+    full = replay(sort=sort, detail="full")
+    notes = full["interpreted_as"]
+    assert any(n["field"] == "sort" and n["given"] == sort for n in notes)
+    assert compact.get("interpreted_as", []) == ([] if sort == "-price" else notes)
+    assert compact["coverage"]["native_sort"]["field"] == "price"
+    assert compact["coverage"]["native_sort"]["direction"] == "desc"
+
+
+@pytest.mark.parametrize("term,guarantee", [("ordinary", "first_match"), ("unseen", "sample_only")])
+def test_bounded_compact_search_proves_only_the_observed_prefix(term, guarantee):
+    core, adapter, _ = paged_native_sort_core()
+    try:
+        adapter.page = adapter.sorted_page
+        adapter.page.url += "&q=ordinary"
+        adapter.page.elements[0].href += "&q=ordinary"
+        data = core.read_rows(
+            "Products", columns=["title", "price"], where=["title", "contains", term],
+            sort="-price", scope="traverse", max_pages=1, detail="compact",
+        )["data"]
+        ranked = data["ranked_search"]
+        assert ranked["site_search"] == [["q", "ordinary"]]
+        assert ranked["where"] == [{"column": "title", "op": "contains", "value": term}]
+        assert ranked["guarantee"] == guarantee
+        assert data["coverage"]["complete"] is False
+        assert data["coverage"]["query_sufficient"] is False
+        assert bool(data["coverage"].get("best_first_definitive")) == (guarantee == "first_match")
+        assert [row[0] for row in data["rows"]] == (["Ordinary high"] if guarantee == "first_match" else [])
+    finally:
+        core.close()
 
 
 def request(**changes):

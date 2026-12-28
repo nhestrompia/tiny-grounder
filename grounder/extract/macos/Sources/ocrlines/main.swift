@@ -42,17 +42,9 @@ func recognize(_ level: VNRequestTextRecognitionLevel) throws -> Data? {
 }
 
 do {
-    // Opt in only for interactive reads. Collectors, redaction and task checkers retain
-    // the original accurate-only invocation, including valid empty images.
-    let data: Data
-    // Bind opt-in to this one private input, so an inherited flag cannot
-    // change how a later caller recognises a different image.
-    if ProcessInfo.processInfo.environment["TINY_GROUNDER_INTERACTIVE_OCR"] == args[1] {
-        data = try InteractiveOCR.recognize(accurate: { try recognize(.accurate)! },
+    let data = try InteractiveOCR.recognize(imagePath: args[1],
+                                            accurate: { try recognize(.accurate)! },
                                             fallback: { try recognize(.fast) })
-    } else {
-        data = try recognize(.accurate)!
-    }
     FileHandle.standardOutput.write(data)
 } catch {
     fail("recognition failed: \(error)", code: 3)
