@@ -1,0 +1,1127 @@
+{
+ "date": "2026-12-28",
+ "hardware": "Apple M5, 32 GB, llama.cpp 1.2.0 build 13368 (Metal)",
+ "gold": "Haiku 5.5 skills arm, verified decisions of passing tasks",
+ "build": {
+  "failed_task_traces": 49,
+  "dropped_steps": 184,
+  "passing_traces": 135,
+  "duplicates": 8,
+  "trace_without_result": 1,
+  "items": {
+   "confirmation/mac": 13,
+   "dev/mac": 47,
+   "dev/web": 175,
+   "dev/win": 186,
+   "held_out/mac": 4,
+   "validation/mac": 18,
+   "validation/win": 67
+  }
+ },
+ "models": {
+  "gemma-4-E2B Q4_0": {
+   "complete": true,
+   "latency": {
+    "n": 493,
+    "median_ms": 997.4,
+    "p90_ms": 1512.0,
+    "decode_tok_s_median": 62.8,
+    "prefill_tok_s_median": 3201.0,
+    "generated_tokens_median": 52.0,
+    "errors": 0
+   },
+   "dev": {
+    "n": 408,
+    "macro": {
+     "skill_ok": 0.4051,
+     "args_ok": 0.1754,
+     "full_ok": 0.1754,
+     "full_lenient_ok": 0.3229,
+     "kind_ok": 0.3722
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.234,
+      "args_ok": 0.1489,
+      "full_ok": 0.1489,
+      "full_lenient_ok": 0.1489,
+      "kind_ok": 0.4,
+      "n": 47,
+      "n_finish": 10,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 12
+     },
+     "web": {
+      "skill_ok": 0.5029,
+      "args_ok": 0.2,
+      "full_ok": 0.2,
+      "full_lenient_ok": 0.4057,
+      "kind_ok": 0.2167,
+      "n": 175,
+      "n_finish": 60,
+      "trajectory_ok": 0.0577,
+      "n_trajectories": 52
+     },
+     "win": {
+      "skill_ok": 0.4785,
+      "args_ok": 0.1774,
+      "full_ok": 0.1774,
+      "full_lenient_ok": 0.414,
+      "kind_ok": 0.5,
+      "n": 186,
+      "n_finish": 48,
+      "trajectory_ok": 0.1154,
+      "n_trajectories": 52
+     }
+    },
+    "per_skill": {
+     "ask_user": {
+      "n": 19,
+      "full_ok": 0.6842
+     },
+     "click": {
+      "n": 44,
+      "full_ok": 0.4318
+     },
+     "copy_files": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "create_new": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 86,
+      "full_ok": 0.314
+     },
+     "menu_path": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 11,
+      "full_ok": 0.0
+     },
+     "open_page": {
+      "n": 19,
+      "full_ok": 0.1053
+     },
+     "read_rows": {
+      "n": 34,
+      "full_ok": 0.1176
+     },
+     "read_value": {
+      "n": 112,
+      "full_ok": 0.0089
+     },
+     "replace_text": {
+      "n": 16,
+      "full_ok": 0.0625
+     },
+     "report_blocked": {
+      "n": 5,
+      "full_ok": 0.2
+     },
+     "report_not_found": {
+      "n": 8,
+      "full_ok": 0.0
+     },
+     "save": {
+      "n": 21,
+      "full_ok": 0.3333
+     },
+     "select_option": {
+      "n": 6,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "toggle": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "type_into": {
+      "n": 9,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "validation": {
+    "n": 85,
+    "macro": {
+     "skill_ok": 0.3242,
+     "args_ok": 0.08,
+     "full_ok": 0.08,
+     "full_lenient_ok": 0.2666,
+     "kind_ok": 0.1666
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.1111,
+      "args_ok": 0.0556,
+      "full_ok": 0.0556,
+      "full_lenient_ok": 0.0556,
+      "kind_ok": 0.3333,
+      "n": 18,
+      "n_finish": 3,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 5
+     },
+     "win": {
+      "skill_ok": 0.5373,
+      "args_ok": 0.1045,
+      "full_ok": 0.1045,
+      "full_lenient_ok": 0.4776,
+      "kind_ok": 0.0,
+      "n": 67,
+      "n_finish": 9,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 9
+     }
+    },
+    "per_skill": {
+     "click": {
+      "n": 11,
+      "full_ok": 0.1818
+     },
+     "copy_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 12,
+      "full_ok": 0.0833
+     },
+     "move_item": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 7,
+      "full_ok": 0.0
+     },
+     "open_file": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "read_rows": {
+      "n": 28,
+      "full_ok": 0.0357
+     },
+     "read_value": {
+      "n": 16,
+      "full_ok": 0.25
+     },
+     "rename": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "replace_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "save": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 2,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "memory_mb": {
+    "peak_footprint_mb": 3179.1,
+    "max_rss_mb": 3779.4
+   }
+  },
+  "gemma-4-E4B Q4_K_M": {
+   "complete": true,
+   "latency": {
+    "n": 493,
+    "median_ms": 1387.4,
+    "p90_ms": 2195.9,
+    "decode_tok_s_median": 33.0,
+    "prefill_tok_s_median": 1183.8,
+    "generated_tokens_median": 33.0,
+    "errors": 0
+   },
+   "dev": {
+    "n": 408,
+    "macro": {
+     "skill_ok": 0.4718,
+     "args_ok": 0.3173,
+     "full_ok": 0.3173,
+     "full_lenient_ok": 0.4098,
+     "kind_ok": 0.6972
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.2979,
+      "args_ok": 0.234,
+      "full_ok": 0.234,
+      "full_lenient_ok": 0.234,
+      "kind_ok": 0.7,
+      "n": 47,
+      "n_finish": 10,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 12
+     },
+     "web": {
+      "skill_ok": 0.5314,
+      "args_ok": 0.32,
+      "full_ok": 0.32,
+      "full_lenient_ok": 0.4686,
+      "kind_ok": 0.5167,
+      "n": 175,
+      "n_finish": 60,
+      "trajectory_ok": 0.0962,
+      "n_trajectories": 52
+     },
+     "win": {
+      "skill_ok": 0.586,
+      "args_ok": 0.3978,
+      "full_ok": 0.3978,
+      "full_lenient_ok": 0.5269,
+      "kind_ok": 0.875,
+      "n": 186,
+      "n_finish": 48,
+      "trajectory_ok": 0.1923,
+      "n_trajectories": 52
+     }
+    },
+    "per_skill": {
+     "ask_user": {
+      "n": 19,
+      "full_ok": 0.5789
+     },
+     "click": {
+      "n": 44,
+      "full_ok": 0.3636
+     },
+     "copy_files": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "create_new": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 86,
+      "full_ok": 0.7093
+     },
+     "menu_path": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 11,
+      "full_ok": 0.5455
+     },
+     "open_page": {
+      "n": 19,
+      "full_ok": 0.2105
+     },
+     "read_rows": {
+      "n": 34,
+      "full_ok": 0.2647
+     },
+     "read_value": {
+      "n": 112,
+      "full_ok": 0.0179
+     },
+     "replace_text": {
+      "n": 16,
+      "full_ok": 0.0
+     },
+     "report_blocked": {
+      "n": 5,
+      "full_ok": 0.2
+     },
+     "report_not_found": {
+      "n": 8,
+      "full_ok": 0.75
+     },
+     "save": {
+      "n": 21,
+      "full_ok": 0.8571
+     },
+     "select_option": {
+      "n": 6,
+      "full_ok": 0.3333
+     },
+     "shortcut": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "toggle": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "type_into": {
+      "n": 9,
+      "full_ok": 0.5556
+     }
+    }
+   },
+   "validation": {
+    "n": 85,
+    "macro": {
+     "skill_ok": 0.4909,
+     "args_ok": 0.223,
+     "full_ok": 0.223,
+     "full_lenient_ok": 0.3649,
+     "kind_ok": 0.3889
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.4444,
+      "args_ok": 0.2222,
+      "full_ok": 0.2222,
+      "full_lenient_ok": 0.2222,
+      "kind_ok": 0.3333,
+      "n": 18,
+      "n_finish": 3,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 5
+     },
+     "win": {
+      "skill_ok": 0.5373,
+      "args_ok": 0.2239,
+      "full_ok": 0.2239,
+      "full_lenient_ok": 0.5075,
+      "kind_ok": 0.4444,
+      "n": 67,
+      "n_finish": 9,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 9
+     }
+    },
+    "per_skill": {
+     "click": {
+      "n": 11,
+      "full_ok": 0.5455
+     },
+     "copy_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 12,
+      "full_ok": 0.4167
+     },
+     "move_item": {
+      "n": 1,
+      "full_ok": 1.0
+     },
+     "open_app": {
+      "n": 7,
+      "full_ok": 0.4286
+     },
+     "open_file": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "read_rows": {
+      "n": 28,
+      "full_ok": 0.0
+     },
+     "read_value": {
+      "n": 16,
+      "full_ok": 0.25
+     },
+     "rename": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "replace_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "save": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 2,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "memory_mb": {
+    "peak_footprint_mb": 7630.4,
+    "max_rss_mb": 6335.6
+   }
+  },
+  "Qwen3-8B Q4_K_M no-think": {
+   "complete": true,
+   "latency": {
+    "n": 493,
+    "median_ms": 1915.3,
+    "p90_ms": 3463.9,
+    "decode_tok_s_median": 24.3,
+    "prefill_tok_s_median": 517.9,
+    "generated_tokens_median": 28.0,
+    "errors": 0
+   },
+   "dev": {
+    "n": 408,
+    "macro": {
+     "skill_ok": 0.4559,
+     "args_ok": 0.2571,
+     "full_ok": 0.2571,
+     "full_lenient_ok": 0.3788,
+     "kind_ok": 0.6222
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.2979,
+      "args_ok": 0.1915,
+      "full_ok": 0.1915,
+      "full_lenient_ok": 0.2128,
+      "kind_ok": 0.6,
+      "n": 47,
+      "n_finish": 10,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 12
+     },
+     "web": {
+      "skill_ok": 0.5429,
+      "args_ok": 0.2571,
+      "full_ok": 0.2571,
+      "full_lenient_ok": 0.4343,
+      "kind_ok": 0.35,
+      "n": 175,
+      "n_finish": 60,
+      "trajectory_ok": 0.0577,
+      "n_trajectories": 52
+     },
+     "win": {
+      "skill_ok": 0.5269,
+      "args_ok": 0.3226,
+      "full_ok": 0.3226,
+      "full_lenient_ok": 0.4892,
+      "kind_ok": 0.9167,
+      "n": 186,
+      "n_finish": 48,
+      "trajectory_ok": 0.1346,
+      "n_trajectories": 52
+     }
+    },
+    "per_skill": {
+     "ask_user": {
+      "n": 19,
+      "full_ok": 0.5263
+     },
+     "click": {
+      "n": 44,
+      "full_ok": 0.5682
+     },
+     "copy_files": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "create_new": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 86,
+      "full_ok": 0.6395
+     },
+     "menu_path": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 11,
+      "full_ok": 0.3636
+     },
+     "open_page": {
+      "n": 19,
+      "full_ok": 0.0526
+     },
+     "read_rows": {
+      "n": 34,
+      "full_ok": 0.0294
+     },
+     "read_value": {
+      "n": 112,
+      "full_ok": 0.0089
+     },
+     "replace_text": {
+      "n": 16,
+      "full_ok": 0.1875
+     },
+     "report_blocked": {
+      "n": 5,
+      "full_ok": 0.0
+     },
+     "report_not_found": {
+      "n": 8,
+      "full_ok": 0.75
+     },
+     "save": {
+      "n": 21,
+      "full_ok": 0.2381
+     },
+     "select_option": {
+      "n": 6,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "toggle": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "type_into": {
+      "n": 9,
+      "full_ok": 0.3333
+     }
+    }
+   },
+   "validation": {
+    "n": 85,
+    "macro": {
+     "skill_ok": 0.5132,
+     "args_ok": 0.2359,
+     "full_ok": 0.2359,
+     "full_lenient_ok": 0.4001,
+     "kind_ok": 0.7778
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.4444,
+      "args_ok": 0.2778,
+      "full_ok": 0.2778,
+      "full_lenient_ok": 0.2778,
+      "kind_ok": 1.0,
+      "n": 18,
+      "n_finish": 3,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 5
+     },
+     "win": {
+      "skill_ok": 0.5821,
+      "args_ok": 0.194,
+      "full_ok": 0.194,
+      "full_lenient_ok": 0.5224,
+      "kind_ok": 0.5556,
+      "n": 67,
+      "n_finish": 9,
+      "trajectory_ok": 0.1111,
+      "n_trajectories": 9
+     }
+    },
+    "per_skill": {
+     "click": {
+      "n": 11,
+      "full_ok": 0.1818
+     },
+     "copy_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 12,
+      "full_ok": 0.6667
+     },
+     "move_item": {
+      "n": 1,
+      "full_ok": 1.0
+     },
+     "open_app": {
+      "n": 7,
+      "full_ok": 0.2857
+     },
+     "open_file": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "read_rows": {
+      "n": 28,
+      "full_ok": 0.0
+     },
+     "read_value": {
+      "n": 16,
+      "full_ok": 0.25
+     },
+     "rename": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "replace_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "save": {
+      "n": 1,
+      "full_ok": 1.0
+     },
+     "shortcut": {
+      "n": 2,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "memory_mb": {
+    "peak_footprint_mb": 12977.0,
+    "max_rss_mb": 10862.5
+   }
+  },
+  "Qwen3-8B Q4_K_M think<=512": {
+   "complete": false,
+   "latency": {
+    "n": 250,
+    "median_ms": 23785.6,
+    "p90_ms": 26537.5,
+    "decode_tok_s_median": 22.9,
+    "prefill_tok_s_median": 526.8,
+    "generated_tokens_median": 537.0,
+    "errors": 0
+   },
+   "dev": {
+    "n": 212,
+    "macro": {
+     "skill_ok": 0.5765,
+     "args_ok": 0.3717,
+     "full_ok": 0.3717,
+     "full_lenient_ok": 0.4535,
+     "kind_ok": 0.9
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.5106,
+      "args_ok": 0.3191,
+      "full_ok": 0.3191,
+      "full_lenient_ok": 0.3191,
+      "kind_ok": 0.8,
+      "n": 47,
+      "n_finish": 10,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 12
+     },
+     "win": {
+      "skill_ok": 0.6424,
+      "args_ok": 0.4242,
+      "full_ok": 0.4242,
+      "full_lenient_ok": 0.5879,
+      "kind_ok": 1.0,
+      "n": 165,
+      "n_finish": 45,
+      "trajectory_ok": 0.2041,
+      "n_trajectories": 49
+     }
+    },
+    "per_skill": {
+     "ask_user": {
+      "n": 7,
+      "full_ok": 1.0
+     },
+     "click": {
+      "n": 12,
+      "full_ok": 0.5
+     },
+     "copy_files": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "create_new": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 41,
+      "full_ok": 0.9512
+     },
+     "menu_path": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 5,
+      "full_ok": 0.4
+     },
+     "read_rows": {
+      "n": 21,
+      "full_ok": 0.0476
+     },
+     "read_value": {
+      "n": 61,
+      "full_ok": 0.0164
+     },
+     "replace_text": {
+      "n": 13,
+      "full_ok": 0.3077
+     },
+     "report_not_found": {
+      "n": 7,
+      "full_ok": 1.0
+     },
+     "save": {
+      "n": 18,
+      "full_ok": 0.8333
+     },
+     "select_option": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "toggle": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "type_into": {
+      "n": 6,
+      "full_ok": 0.5
+     }
+    }
+   },
+   "validation": {
+    "n": 38,
+    "macro": {
+     "skill_ok": 0.4445,
+     "args_ok": 0.1361,
+     "full_ok": 0.1361,
+     "full_lenient_ok": 0.3361,
+     "kind_ok": 0.5834
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.3889,
+      "args_ok": 0.2222,
+      "full_ok": 0.2222,
+      "full_lenient_ok": 0.2222,
+      "kind_ok": 0.6667,
+      "n": 18,
+      "n_finish": 3,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 5
+     },
+     "win": {
+      "skill_ok": 0.5,
+      "args_ok": 0.05,
+      "full_ok": 0.05,
+      "full_lenient_ok": 0.45,
+      "kind_ok": 0.5,
+      "n": 20,
+      "n_finish": 2,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 3
+     }
+    },
+    "per_skill": {
+     "click": {
+      "n": 2,
+      "full_ok": 0.5
+     },
+     "copy_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 5,
+      "full_ok": 0.6
+     },
+     "move_item": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 4,
+      "full_ok": 0.25
+     },
+     "open_file": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "read_rows": {
+      "n": 16,
+      "full_ok": 0.0
+     },
+     "read_value": {
+      "n": 5,
+      "full_ok": 0.0
+     },
+     "rename": {
+      "n": 2,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "memory_mb": {
+    "peak_footprint_mb": 12977.0,
+    "max_rss_mb": 10862.5
+   }
+  },
+  "Qwen3-4B-Instruct-2507 Q4_K_M": {
+   "complete": true,
+   "latency": {
+    "n": 493,
+    "median_ms": 1144.8,
+    "p90_ms": 2094.7,
+    "decode_tok_s_median": 42.1,
+    "prefill_tok_s_median": 894.0,
+    "generated_tokens_median": 27.0,
+    "errors": 0
+   },
+   "dev": {
+    "n": 408,
+    "macro": {
+     "skill_ok": 0.4682,
+     "args_ok": 0.2313,
+     "full_ok": 0.2313,
+     "full_lenient_ok": 0.4084,
+     "kind_ok": 0.3944
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.2979,
+      "args_ok": 0.1489,
+      "full_ok": 0.1489,
+      "full_lenient_ok": 0.234,
+      "kind_ok": 0.2,
+      "n": 47,
+      "n_finish": 10,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 12
+     },
+     "web": {
+      "skill_ok": 0.44,
+      "args_ok": 0.2171,
+      "full_ok": 0.2171,
+      "full_lenient_ok": 0.3943,
+      "kind_ok": 0.2333,
+      "n": 175,
+      "n_finish": 60,
+      "trajectory_ok": 0.0385,
+      "n_trajectories": 52
+     },
+     "win": {
+      "skill_ok": 0.6667,
+      "args_ok": 0.328,
+      "full_ok": 0.328,
+      "full_lenient_ok": 0.5968,
+      "kind_ok": 0.75,
+      "n": 186,
+      "n_finish": 48,
+      "trajectory_ok": 0.1154,
+      "n_trajectories": 52
+     }
+    },
+    "per_skill": {
+     "ask_user": {
+      "n": 19,
+      "full_ok": 0.6842
+     },
+     "click": {
+      "n": 44,
+      "full_ok": 0.5682
+     },
+     "copy_files": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "create_new": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 86,
+      "full_ok": 0.4186
+     },
+     "menu_path": {
+      "n": 3,
+      "full_ok": 0.0
+     },
+     "open_app": {
+      "n": 11,
+      "full_ok": 0.5455
+     },
+     "open_page": {
+      "n": 19,
+      "full_ok": 0.0
+     },
+     "read_rows": {
+      "n": 34,
+      "full_ok": 0.0588
+     },
+     "read_value": {
+      "n": 112,
+      "full_ok": 0.0357
+     },
+     "replace_text": {
+      "n": 16,
+      "full_ok": 0.0625
+     },
+     "report_blocked": {
+      "n": 5,
+      "full_ok": 0.2
+     },
+     "report_not_found": {
+      "n": 8,
+      "full_ok": 0.25
+     },
+     "save": {
+      "n": 21,
+      "full_ok": 0.7619
+     },
+     "select_option": {
+      "n": 6,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 4,
+      "full_ok": 0.0
+     },
+     "toggle": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "type_into": {
+      "n": 9,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "validation": {
+    "n": 85,
+    "macro": {
+     "skill_ok": 0.4129,
+     "args_ok": 0.1505,
+     "full_ok": 0.1505,
+     "full_lenient_ok": 0.3221,
+     "kind_ok": 0.2777
+    },
+    "platforms": {
+     "mac": {
+      "skill_ok": 0.3333,
+      "args_ok": 0.1667,
+      "full_ok": 0.1667,
+      "full_lenient_ok": 0.1667,
+      "kind_ok": 0.3333,
+      "n": 18,
+      "n_finish": 3,
+      "trajectory_ok": 0.0,
+      "n_trajectories": 5
+     },
+     "win": {
+      "skill_ok": 0.4925,
+      "args_ok": 0.1343,
+      "full_ok": 0.1343,
+      "full_lenient_ok": 0.4776,
+      "kind_ok": 0.2222,
+      "n": 67,
+      "n_finish": 9,
+      "trajectory_ok": 0.1111,
+      "n_trajectories": 9
+     }
+    },
+    "per_skill": {
+     "click": {
+      "n": 11,
+      "full_ok": 0.2727
+     },
+     "copy_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "find_and_select": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "finish": {
+      "n": 12,
+      "full_ok": 0.25
+     },
+     "move_item": {
+      "n": 1,
+      "full_ok": 1.0
+     },
+     "open_app": {
+      "n": 7,
+      "full_ok": 0.1429
+     },
+     "open_file": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "read_rows": {
+      "n": 28,
+      "full_ok": 0.0357
+     },
+     "read_value": {
+      "n": 16,
+      "full_ok": 0.1875
+     },
+     "rename": {
+      "n": 2,
+      "full_ok": 0.0
+     },
+     "replace_text": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "save": {
+      "n": 1,
+      "full_ok": 0.0
+     },
+     "shortcut": {
+      "n": 2,
+      "full_ok": 0.0
+     }
+    }
+   },
+   "memory_mb": {
+    "peak_footprint_mb": 12957.5,
+    "max_rss_mb": 9082.8
+   }
+  }
+ }
+}
