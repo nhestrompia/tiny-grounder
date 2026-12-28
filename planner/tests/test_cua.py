@@ -8,7 +8,8 @@ import pytest
 
 from grounder_planner.client import parse_receipt
 from grounder_planner.cua import dataset
-from grounder_planner.cua.models import Action, build_messages, parse, to_pixels, tool_calls
+from grounder_planner.cua.models import (Action, build_messages, parse, parse_on_frame, prepare_image, to_pixels,
+                                         tool_calls)
 from grounder_planner.cua.offline_eval import score
 from grounder_planner.cua.session import CuaSession, chord, crop_box, pick_element, plan_action
 from grounder_planner.providers.base import ProviderError, ProviderTurn, StepUsage
@@ -157,6 +158,28 @@ def test_dataset_label_matching():
 # ------------------------------------------------------------------------------------------------ session
 
 
+def _png(w: int, h: int) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), "white").save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_canvas_pad_and_stretch_map_back():
+    png, mime, frame = prepare_image("mage", _png(1280, 800))
+    assert mime == "image/png" and (frame.canvas_w, frame.canvas_h) == (1920, 1080)
+    assert frame.sx == pytest.approx(1.35) and frame.back(1350, 540) == pytest.approx((1000.0, 400.0))
+    (a,) = parse_on_frame("mage", MAGE_REPLY, frame)  # [999, 500] on the 1920x1080 canvas
+    assert a.x == pytest.approx(1279.0) and a.y == pytest.approx(500 / 999 * 1079 / 1.35)
+    _, _, f2 = prepare_image("scalecua", _png(1000, 500))
+    assert (f2.sx, f2.sy) == (1.28, 1.44)
+    (c,) = parse_on_frame("scalecua", SCALECUA_CLICK, f2)  # [500, 250] of 1000 on 1280x720
+    assert (c.x, c.y) == pytest.approx((500.0, 125.0))
+
+
 class FakeClient:
     def __init__(self, platform: str) -> None:
         self.platform = platform
@@ -173,7 +196,9 @@ class FakeClient:
         if name == "screenshot":
             r = parse_receipt(name, json.dumps({"surface": surface, "revision": 1, "kind": "screenshot", "data": {
                 "image": {"size": [640, 400], "scale": [0.5, 0.5]}}}))
-            return r.__class__(**{**r.__dict__, "images": (("image/jpeg", "AA=="),)})
+            import base64
+
+            return r.__class__(**{**r.__dict__, "images": (("image/png", base64.b64encode(_png(640, 400)).decode()),)})
         if name == "snapshot":
             return parse_receipt(name, json.dumps({"surface": surface, "revision": 1, "kind": "snapshot", "data": {
                 "controls": [{"ref": "web-1:r1:n2", "role": "button", "label": "Go"},
@@ -212,7 +237,7 @@ def test_session_desktop_click_type_done(tmp_path):
     res = _run(s)
     assert res.outcome == "done" and res.answer == {"completed": True}
     acts = [a for n, a in client.calls if n == "act"]
-    assert acts[0]["action"]["op"] == "click_at" and acts[0]["action"]["x"] == pytest.approx(500 / 999 * 639, abs=0.1)
+    assert acts[0]["action"]["op"] == "click_at" and acts[0]["action"]["x"] == pytest.approx(500 / 999 * 1919 / 2.7, abs=0.2)
     assert acts[1]["action"] == {"op": "type", "text": "hi"}
     assert acts[2]["action"] == {"op": "key", "chord": "CMD+S"}
     assert client.calls[-1] == ("done", {"result": {"completed": True}})
@@ -220,7 +245,7 @@ def test_session_desktop_click_type_done(tmp_path):
 
 def test_session_web_point_resolves_to_smallest_element(tmp_path):
     client = FakeClient("web")
-    # Fara 1000-space (109, 145) on a 640x400 image -> (69.8, 58) image px -> CSS (139.5, 116) -> button n2
+    # Fara 1000-space (109, 145) on its 1440x900 canvas (640x400 x2.25) -> (69.8, 58) image px -> CSS (139.5, 116)
     replies = ['<tool_call>{"name": "computer_use", "arguments": {"action": "left_click", "coordinate": [109, 145]}}'
                '</tool_call>', '<tool_call>{"name": "computer_use", "arguments": {"action": "terminate", '
                '"answer": "done"}}</tool_call>']

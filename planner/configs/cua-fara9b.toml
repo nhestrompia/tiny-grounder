@@ -1,0 +1,30 @@
+# CUA mode (native): microsoft/Fara1.5-9B (MIT) drives tiny-grounder from screenshots in its native action format.
+# Serve the model first (host model lock held for the whole run), see docs/planner-cua-models.md:
+#   python -m grounder_planner.cua.mlx_server --model ~/.cache/tg-cua-models/mlx-fara9b-4bit --port 8095
+name = "cua-fara9b"
+hardware = "auto"
+tool_commit = "auto"
+
+[model]
+repo = "microsoft/Fara1.5-9B"
+path = "~/.cache/tg-cua-models/mlx-fara9b-4bit"
+quant = "MLX 4-bit (mlx-vlm convert, group 64) from the official bf16 weights"
+
+[runtime]
+provider = "openai-vlm"
+base_url = "http://127.0.0.1:8095"
+port = 8095
+chat_template = "the model's own template, rendered by grounder_planner.cua.mlx_server"
+
+[sampling]
+temperature = 0.0
+max_tokens = 1024
+
+[planner]
+mode = "cua"
+cua_family = "fara"
+cua_grounded = false
+cua_max_side = 1280
+cua_max_elements = 60
+max_turns = 25
+max_wall_seconds = 600.0

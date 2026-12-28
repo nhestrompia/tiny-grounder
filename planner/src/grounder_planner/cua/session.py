@@ -19,6 +19,7 @@ screenshots, here they get the latest one plus the folded lines). tiny-grounder 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import time
@@ -28,7 +29,7 @@ from typing import Any
 from ..client import GrounderError, Receipt
 from ..providers.base import ProviderError
 from ..session import Limits, SessionResult, Trace
-from .models import Action, build_messages, parse
+from .models import Action, build_messages, parse_on_frame, prepare_image
 
 MAC_KEYS = {"ctrl": "CMD", "control": "CMD", "cmd": "CMD", "command": "CMD", "super": "CMD", "meta": "CMD",
             "win": "CMD"}
@@ -220,6 +221,8 @@ class CuaSession:
             size = tuple(image.get("size") or (1280, 800))
             scale = tuple(image.get("scale") or (1.0, 1.0))
             mime, b64 = shot.images[-1]
+            png, mime, frame = await asyncio.to_thread(prepare_image, self.family, base64.b64decode(b64))
+            b64 = base64.b64encode(png).decode()
             elements = elements_of(self.last_payload, self.max_elements) if self.grounded else None
             history = self.history + ([note] if note else [])
             messages, tools = build_messages(self.family, self.goal, history, f"data:{mime};base64,{b64}",
@@ -233,7 +236,7 @@ class CuaSession:
             self.result.generated_tokens += u.generated_tokens
             self.result.prefill_ms += u.prefill_ms
             self.result.decode_ms += u.decode_ms
-            actions = parse(self.family, turn.content, size)  # type: ignore[arg-type]
+            actions = parse_on_frame(self.family, turn.content, frame)
             self.trace.write("model", turn=self.result.turns, text=turn.content[-3000:],
                              actions=[a.to_dict() for a in actions], usage=u.__dict__)
             self.result.steps.append({"turn": self.result.turns, "actions": [a.to_dict() for a in actions],

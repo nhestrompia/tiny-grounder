@@ -50,6 +50,70 @@ class Action:
         return {k: v for k, v in self.__dict__.items() if v not in (None, [], {}) and k != "raw"}
 
 
+# ------------------------------------------------------------------------------------------------ input frame
+
+# Each harness shows its model one screen size, and the coordinate head is tied to it (measured: Mage-VL-Cowork
+# misses by 100-215 px on a 1280x800 image and by 11-51 px on the same image padded to 1920x1080).
+# pad: scale to fit, keep the aspect ratio, pad right/bottom; stretch: resize to exactly that size.
+CANVAS = {
+    "mage": (1920, 1080, "pad"),  # MAGEHybridAgent: 1920x1080 OSWorld desktop
+    "fara": (1440, 900, "pad"),  # Fara15AgentConfig: 1440x900 browser viewport
+    "scalecua": (1280, 720, "stretch"),  # ScaleCUAOSWorldAgent: resize_image(screenshot, 1280, 720)
+    "holo": (1280, 720, "stretch"),
+}
+
+
+@dataclass(frozen=True)
+class Frame:
+    """How the delivered screenshot was placed on the model's canvas, to map model pixels back."""
+
+    width: int  # delivered image
+    height: int
+    canvas_w: int
+    canvas_h: int
+    sx: float
+    sy: float
+
+    def back(self, x: float, y: float) -> tuple[float, float]:
+        return (max(0.0, min(self.width - 1.0, x / self.sx)), max(0.0, min(self.height - 1.0, y / self.sy)))
+
+
+def prepare_image(family: str, data: bytes) -> tuple[bytes, str, Frame]:
+    """The screenshot as the family's harness would show it: (PNG bytes, mime, frame). Needs Pillow (extra cua)."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as im:
+        im = im.convert("RGB")
+        w, h = im.size
+        cw, ch, mode = CANVAS.get(family, (w, h, "stretch"))
+        if mode == "stretch":
+            out, sx, sy = im.resize((cw, ch), Image.BICUBIC), cw / w, ch / h
+        else:
+            s = min(cw / w, ch / h)
+            nw, nh = max(1, round(w * s)), max(1, round(h * s))
+            out = Image.new("RGB", (cw, ch), (0, 0, 0))
+            out.paste(im.resize((nw, nh), Image.BICUBIC), (0, 0))
+            sx, sy = nw / w, nh / h
+        buf = io.BytesIO()
+        out.save(buf, "PNG")
+    return buf.getvalue(), "image/png", Frame(w, h, cw, ch, sx, sy)
+
+
+def parse_on_frame(family: str, text: str, frame: Frame) -> list["Action"]:
+    """parse() on the canvas, with every coordinate mapped back to delivered-image pixels."""
+    actions = parse(family, text, (frame.canvas_w, frame.canvas_h))
+    for a in actions:
+        if a.x is not None and a.y is not None:
+            a.x, a.y = frame.back(a.x, a.y)
+        if a.x2 is not None and a.y2 is not None:
+            a.x2, a.y2 = frame.back(a.x2, a.y2)
+        if a.scroll_dy is not None:
+            a.scroll_dy = a.scroll_dy / frame.sy
+    return actions
+
+
 # ------------------------------------------------------------------------------------------------ prompts
 
 

@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 
 from grounder_planner.cua.dataset import norm_chord, norm_text
-from grounder_planner.cua.models import Action, build_messages, parse
+from grounder_planner.cua.models import Action, build_messages, parse_on_frame, prepare_image
 
 CLICKS = {"click", "double_click", "triple_click", "right_click"}
 
@@ -81,8 +81,7 @@ def run(items_path: Path, family: str, base_url: str, mode: str, out: Path, max_
         for it in items:
             if it["id"] in done:
                 continue
-            img = (root / it["image"]).read_bytes()
-            mime = "image/png" if it["image"].endswith(".png") else "image/jpeg"
+            img, mime, frame = prepare_image(family, (root / it["image"]).read_bytes())
             url = f"data:{mime};base64," + base64.b64encode(img).decode()
             elements = it.get("elements") if mode == "grounded" else None
             messages, tools = build_messages(family, it["goal"], it["history"], url, platform=it["platform"],
@@ -100,7 +99,7 @@ def run(items_path: Path, family: str, base_url: str, mode: str, out: Path, max_
             except Exception as exc:  # noqa: BLE001 - recorded per item
                 resp, text, err = {}, "", f"{type(exc).__name__}: {exc}"
             wall = time.time() - t0
-            actions = parse(family, text, tuple(it["size"]))
+            actions = parse_on_frame(family, text, frame)
             rec = {"id": it["id"], "platform": it["platform"], "kind": it["gold"]["kind"], "size": it["size"],
                    **score(it, actions), "actions": [a.to_dict() for a in actions[:3]], "text": text[-1500:],
                    "wall_s": round(wall, 2), "usage": resp.get("usage"), "timings": resp.get("timings"),
