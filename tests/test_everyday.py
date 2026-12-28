@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -107,3 +108,49 @@ def test_text_match_ignores_case_and_punctuation():
         assert mod.has_text("call mom on sunday", "Call Mom on Sunday.")
         assert not mod.has_text("hello world", "helloworld")
         assert not mod.has_text("mom", "moment")
+
+
+def test_registry_code_never_recreates_an_existing_key():
+    """New-Item -Force on a registry path recreates the key and drops every value in it (it once wiped Personalize)."""
+    import inspect
+    src = inspect.getsource(vm_win)
+    for line in src.splitlines():
+        code = line.split("#", 1)[0]
+        if "New-Item" in code and "-Force" in code:
+            assert "-ItemType Directory" in code, f"New-Item -Force outside a directory create: {line.strip()}"
+
+
+def test_registry_writes_export_first_and_restore_imports(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(vm_win, "REGBACKUP", tmp_path)
+    monkeypatch.setattr(vm_win, "ps", lambda script, timeout=60: calls.append(("ps", script)) or
+                        subprocess.CompletedProcess([], 0, "", ""))
+
+    def fake_run(args, **kw):
+        calls.append(tuple(args[:2]))
+        if args[:2] == ["reg", "export"]:
+            Path(args[3]).write_text("export", encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(vm_win.subprocess, "run", fake_run)
+    vm_win.reg_set(vm_win.HKCU_THEME, "AppsUseLightTheme", 0)
+    assert calls[0] == ("reg", "export") and calls[1][0] == "ps"
+    assert "New-Item -Path" in calls[1][1] and "Test-Path" in calls[1][1] and "-Force" not in calls[1][1]
+
+    # restore: a wrong value is put back by importing the baseline export, after a pre-write export
+    state = {"AppsUseLightTheme": 0}
+    want = {name: v for _, name, v in vm_win.BASELINE_REG}
+    monkeypatch.setattr(vm_win, "reg_get", lambda path, name: state.get(name, want[name]))
+    monkeypatch.setattr(vm_win, "broadcast_settings", lambda: None)
+    vm_win.reg_baseline_file(vm_win.HKCU_THEME).write_text("baseline", encoding="utf-8")
+    calls.clear()
+
+    def import_run(args, **kw):
+        calls.append(tuple(args[:2]))
+        if args[:2] == ["reg", "export"]:
+            Path(args[3]).write_text("export", encoding="utf-8")
+        if args[:2] == ["reg", "import"]:
+            state.clear()
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(vm_win.subprocess, "run", import_run)
+    assert vm_win.restore_baseline() == ["AppsUseLightTheme"]
+    assert calls == [("reg", "export"), ("reg", "import")]

@@ -44,10 +44,12 @@ HKCU_ADV = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 BASELINE_REG = [  # (path, name, value or None for absent) the benchmark may change; restored after each task
     (HKCU_THEME, "AppsUseLightTheme", 1),
     (HKCU_THEME, "SystemUsesLightTheme", 1),
+    (HKCU_THEME, "EnableTransparency", 1),  # seeded by the default profile hive, as is ColorPrevalence
+    (HKCU_THEME, "ColorPrevalence", 0),
     (HKCU_ADV, "TaskbarAl", None),
     (HKCU_ADV, "HideFileExt", 0),
-    (HKCU_THEME, "EnableTransparency", None),  # absent in the VM (transparency on)
 ]
+REGBACKUP = HERE / "regbackup"  # reg.exe exports: <key>.baseline.reg (restore source) and timestamped pre-write copies
 
 
 def tasks() -> dict[str, dict]:
@@ -93,13 +95,54 @@ def reg_get(path: str, name: str):
         return out
 
 
+def reg_native(path: str) -> str:
+    """HKCU:\\X (PowerShell drive) to HKCU\\X (reg.exe)."""
+    return path.replace(":\\", "\\", 1)
+
+
+def reg_slug(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", reg_native(path)).strip("_")
+
+
+def reg_export(path: str, dest: Path) -> bool:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(["reg", "export", reg_native(path), str(dest), "/y"], capture_output=True, text=True,
+                          timeout=30, check=False)
+    return proc.returncode == 0
+
+
+def reg_backup(path: str) -> Path:
+    """Export the whole key before any write, so every change can be undone from a file."""
+    dest = REGBACKUP / f"{reg_slug(path)}.{time.strftime('%Y%m%d-%H%M%S')}.{time.time_ns() % 10**9:09d}.reg"
+    if not reg_export(path, dest):
+        raise RuntimeError(f"reg export failed for {reg_native(path)}; refusing to write")
+    old = sorted(REGBACKUP.glob(f"{reg_slug(path)}.2*.reg"))
+    for stale in old[:-300]:  # keep the latest 300 pre-write copies per key
+        stale.unlink(missing_ok=True)
+    return dest
+
+
+def reg_baseline_file(path: str) -> Path:
+    return REGBACKUP / f"{reg_slug(path)}.baseline.reg"
+
+
 def reg_set(path: str, name: str, value) -> None:
+    reg_backup(path)
     if value is None:
         ps(f"Remove-ItemProperty -Path '{path}' -Name '{name}' -ErrorAction SilentlyContinue", 20)
     else:
         # never New-Item -Force on an existing key: on the registry it recreates the key and drops its values
         ps(f"if (-not (Test-Path '{path}')) {{ New-Item -Path '{path}' -ErrorAction SilentlyContinue | Out-Null }}; "
            f"Set-ItemProperty -Path '{path}' -Name '{name}' -Value {int(value)} -Type DWord", 20)
+
+
+def reg_import(path: str) -> None:
+    """Put a key back from its baseline export (reg import merges; it never deletes the key)."""
+    base = reg_baseline_file(path)
+    reg_backup(path)
+    proc = subprocess.run(["reg", "import", str(base)], capture_output=True, text=True, timeout=30, check=False)
+    if proc.returncode:
+        raise RuntimeError(f"reg import failed for {base.name}: {proc.stderr.strip()[:200]}")
 
 
 BROADCAST = r'''
@@ -164,14 +207,36 @@ def volume_set(level: int, muted: bool = False) -> None:
 
 
 def restore_baseline() -> list[str]:
-    changed = []
-    for path, name, want in BASELINE_REG:
-        if reg_get(path, name) != want:
-            reg_set(path, name, want)
-            changed.append(name)
+    changed = [(path, name, want) for path, name, want in BASELINE_REG if reg_get(path, name) != want]
+    for path in dict.fromkeys(p for p, _, _ in changed):
+        if not reg_baseline_file(path).exists():
+            raise RuntimeError(f"no baseline export for {reg_native(path)}; run the regbaseline operation first")
+        reg_import(path)  # restores every value the key had, not only the ones listed here
+    for path, name, want in changed:
+        if want is None and reg_get(path, name) is not None:  # values a task added are not in the export
+            reg_set(path, name, None)
+    still = [name for path, name, want in BASELINE_REG if reg_get(path, name) != want]
+    if still:
+        raise RuntimeError(f"baseline restore left {still} wrong")
     if changed:
         broadcast_settings()
-    return changed
+    return [name for _, name, _ in changed]
+
+
+def reg_write_baseline() -> dict:
+    """One-time: record each benchmark key as it is now (after checking it is at baseline) as the restore source."""
+    wrong = [name for path, name, want in BASELINE_REG if reg_get(path, name) != want]
+    if wrong:
+        return {"ok": False, "message": f"keys not at baseline: {wrong}"}
+    files = []
+    for path in dict.fromkeys(p for p, _, _ in BASELINE_REG):
+        base = reg_baseline_file(path)
+        if base.exists():
+            base.replace(base.with_suffix(f".{time.strftime('%Y%m%d-%H%M%S')}.old"))
+        if not reg_export(path, base):
+            return {"ok": False, "message": f"export failed for {reg_native(path)}"}
+        files.append(base.name)
+    return {"ok": True, "message": "baseline exports written", "files": files}
 
 
 # ------------------------------------------------------------------ Edge / CDP
@@ -351,7 +416,7 @@ def run_op(op: dict, task_id: str) -> None:
     elif kind == "edge_close_tabs":
         for page in edge_pages():
             if re.search(op["regex"], page.get("url", ""), re.I):
-                cdp_json("/json/close/" + page["id"])
+                urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/close/{page['id']}", timeout=5).read()  # plain text
         time.sleep(1)
     elif kind == "start":
         start(op["target"], op.get("args"))
@@ -614,11 +679,15 @@ def cleanup(task: dict) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["prepare", "check", "goal", "cleanup", "probe", "inspect"])
+    parser.add_argument("operation", choices=["prepare", "check", "goal", "cleanup", "probe", "inspect", "regbaseline"])
     parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
     args = parser.parse_args()
     try:
+        if args.operation == "regbaseline":
+            out = reg_write_baseline()
+            print(json.dumps(out, ensure_ascii=True))
+            return 0
         if args.operation == "inspect":  # debugging aid: every tab with its history and media state
             media_js = ("JSON.stringify([...document.querySelectorAll('video,audio')].map(m => ({paused: m.paused, t: m.currentTime, "
                         "muted: m.muted, vol: m.volume, ended: m.ended})))")

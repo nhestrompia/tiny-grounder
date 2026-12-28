@@ -2567,8 +2567,7 @@
      "developer.mozilla.org"
     ],
     "any": [
-     "/CSS/CSS_grid_layout",
-     "/CSS/grid"
+     "/CSS/(?:[\\w/]*/)?(?:CSS_)?grid"
     ]
    },
    "goal": [
@@ -2753,7 +2752,7 @@
    "goal": [
     {
      "op": "edge_open",
-     "url": "https://duckduckgo.com/?q=golden+retrievers&ia=images&iax=images"
+     "url": "https://www.bing.com/images/search?q=golden+retrievers"
     }
    ],
    "cleanup": [],

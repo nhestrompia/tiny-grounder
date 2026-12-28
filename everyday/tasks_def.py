@@ -317,7 +317,7 @@ wweb("ev-web-win-tsla", "what's tesla stock at", "any", "lookup", answer("stock"
 wweb("ev-web-win-serendipity", "define serendipity", "any", "lookup",
      answer("contains_any", any=["chance", "accident", "luck", "fortunate", "unexpected", "unplanned"]))
 wweb("ev-web-win-mdn-grid", "open the mdn page on css grid", "developer.mozilla.org", "navigation",
-     edge(hosts=["developer.mozilla.org"], any=["/CSS/CSS_grid_layout", "/CSS/grid"]),
+     edge(hosts=["developer.mozilla.org"], any=[r"/CSS/(?:[\w/]*/)?(?:CSS_)?grid"]),  # MDN moved it under Guides/
      "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout")
 wweb("ev-web-win-cups", "how many ounces in a cup", "any", "lookup", answer("number", value=8, abs=0.3))
 wweb("ev-web-win-canberra", "what's the capital of australia", "any", "lookup", answer("contains_any", any=["canberra"]))
@@ -331,7 +331,7 @@ wweb("ev-web-win-close-tab", "close the wikipedia tab", "wikipedia.org", "browse
 wweb("ev-web-win-retrievers", "show me pictures of golden retrievers", "any", "lookup",
      edge(all=["golden", "retriever"], any=[r"bing\.com/images", "[?&](ia|iax)=images", "tbm=isch", "udm=2",
                                            "/images/search", "unsplash.com", "pexels.com", "pixabay.com"]),
-     "https://duckduckgo.com/?q=golden+retrievers&ia=images&iax=images")
+     "https://www.bing.com/images/search?q=golden+retrievers")
 
 # ============================================================== Windows desktop (25)
 
