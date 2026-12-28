@@ -308,7 +308,7 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
                 "abs_box": rect,
                 "in_viewport": not offscreen,
                 "enabled": bool(node.get("enabled", node.get("is_enabled", True))),
-                "readonly": bool(_patterns(node).get("value", {}).get("readonly")) if ctype in {"edit", "combobox"} else False,
+                "readonly": role in {"textbox", "searchbox", "combobox"} and bool(_patterns(node).get("value", {}).get("readonly")),
                 "source": "ax",
                 "checked": checked,
                 "selected": selected,

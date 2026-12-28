@@ -4,7 +4,7 @@ from itertools import permutations
 
 import pytest
 
-from grounder.extract.uia import page_from_tree
+from grounder.extract.uia import CONTROL_ROLES, page_from_tree
 from grounder.records import Element, Page
 from grounder_tool.server.desktop_file_panel import (
     windows_file_dialog_field,
@@ -82,8 +82,12 @@ def test_related_labels_do_not_establish_a_filename_field(label):
     assert windows_file_dialog_field(dialog(Element(0, "textbox", label))) is None
 
 
-@pytest.mark.parametrize("control", ["Edit", "ComboBox"])
+@pytest.mark.parametrize("control", [kind for kind, role in CONTROL_ROLES.items()
+                                     if role in {"textbox", "searchbox", "combobox"}])
 def test_exposed_readonly_state_is_excluded(control):
+    from grounder_tool.server.control_ops import semantic_operations
+    from grounder_tool.server.find_text import find_text_data
+
     page = page_from_tree({
         "control_type": "Window", "name": "Save As", "rect": [0, 0, 800, 600],
         "children": [
@@ -93,6 +97,11 @@ def test_exposed_readonly_state_is_excluded(control):
         ],
     })
     assert page.elements[0].readonly
+    assert "type" not in semantic_operations(page.elements[0])
+    state = SurfaceState("uia-save", "uia", "desktop.window")
+    commit_page(state, page)
+    match = find_text_data(state, page, "File name", 3)["matches"][0]
+    assert match["readonly"] and match["call"]["arguments"]["action"]["op"] != "type"
     assert windows_file_dialog_field(page) is None
 
 

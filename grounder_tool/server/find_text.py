@@ -87,6 +87,7 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "type": "control",
         "text": element.text,
         "role": element.role,
+        **({"readonly": True} if element.readonly else {}),
         **({"value": element.value} if element.role == "slider" and element.value not in (None, "") else {}),
         # A text area whose content matched carries it in full (up to the extractor's value cap): the label
         # stops at 80 characters, which cut a listed file's items mid-word.
