@@ -37,7 +37,15 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     if not ctx.evidence:
         ctx.fail("no_read", "nothing has been read yet: read the lines first (read_value or read_rows)", final=True)
     op = a["op"]
-    kept, nums = values(ctx.evidence[-1], a.get("lines_with") or "", a.get("lines_without") or "")
+    filters = {}
+    for key in ("lines_with", "lines_without"):
+        value = (a.get(key) or "").strip()
+        if "\n" in value:
+            # several lines pasted as a filter are the data itself, not a filter: compute over the read
+            ctx.notes.append(f"{key} held several lines; ignored (it filters lines by a short text)")
+            value = ""
+        filters[key] = value
+    kept, nums = values(ctx.evidence[-1], filters["lines_with"], filters["lines_without"])
     if op == "count":
         result: float = len(kept)
     elif not nums:

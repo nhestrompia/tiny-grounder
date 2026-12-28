@@ -35,7 +35,7 @@ from .state import CompactState, goal_core, norm
 
 DONE_REFUSAL_CAP = 2
 MAX_CONSECUTIVE_INVALID = 4
-QUESTION = re.compile(r"\?|\b(?:what|which|who|when|how many|how much|report|tell me)\b", re.I)
+QUESTION = re.compile(r"(?<![?\s:])\?(?!\?)|\b(?:what|which|who|when|how many|how much|report|tell me)\b", re.I)
 DESTRUCTIVE = ("rename", "move_item", "copy_files", "context_menu_select", "find_and_select")
 AFTER_AMBIGUOUS = ("ask_user", "report_blocked")
 SWITCHES = ("open_app", "open_page")  # going back to a window or page is never a wasted repeat
@@ -160,7 +160,7 @@ DATE_LIKE = re.compile(r"\d|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)
 
 
 TEXT_ARGS = ("text", "find", "new_name", "name", "value")
-ANSWER_CUE = re.compile(r"\?|\b(?:what|which|who|when|how many|how much|report|tell me|answer)\b", re.I)
+ANSWER_CUE = re.compile(r"(?<![?\s:])\?(?!\?)|\b(?:what|which|who|when|how many|how much|report|tell me|answer)\b", re.I)
 
 
 def strip_tab(text: str) -> str:
@@ -670,9 +670,11 @@ class SkillsSession(PlannerSession):
                 if core:
                     self.trace.write("answer_core", answer=args["answer"], core=core)
                     args = {**args, "answer": core}
-            if status == "completed" and answer_support(args["answer"], result.receipts, evidence):
+            if (status == "completed" and answer_support(args["answer"], result.receipts, evidence)
+                    and not goal_intents(goal_core(self.goal), web=self.platform_key() == "web")):
                 # a completion that carries a value read on screen is an answer (small models pick "completed"
-                # for questions); a filler note ("Message sent") stays a completion
+                # for questions); a filler note ("Message sent") stays a completion. A goal that asks for a change
+                # never converts: its completion is checked by the postcondition below
                 status = "answered"
                 self.trace.write("completed_as_answer", answer=args["answer"])
         if status == "completed":

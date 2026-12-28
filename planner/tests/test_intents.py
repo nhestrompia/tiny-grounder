@@ -143,3 +143,33 @@ async def test_a_wrong_sum_is_not_completed(tmp_path):
     result, _, _ = await session(app, turns, tmp_path, desktop_os="windows",
                                  goal="Task: add up the amounts, replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
     assert "completed" not in result.done_args["result"]
+
+
+def test_a_placeholder_question_mark_is_no_question():
+    from grounder_planner.skills_session import ANSWER_CUE, QUESTION
+    goal = "Add up the amounts, replace the line TOTAL: ??? with TOTAL: and the sum, and save the file."
+    assert not QUESTION.search(goal) and not ANSWER_CUE.search(goal)
+    assert QUESTION.search("Which port does the server use?") and QUESTION.search("Is it on (yes/no)?")
+
+
+async def test_pasted_lines_as_a_filter_are_ignored():
+    doc = "Ledger\nchairs: 355\nbatteries: 436\nTOTAL: ???\n"
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor=doc)
+    ctx = ctx_for(app)
+    ctx.evidence = [doc]
+    res = await execute(REG.get("compute"), ctx, {"op": "sum", "lines_with": doc, "lines_without": None})
+    assert res.ok and res.data["result"] == "791"
+
+
+async def test_a_completed_note_on_a_change_goal_is_not_turned_into_an_answer(tmp_path):
+    # the model's completion note names the file it read; the goal asks for a computed replacement, so the
+    # postcondition still decides (here: no compute ran, so it is refused)
+    doc = "Ledger\nchairs: 355\nbatteries: 436\nTOTAL: ???\n"
+    app = MiniDesktop(platform="windows", title="ledger.txt - Notepad", editor=doc)
+    turns = [turn("read_value", query=None, target=None),
+             turn("replace_text", find="TOTAL: ???", text="TOTAL: 791", every=None, target=None), turn("save")] + \
+            [turn("finish", status="completed", answer="Updated ledger.txt and saved it.")] * 4
+    result, _, events = await session(app, turns, tmp_path, desktop_os="windows",
+                                      goal="Task: add up the amounts, replace the line TOTAL: ??? with TOTAL: and the sum, and save the file.")
+    assert not any(e.get("type") == "completed_as_answer" for e in events)
+    assert result.done_args is None or "answered" not in result.done_args["result"]
