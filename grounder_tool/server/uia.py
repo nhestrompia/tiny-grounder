@@ -4163,30 +4163,31 @@ def augment_explorer_shell_item_names(root: dict[str, Any], items: list[tuple[st
     return changed
 
 
-def shell_folder_paths_by_hwnd() -> dict[int, str]:
-    """Map every shell-hosted window (Explorer and common file dialogs) to its displayed folder path.
+def _unique_shell_views() -> dict[int, Any]:
+    """Only a complete enumeration with a single Shell view can bind an HWND to a folder.
 
-    One COM enumeration serves all windows; virtual locations are absent from the map. Agents cannot
-    otherwise learn absolute paths from a GUI desktop — titles show leaf names only — and file
-    dialogs are navigable in one step when the target path is known.
+    Explorer tabs can share an HWND. Never let enumeration order decide which
+    tab supplies names, paths, selection or transfer evidence.
     """
-    out: dict[int, str] = {}
     try:
         import pythoncom
         import win32com.client
 
         pythoncom.CoInitialize()
         shell = win32com.client.Dispatch("Shell.Application")
-        for shell_window in shell.Windows():
-            try:
-                path = str(shell_window.Document.Folder.Self.Path or "")
-                if path and os.path.isdir(path):
-                    out[int(shell_window.HWND)] = path
-            except Exception:
-                continue
+        views: dict[int, Any] = {}
+        for view in shell.Windows():
+            handle = int(view.HWND)
+            views[handle] = view if handle not in views else None
+        return {handle: view for handle, view in views.items() if handle and view is not None}
     except Exception:
-        pass
-    return out
+        return {}
+
+
+def shell_folder_paths_by_hwnd() -> dict[int, str]:
+    """Report only uniquely bound on-disk folders, never virtual locations."""
+    return {handle: path for handle, view in _unique_shell_views().items()
+            if (path := _shell_window_filesystem_path(view))}
 
 
 def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
@@ -4201,39 +4202,24 @@ def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
             return []
     except Exception:
         return []
+    shell_window = _unique_shell_views().get(handle)
+    if shell_window is None:
+        return []
     try:
-        import pythoncom
-        import win32com.client
-
-        pythoncom.CoInitialize()
-        shell = win32com.client.Dispatch("Shell.Application")
-        for shell_window in shell.Windows():
-            try:
-                if int(shell_window.HWND) != handle:
-                    continue
-                fs_path = _shell_window_filesystem_path(shell_window)
-                if fs_path is not None:
-                    # The same filesystem fast path as the details rows: display names for ordinary
-                    # folders are the filesystem names (extension-hiding is applied by the caller's
-                    # stem matching), so enumerating per-item COM objects is pure waste here.
-                    try:
-                        entries = sorted(os.listdir(fs_path), key=str.casefold)
-                    except OSError:
-                        entries = []
-                    return [(name, name, ntpath.join(fs_path, name)) for name in entries]
-                out = []
-                for item in shell_window.Document.Folder.Items():
-                    display = str(item.Name or "")
-                    path = str(item.Path or "")
-                    semantic = ntpath.basename(path) or display
-                    if display:
-                        out.append((display, semantic, path))
-                return out
-            except Exception:
-                continue
+        fs_path = _shell_window_filesystem_path(shell_window)
+        if fs_path is not None:
+            # Filesystem names are authoritative. They need no per-item COM calls.
+            return [(name, name, ntpath.join(fs_path, name)) for name in os.listdir(fs_path)]
+        out = []
+        for item in shell_window.Document.Folder.Items():
+            display = str(item.Name or "")
+            path = str(item.Path or "")
+            semantic = ntpath.basename(path) or display
+            if display:
+                out.append((display, semantic, path))
+        return out
     except Exception:
-        pass
-    return []
+        return []
 
 
 def _node_row_names(node: dict[str, Any], limit: int = 12) -> list[str]:
@@ -4288,8 +4274,6 @@ def _filesystem_rows_for_folder(path: str) -> list[list[str]] | None:
 
 def _shell_window_filesystem_path(shell_window: Any) -> str | None:
     """The on-disk directory a shell window displays, or None for virtual shell locations."""
-    import os
-
     try:
         path = str(shell_window.Document.Folder.Self.Path or "")
     except Exception:
@@ -4301,19 +4285,14 @@ def _shell_window_filesystem_path(shell_window: Any) -> str | None:
 
 def _explorer_transfer_view(handle: int, *, selection: bool = False) -> tuple[str, list[str]] | None:
     """Read live folder/selection evidence from the single Shell view owning this HWND."""
+    view = _unique_shell_views().get(handle)
+    if view is None:
+        return None
+    folder = _shell_window_filesystem_path(view)
+    if not folder:
+        return None
     try:
-        import pythoncom
-        import win32com.client
-
-        pythoncom.CoInitialize()
-        shell = win32com.client.Dispatch("Shell.Application")
-        views = [win for win in shell.Windows() if int(win.HWND) == handle]
-        if len(views) != 1:
-            return None
-        folder = _shell_window_filesystem_path(views[0])
-        if not folder:
-            return None
-        paths = [str(item.Path) for item in views[0].Document.SelectedItems()] if selection else []
+        paths = [str(item.Path) for item in view.Document.SelectedItems()] if selection else []
         return folder, paths
     except Exception:
         return None
@@ -4328,57 +4307,46 @@ def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = No
     filesystem (microseconds); only virtual shell locations pay the per-item COM channel. Returns
     None off Windows or for non-Explorer windows so callers fall back to UIA traversal.
     """
-    try:
-        import pythoncom
-        import win32com.client
-    except Exception:
+    shell_window = _unique_shell_views().get(root_hwnd)
+    if shell_window is None:
         return None
     try:
-        pythoncom.CoInitialize()
-        shell = win32com.client.Dispatch("Shell.Application")
-        for shell_window in shell.Windows():
-            try:
-                if int(shell_window.HWND) != int(root_hwnd):
-                    continue
-                folder = shell_window.Document.Folder
-                if folder is None:
-                    return None
-                rows: list[list[str]] | None = None
-                fs_path = _shell_window_filesystem_path(shell_window)
-                if fs_path is not None:
-                    rows = _filesystem_rows_for_folder(fs_path)
-                if rows is None:
-                    rows = []
-                    for item in folder.Items():
-                        name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
-                        try:
-                            size = item.ExtendedProperty("System.Size")
-                            size_text = "" if size is None else str(int(size))
-                        except Exception:
-                            size_text = ""
-                        try:
-                            modified = item.ExtendedProperty("System.DateModified")
-                            modified_text = "" if modified is None else str(modified)
-                        except Exception:
-                            modified_text = ""
-                        rows.append([name, size_text, modified_text])
-                if realized_names and rows:
-                    shell_names = {row[0].casefold() for row in rows}
-                    # Explorer display names hide extensions for known types while rows carry
-                    # filesystem-real names, so compare on either the full name or its stem.
-                    shell_stems = {name.rsplit(".", 1)[0] for name in shell_names}
-                    overlap = any(
-                        realized in shell_names or realized.rsplit(".", 1)[0] in shell_stems
-                        for realized in realized_names
-                    )
-                    if not overlap:
-                        return None
-                return {"columns": ["Name", "Size", "Modified"], "rows": rows, "count": len(rows)}
-            except Exception:
-                continue
+        folder = shell_window.Document.Folder
+        if folder is None:
+            return None
+        rows: list[list[str]] | None = None
+        fs_path = _shell_window_filesystem_path(shell_window)
+        if fs_path is not None:
+            rows = _filesystem_rows_for_folder(fs_path)
+        if rows is None:
+            rows = []
+            for item in folder.Items():
+                name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
+                try:
+                    size = item.ExtendedProperty("System.Size")
+                    size_text = "" if size is None else str(int(size))
+                except Exception:
+                    size_text = ""
+                try:
+                    modified = item.ExtendedProperty("System.DateModified")
+                    modified_text = "" if modified is None else str(modified)
+                except Exception:
+                    modified_text = ""
+                rows.append([name, size_text, modified_text])
+        if realized_names and rows:
+            shell_names = {row[0].casefold() for row in rows}
+            # Explorer display names hide extensions for known types while rows carry
+            # filesystem-real names, so compare on either the full name or its stem.
+            shell_stems = {name.rsplit(".", 1)[0] for name in shell_names}
+            overlap = any(
+                realized in shell_names or realized.rsplit(".", 1)[0] in shell_stems
+                for realized in realized_names
+            )
+            if not overlap:
+                return None
+        return {"columns": ["Name", "Size", "Modified"], "rows": rows, "count": len(rows)}
     except Exception:
         return None
-    return None
 
 
 def validate_live_node(node: dict[str, Any], element: Element) -> None:

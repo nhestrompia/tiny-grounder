@@ -8,7 +8,6 @@ Windows-only pywinauto layer and is never imported or required on macOS/Linux.
 from __future__ import annotations
 
 import hashlib
-from collections import Counter
 import re
 import sys
 from typing import Any, Iterable
@@ -494,19 +493,25 @@ def _join_realized_row_actions(collection_node: dict[str, Any], rows: list[Row],
     realized row. Semantic/path identities override display names; no action is shared by rows.
     """
     realized = [child for child in _children(collection_node) if _ctype(child) in ROW_TYPES]
-    names = [next((cell.text for cell in row.cells if cell.text), "") for row in rows]
+    if not realized:
+        return
     viewport = RowIndex(realized)
-    inventory = NameInventory(names)
-    name_counts = Counter(map(normalize, names))
+    # Keep all possible collisions, even when the colliding file is offscreen.
+    # Only names or final-dot prefixes visible in this viewport need indexing.
+    candidates: list[tuple[Row, str]] = []
+    for row in rows:
+        first = row.cells[0].text if row.cells else ""
+        name = normalize(first or next((cell.text for cell in row.cells if cell.text), ""))
+        if name in viewport.full or name in viewport.display or name.rpartition(".")[0] in viewport.display:
+            candidates.append((row, name))
+    inventory = NameInventory([name for _, name in candidates])
     assignments: dict[int, list[Row]] = {}
-    for row, name in zip(rows, names):
-        if row.actions or name_counts[normalize(name)] != 1:
-            continue
+    for row, name in candidates:
         index = viewport.match(name, inventory)
         if index is not None:
             assignments.setdefault(index, []).append(row)
     for index, matched in assignments.items():
-        if len(matched) == 1:
+        if len(matched) == 1 and not matched[0].actions:
             matched[0].actions = _row_actions(realized[index], object_to_element)
 
 

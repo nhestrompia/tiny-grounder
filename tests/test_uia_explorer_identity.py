@@ -432,3 +432,87 @@ def test_regular_file_or_replaced_folder_is_never_opened(monkeypatch, vanishes_a
     assert keys == expected_keys
     if not vanishes_after:
         assert ("click", "row-1") not in events
+
+
+def test_large_direct_join_indexes_only_possible_matches_including_offscreen_collisions(monkeypatch):
+    from grounder.extract import uia as extract
+
+    seen = []
+
+    class RecordingInventory(NameInventory):
+        def __init__(self, names):
+            seen.extend(names)
+            super().__init__(names)
+
+    monkeypatch.setattr(extract, "NameInventory", RecordingInventory)
+    labels = ["first", "report.v1", "same", "full.txt"]
+    realized = [row(label) for label in labels]
+    names = ["first.txt", "report.v1.pdf", "same.log", "full.txt"]
+    names.extend(f"irrelevant-{i}.txt" for i in range(5000))
+    names.extend(["same.txt", "full.txt.log"])
+    rows = _direct_rows({"rows": [[name] for name in names]}, [{"id": "name", "label": "Name"}])
+    _join_realized_row_actions({"children": realized}, rows, {id(node): i for i, node in enumerate(realized)})
+    assert seen == names[:4] + names[-2:]
+    assert [r.cells[0].text for r in rows if r.actions] == ["first.txt", "report.v1.pdf"]
+    seen.clear()
+    _join_realized_row_actions({"children": []}, rows, {})
+    assert not seen
+
+
+def test_duplicate_direct_name_does_not_inherit_the_same_action_twice():
+    node = row("name", "name.txt")
+    rows = _direct_rows({"rows": [["name.txt"], ["NAME.TXT"]]}, [{"id": "name", "label": "Name"}])
+    rows[0].actions = [10]
+    _join_realized_row_actions({"children": [node]}, rows, {id(node): 1})
+    assert [r.actions for r in rows] == [[10], []]
+
+
+@pytest.mark.parametrize("order", ["one", "two", "reverse", "interrupted"])
+def test_shell_tabs_cannot_cross_certify_a_hidden_filename(monkeypatch, order):
+    """Use the production lookup, COM enumeration, item join and selection paths together."""
+    import sys
+
+    live_lookup, shell_items = uia.locate_uia_control, uia.explorer_shell_items
+    transfer_view = uia._explorer_transfer_view
+    node = row("alpha", "alpha.txt", r"C:\first\alpha.txt")
+    adapter, _, events = harness(monkeypatch, [[node]])
+    monkeypatch.setattr(uia, "locate_uia_control", live_lookup)
+    monkeypatch.setattr(uia, "explorer_shell_items", shell_items)
+    monkeypatch.setattr(uia, "_explorer_transfer_view", transfer_view)
+    monkeypatch.setattr(uia, "shallow_current_uia_element", lambda element: row("alpha"))
+    monkeypatch.setattr(uia, "_uia_wrapper_for_element", lambda element: SimpleNamespace(node_id="row-0"))
+    monkeypatch.setitem(sys.modules, "win32gui", SimpleNamespace(GetClassName=lambda handle: "CabinetWClass"))
+
+    def shell_view(path):
+        folder = SimpleNamespace(Self=SimpleNamespace(Path=path))
+        return SimpleNamespace(HWND=7, Document=SimpleNamespace(Folder=folder))
+
+    def windows():
+        first, second = shell_view(r"C:\first"), shell_view(r"C:\second")
+        yield second if order == "reverse" else first
+        if order == "interrupted":
+            raise RuntimeError("partial inventory")
+        if order != "one":
+            yield first if order == "reverse" else second
+
+    client = SimpleNamespace(Dispatch=lambda _: SimpleNamespace(Windows=windows))
+    monkeypatch.setitem(sys.modules, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setitem(sys.modules, "win32com", SimpleNamespace(client=client))
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    monkeypatch.setattr(uia.os.path, "isdir", lambda _: True)
+    monkeypatch.setattr(uia.os, "listdir", lambda folder: ["alpha.txt" if folder == r"C:\first" else "alpha.log"], raising=False)
+    monkeypatch.setattr(uia, "_filesystem_rows_for_folder", lambda folder: [[uia.os.listdir(folder)[0]]])
+    if order == "one":
+        assert uia.shell_folder_paths_by_hwnd() == {7: r"C:\first"}
+        assert uia.explorer_shell_rows(7)["rows"] == [["alpha.txt"]]
+        assert adapter._select_files_by_name(None, "s", ["alpha.txt"])["selected"] == ["alpha.txt"]
+        assert ("click", "row-0") in events
+    else:
+        assert not uia.shell_folder_paths_by_hwnd()
+        assert uia.explorer_shell_rows(7) is None
+        assert uia.explorer_shell_items(None) == []
+        assert uia._explorer_transfer_view(7) is None
+        with pytest.raises(AdapterError) as err:
+            adapter._select_files_by_name(None, "s", ["alpha.txt"])
+        assert err.value.code == "stale_ref"
+        assert events == ["snapshot"]
