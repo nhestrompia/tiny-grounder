@@ -56,6 +56,63 @@ const open = (destination, options) => __grounderCall('open', options ? [destina
 const snapshot = (options) => __grounderCall('snapshot', [options || {}]);
 const act = (action) => __grounderCall('act', [action]);
 const rows = (collection, options) => __grounderCall('rows', options ? [collection, options] : [collection]);
+async function openRows(url, collection, options) {
+  const fail = (code, detail, arrival) => {
+    const error = new Error(code + ': ' + detail);
+    error.op = 'openRows';
+    error.envelope = {error: {code, detail, ...(arrival ? {open: arrival} : {})}};
+    throw error;
+  };
+  if (typeof url !== 'string' || !/^https?:\/\/(?:[^@\s/?#\\]+@)?(?:\[[0-9a-f:.]+\]|[^:@/?#\s\\]+)(?::\d+)?(?:[/?#][^\s\\]*)?$/i.test(url))
+    fail('invalid_argument', 'openRows requires an explicit absolute HTTP(S) URL');
+  if (typeof collection !== 'string' || !collection.trim())
+    fail('invalid_argument', 'openRows requires a collection name or handle');
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)))
+    fail('invalid_argument', 'openRows options must be an object');
+  const plan = Object.assign({}, options || {});
+  const rowKeys = ['columns', 'where', 'group_by', 'measures', 'sort', 'limit', 'scope',
+    'max_pages', 'population_time_budget_seconds', 'detail', 'linked'];
+  for (const key of Object.keys(plan)) {
+    if (!rowKeys.includes(key) && !['view', 'disposition', 'stability'].includes(key))
+      fail('invalid_argument', 'openRows does not accept option ' + key);
+  }
+  if (plan.stability !== undefined && plan.stability !== 'standard')
+    fail('invalid_argument', 'openRows requires standard stability');
+  if (plan.disposition !== undefined && !['current', 'new'].includes(plan.disposition))
+    fail('invalid_argument', 'openRows disposition must be current or new');
+  const arrival = JSON.parse(__grounderHost('open', JSON.stringify([url, {
+    view: plan.view, disposition: plan.disposition || 'current', stability: 'standard'
+  }])));
+  __grounderCheck(arrival, 'open');
+  const data = arrival.data || {};
+  if (typeof arrival.surface !== 'string' || !arrival.surface.trim() ||
+      data.status !== 'arrived' || data.error || data.http_status >= 400 ||
+      (data.collection && (data.collection.ready === false ||
+        ['pending', 'loading', 'not_ready'].includes(data.collection.state))) ||
+      (data.requested_predicates || []).some(predicate => predicate.satisfied === false) ||
+      (data.filter_results || []).some(filter => filter.satisfied === false))
+    fail('open_not_ready', 'openRows requires a successful, ready arrival before reading rows', arrival);
+  const rowPlan = {};
+  for (const key of rowKeys) if (Object.prototype.hasOwnProperty.call(plan, key)) rowPlan[key] = plan[key];
+  rowPlan.surface = arrival.surface;
+  let result;
+  try { result = await rows(collection, rowPlan); }
+  catch (error) {
+    if (error.envelope && error.envelope.error) error.envelope.error.open = arrival;
+    throw error;
+  }
+  // A successful row read supersedes the page preview and its suggested
+  // read. Keep origin, applied view and predicate evidence with the rows.
+  if (plan.detail !== 'full') {
+    const pick = (obj, keys) => Object.fromEntries(keys.filter(k => k in obj).map(k => [k, obj[k]]));
+    const evidence = pick(data, ['status', 'identity', 'http_status', 'reused', 'active_filters',
+      'active_sort', 'requested_predicates', 'filter_results', 'side_effects', 'warnings']);
+    if (data.collection) evidence.collection = pick(data.collection, ['name','handle','ready','state']);
+    return Object.assign({}, result, {open: {surface: arrival.surface, revision: arrival.revision,
+      kind: arrival.kind, data: evidence}});
+  }
+  return Object.assign({}, result, {open: arrival});
+}
 const fetchRows = (target, collection, options) => __grounderCall('fetchRows', options ? [target, collection, options] : [target, collection]);
 function __grounderLinkedLiterals(value) {
   const out = [];
@@ -156,6 +213,7 @@ API_SIGNATURES = {
     "open": "open(destination, options?)",
     "snapshot": "snapshot(options?)",
     "rows": "rows(collection, options?)",
+    "openRows": "openRows(url, collection, options?)",
     "fetchRows": "fetchRows(urlOrUrls, collection, options?)",
     "lookupRows": "lookupRows(collection, optionsWithLinked)",
     "act": "act({op: 'fill', fields: [...]})",
@@ -172,7 +230,7 @@ API_CORRECTIONS = {
 }
 # One line naming every function a run script can call, for any "<name> is not defined" error.
 AVAILABLE_FUNCTIONS = (
-    "available: open, snapshot, act, rows, fetchRows, lookupRows, page.evaluate, checkpoint, timeLeft, helpers.mapSeries"
+    "available: open, openRows, snapshot, act, rows, fetchRows, lookupRows, page.evaluate, checkpoint, timeLeft, helpers.mapSeries"
 )
 
 
@@ -266,12 +324,16 @@ def _operation_summary(envelope: dict[str, Any]) -> dict[str, Any]:
     error = envelope.get("error") or {}
     raw_data = envelope.get("data")
     data = raw_data if isinstance(raw_data, dict) else {}
+    open_failed = envelope.get("kind") == "open" and data.get("status") not in {None, "arrived"}
     return {
         "kind": envelope.get("kind") or data.get("kind") or "operation",
-        "ok": not error,
+        "ok": not error and not open_failed,
         **({"error": error.get("code")} if error else {}),
         **({"surface": envelope.get("surface")} if envelope.get("surface") else {}),
         **({"rows": len(data.get("rows") or [])} if data.get("rows") is not None else {}),
+        **({key: data[key] for key in ("status", "reused", "http_status", "next_call")
+            if key in data and (key != "next_call" or open_failed)}
+           if envelope.get("kind") == "open" else {}),
     }
 
 
@@ -348,13 +410,18 @@ class _HostBridge:
         error = envelope.get("error")
         if error:
             self.errors.append({"op": op, "code": error.get("code"), "detail": str(error.get("detail", ""))[:300]})
+        elif op == "open" and isinstance(envelope.get("data"), dict):
+            data = envelope["data"]
+            if data.get("status") not in {None, "arrived"}:
+                self.errors.append({"op": op, "code": data["status"], "detail": str(data.get("error") or data["status"])[:300]})
         if envelope.get("surface"):
             self.surfaces_seen.add(str(envelope["surface"]))
         if not error:
             raw_data = envelope.get("data")
             data = raw_data if isinstance(raw_data, dict) else {}
             if op == "open":
-                self.effects["navigations"] += 1
+                if not data.get("reused"):
+                    self.effects["navigations"] += 1
                 opened_url = data.get("url") or (data.get("identity") or {}).get("url")
                 if opened_url:
                     self.opened_urls.append(str(opened_url))
@@ -477,6 +544,16 @@ class _HostBridge:
             state = self.core._resolve_surface(self._operation_surface(op, args), platform=self._web_platform())
         except ServerError as exc:
             if op == "open" and self._operation_surface(op, args) is None and exc.code == "unknown_surface":
+                return
+            # Explicit web URLs need no active tab. Never waive a desktop identity
+            # failure or ambiguity among native windows for this exception.
+            destination = args[0] if args else None
+            url = destination.get("url") if isinstance(destination, dict) else destination
+            explicit_url = isinstance(url, str) and urlparse(url).scheme in {"http", "https"} and bool(urlparse(url).netloc)
+            web_only = self._web_platform() == "web" or all(
+                getattr(adapter, "name", "") == "web" for adapter in self.core.adapters.values()
+            )
+            if op == "open" and explicit_url and web_only and exc.code == "ambiguous_surface":
                 return
             raise
         self._check_desktop_identity(state.id)

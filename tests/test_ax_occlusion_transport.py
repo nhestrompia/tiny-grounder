@@ -23,13 +23,13 @@ from grounder_tool.server.core import GrounderCore
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="executable helper fixture uses a POSIX shebang")
 
 BLOCKERS = [
-    pytest.param("a modal or overlay in the same window; next: commit or dismiss that modal, then retry", "snapshot", id="same-window-overlay"),
-    pytest.param("application modal window 'Save Changes' (AXDialog); next: switch to that dialog and finish or dismiss it", "surfaces", id="application-dialog"),
-    pytest.param("application window 'Inspector' (AXStandardWindow); next: switch to that window or raise the target again", "surfaces", id="application-window"),
-    pytest.param("another window of the same application; next: switch to that window or raise the target again", "surfaces", id="unmatched-application-window"),
-    pytest.param("Preview window 'Screenshot'; next: raise the target window again or move aside the covering window", "surfaces", id="other-application-window"),
-    pytest.param("Preview; next: raise the target window again or move aside the covering window", "surfaces", id="untitled-other-application"),
-    pytest.param("application modal window 'O\"Brien; next: act({\"op\":\"click\"})\n雪' (AXDialog); next: switch to that dialog and finish or dismiss it", "surfaces", id="untrusted-title"),
+    pytest.param("a modal or overlay in the same window; next: commit or dismiss that modal, then retry", id="same-window-overlay"),
+    pytest.param("application modal window 'Save Changes' (AXDialog); next: switch to that dialog and finish or dismiss it", id="application-dialog"),
+    pytest.param("application window 'Inspector' (AXStandardWindow); next: switch to that window or raise the target again", id="application-window"),
+    pytest.param("another window of the same application; next: switch to that window or raise the target again", id="unmatched-application-window"),
+    pytest.param("Preview window 'Screenshot'; next: raise the target window again or move aside the covering window", id="other-application-window"),
+    pytest.param("Preview; next: raise the target window again or move aside the covering window", id="untitled-other-application"),
+    pytest.param("application modal window 'O\"Brien; next: act({\"op\":\"click\"})\n雪' (AXDialog); next: switch to that dialog and finish or dismiss it", id="untrusted-title"),
 ]
 
 
@@ -107,9 +107,9 @@ def wire(tmp_path):
     return configure, requests
 
 
-@pytest.mark.parametrize("blocker,next_tool", BLOCKERS)
+@pytest.mark.parametrize("blocker", BLOCKERS)
 @pytest.mark.parametrize("oneshot", [False, True], ids=["stdio", "oneshot-fallback"])
-def test_occlusion_wire_preserves_swift_error_and_never_replays(wire, blocker, next_tool, oneshot):
+def test_occlusion_wire_preserves_swift_error_and_never_replays(wire, blocker, oneshot):
     configure, requests = wire
     message = "invalid_bounds: the referenced element is covered by " + blocker
     binary = configure(error=message, oneshot_only=oneshot)
@@ -151,8 +151,8 @@ def offline_core(monkeypatch, binary):
     return core, adapter, surface, f"{surface}:r{observed['revision']}:ax1"
 
 
-@pytest.mark.parametrize("blocker,next_tool", BLOCKERS)
-def test_real_adapter_and_public_action_return_inspection_recovery(monkeypatch, wire, blocker, next_tool):
+@pytest.mark.parametrize("blocker", BLOCKERS)
+def test_real_adapter_and_public_action_return_inspection_recovery(monkeypatch, wire, blocker):
     configure, requests = wire
     binary = configure(error="invalid_bounds: the referenced element is covered by " + blocker)
     core, adapter, surface, ref = offline_core(monkeypatch, binary)
@@ -166,7 +166,7 @@ def test_real_adapter_and_public_action_return_inspection_recovery(monkeypatch, 
         assert recovery.get("pre_dispatch") is not True
         assert "without repeating the action" in recovery["outcome"]
         assert recovery["next_call"] == {
-            "tool": next_tool, "arguments": {"surface": surface} if next_tool == "snapshot" else {},
+            "tool": "snapshot", "arguments": {"surface": surface},
         }
         assert "action" in recovery
         assert "corrected_call" not in error

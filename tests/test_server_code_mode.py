@@ -272,3 +272,27 @@ def test_rows_boolean_max_pages_is_rejected_as_invalid_argument():
         assert "max_pages" in out["error"]["operation_error"]["detail"]
     finally:
         core.close()
+
+
+def test_open_rows_uses_standard_arrival_and_reports_both_operations(web_core, nav_server):
+    out = web_core.run(
+        f"return await openRows('{nav_server}/skin', 'Products', {{columns:['Name','Price'], limit:2}});"
+    )
+    assert "error" not in out, out
+    result = out["data"]["returned"]
+    assert result["rows"] == [["Alpha", 19.99], ["Beta", 10]]
+    assert result["open"]["data"]["status"] == "arrived"
+    assert result["open"]["surface"] == out["receipt"]["operations"][1]["surface"]
+    assert "coverage" in result
+    assert out["receipt"]["operation_count"] == 2
+    assert out["receipt"]["effects"]["navigations"] == 1
+    assert out["receipt"]["effects"]["reads"] == 1
+
+
+def test_open_rows_real_http_error_cannot_read_the_error_document(web_core, nav_server):
+    out = web_core.run(f"return await openRows('{nav_server}/missing','Products');")
+    failure = out["error"]["operation_error"]
+    assert failure["code"] == "open_not_ready"
+    assert failure["open"]["data"]["http_status"] == 404
+    assert out["receipt"]["effects"]["reads"] == 0
+    assert out["receipt"]["operation_count"] == 1

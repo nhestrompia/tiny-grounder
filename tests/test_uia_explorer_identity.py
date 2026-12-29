@@ -1,0 +1,410 @@
+"""Offline Explorer identity, virtualized paging and hardware modifier effects."""
+from types import SimpleNamespace
+import ctypes
+
+import pytest
+
+from grounder.extract.explorer_identity import NameInventory, RowIndex, row_signature
+from grounder.extract.uia import _direct_rows, _join_realized_row_actions
+from grounder_tool.server import uia
+from grounder_tool.server.adapter import AdapterError
+
+
+def row(name, semantic=None, path=None):
+    node = {"control_type": "DataItem", "name": name}
+    if semantic:
+        node["semantic_name"] = semantic
+    if path:
+        node["shell_path"] = path
+    return node
+
+
+@pytest.mark.parametrize("nodes,query,known,expected", [
+    ([row("alpha", "alpha.log"), row("alpha", "alpha.txt")], "alpha.txt", [], 1),
+    ([row("alpha", "alpha.log")], "alpha.txt", ["alpha.txt"], None),
+    ([row("alpha", path=r"C:\files\alpha.log")], "alpha.txt", ["alpha.txt"], None),
+    ([row("alpha", "alpha.txt", r"C:\files\alpha.log")], "alpha.txt", [], None),
+    ([row("alpha")], "alpha.txt", [], None),
+    ([row("alpha")], "alpha.txt", ["alpha.txt"], 0),
+    ([row("alpha")], "alpha.txt", ["alpha.txt", "alpha.log"], None),
+    ([row("alpha"), row("alpha")], "alpha.txt", ["alpha.txt"], None),
+    ([row("alpha.txt"), row("alpha.txt")], "alpha.txt", [], None),
+    ([row("ALPHA", "Alpha.TXT")], "alpha.txt", [], 0),
+])
+def test_identity_matching(nodes, query, known, expected):
+    assert RowIndex(nodes).match(query, NameInventory(known)) == expected
+
+
+def test_join_never_shares_actions_between_same_stem_files():
+    columns = [{"id": "name", "label": "Name"}]
+    realized = [row("alpha")]
+    rows = _direct_rows({"rows": [["alpha.txt"], ["alpha.log"]]}, columns)
+    _join_realized_row_actions({"children": realized}, rows, {id(realized[0]): 1})
+    assert [r.actions for r in rows] == [[], []]
+    realized = [row("alpha", "alpha.log"), row("alpha", "alpha.txt")]
+    _join_realized_row_actions({"children": realized}, rows, {id(n): i for i, n in enumerate(realized)})
+    assert all(r.actions for r in rows)
+    assert rows[0].actions != rows[1].actions
+
+
+def test_unique_hidden_join_remains_actionable():
+    node = row("alpha")
+    rows = _direct_rows({"rows": [["alpha.txt"]]}, [{"id": "name", "label": "Name"}])
+    _join_realized_row_actions({"children": [node]}, rows, {id(node): 1})
+    assert rows[0].actions
+
+
+def harness(monkeypatch, pages):
+    adapter = object.__new__(uia.UIAutomationAdapter)
+    state = {"page": 0}
+    events = []
+    adapter._last_uia_elements = {}
+
+    def snapshot(canonical):
+        events.append("snapshot")
+        adapter._last_uia_elements[canonical] = {
+            f"row-{i}": (None, node) for i, node in enumerate(pages[state["page"]])
+        }
+        return SimpleNamespace(title="destination")
+
+    def scroll(window, anchor, action):
+        events.append(action["direction"])
+        state["page"] = min(len(pages) - 1, state["page"] + 1) if action["direction"] == "down" else 0
+
+    def locate(window, node_id, **kwargs):
+        events.append(("locate", node_id))
+        return uia.LocatedControl(SimpleNamespace(node_id=node_id), dict(kwargs["cached_elements"][node_id][1]))
+
+    adapter.snapshot = snapshot
+    monkeypatch.setattr(uia, "_window_handle", lambda _: 7)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
+    monkeypatch.setattr(uia, "explorer_shell_items", lambda _: [])
+    monkeypatch.setattr(uia, "_explorer_transfer_view", lambda handle, selection=False:
+                        (r"C:\files", [r"C:\files\alpha.txt"]) if selection else (r"C:\files\destination", []))
+    monkeypatch.setattr(uia, "_perform_uia_scroll", scroll)
+    monkeypatch.setattr(uia, "locate_uia_control", locate)
+    monkeypatch.setattr(uia, "_input_click_control", lambda control, _: events.append(("click", control.node_id)) or {})
+    monkeypatch.setattr(uia.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=SimpleNamespace(
+        keybd_event=lambda key, scan, flags, extra: events.append(("ctrl", flags)))), raising=False)
+    return adapter, state, events
+
+
+def test_fresh_full_identities_skip_scroll_and_scan_sleeps(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.log"), row("alpha", "alpha.txt")]])
+    receipt = adapter._select_files_by_name(None, "s", ["alpha.txt"])
+    assert receipt["selected"] == ["alpha.txt"] and not receipt["missing"]
+    assert ("click", "row-1") in events and ("click", "row-0") not in events
+    assert events.count("snapshot") == 1
+    assert "up" not in events and "down" not in events
+    assert ("sleep", .4) not in events and ("sleep", .45) not in events
+
+
+@pytest.mark.parametrize("operation", ["select", "find"])
+def test_recycled_ids_do_not_hide_the_new_page(monkeypatch, operation):
+    adapter, _, events = harness(monkeypatch, [[row("other", "other.txt")], [row("alpha", "alpha.txt")]])
+    if operation == "select":
+        result = adapter._select_files_by_name(None, "s", ["alpha.txt"])
+        assert result["selected"] == ["alpha.txt"]
+    else:
+        assert adapter._find_row_with_paging(None, "s", "alpha.txt")[0] == "row-0"
+    assert events.count("down") == 1
+
+
+@pytest.mark.parametrize("failure", ["third-row", "scroll", "snapshot"])
+def test_ctrl_released_after_later_failure(monkeypatch, failure):
+    nodes = [row(name, name) for name in ["one.txt", "two.txt", "three.txt"]]
+    adapter, _, events = harness(monkeypatch, [nodes])
+    original_locate = uia.locate_uia_control
+    if failure == "third-row":
+        def locate(window, node_id, **kwargs):
+            if node_id == "row-2":
+                raise AdapterError("stale_ref", "stale third row")
+            return original_locate(window, node_id, **kwargs)
+        monkeypatch.setattr(uia, "locate_uia_control", locate)
+        with pytest.raises(AdapterError):
+            adapter._select_files_by_name(None, "s", ["one.txt", "two.txt", "three.txt"])
+    else:
+        adapter._scroll_list_to_top = lambda *args: None
+        if failure == "scroll":
+            monkeypatch.setattr(uia, "_perform_uia_scroll", lambda *args: (_ for _ in ()).throw(RuntimeError("scroll")))
+        else:
+            snapshot = adapter.snapshot
+            def fail_snapshot(canonical):
+                if "down" in events:
+                    raise RuntimeError("snapshot")
+                return snapshot(canonical)
+            adapter.snapshot = fail_snapshot
+        result = adapter._select_files_by_name(None, "s", ["one.txt", "two.txt", "missing.txt"])
+        assert result["missing"] == ["missing.txt"]
+    assert [e for e in events if isinstance(e, tuple) and e[0] == "ctrl"] == [("ctrl", 0), ("ctrl", 2)]
+
+
+def test_top_scan_compares_ordered_content_not_recycled_ids(monkeypatch):
+    adapter, state, events = harness(monkeypatch, [[row("first")], [row("middle")], [row("last")]])
+    state["page"] = 2
+    adapter.snapshot("s")
+    def scroll(window, anchor, action):
+        events.append("up")
+        state["page"] = max(0, state["page"] - 1)
+    monkeypatch.setattr(uia, "_perform_uia_scroll", scroll)
+    adapter._scroll_list_to_top(None, "s")
+    assert state["page"] == 0 and events.count("up") == 3
+    assert row_signature([("same", row("a")), ("same2", row("b"))]) != row_signature([("same2", row("b")), ("same", row("a"))])
+
+
+def test_paste_verification_rejects_conflicting_semantic_identity(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.log")]])
+    adapter._select_files_by_name = lambda *args: {"selected": ["alpha.txt"], "missing": []}
+    adapter._find_row_with_paging = lambda *args: ("row-0", {"row-0": (None, row("destination", "destination", r"C:\files\destination"))})
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda window, keys: events.append(("keys", keys)))
+    ticks = iter(range(100))
+    monkeypatch.setattr(uia.time, "monotonic", lambda: next(ticks))
+    result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", False)
+    assert result["verified"] == [] and result["unverified"] == ["alpha.txt"]
+    assert ("keys", "^v") in events
+
+
+def test_fresh_snapshot_replaces_a_stale_exact_identity(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.log")]])
+    adapter._last_uia_elements["s"] = {"old": (None, row("alpha", "alpha.txt"))}
+    result = adapter._select_files_by_name(None, "s", ["alpha.txt"])
+    assert result["missing"] == ["alpha.txt"] and not result["selected"]
+    assert not [e for e in events if isinstance(e, tuple) and e[0] == "click"]
+    assert events[0] == "snapshot" and "up" in events
+
+
+@pytest.mark.parametrize("known,selected", [(["alpha.txt"], True), (["alpha.txt", "alpha.log"], False), ([], False)])
+def test_selection_requires_inventory_proof_for_hidden_extension(monkeypatch, known, selected):
+    adapter, _, events = harness(monkeypatch, [[row("alpha")]])
+    monkeypatch.setattr(uia, "explorer_shell_items", lambda _: [(name, name, name) for name in known])
+    result = adapter._select_files_by_name(None, "s", ["alpha.txt"])
+    assert result["selected"] == (["alpha.txt"] if selected else [])
+    assert result["missing"] == ([] if selected else ["alpha.txt"])
+    assert bool([e for e in events if isinstance(e, tuple) and e[0] == "click"]) is selected
+    assert "up" in events  # An unconfirmed display stem never justifies skipping normalization.
+
+
+def test_fast_path_requires_all_requested_identities(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.txt")]])
+    result = adapter._select_files_by_name(None, "s", ["alpha.txt", "missing.txt"])
+    assert result["missing"] == ["missing.txt"] and "up" in events
+
+
+def test_authoritative_fast_path_avoids_extra_inventory_calls(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("alpha", path=r"C:\files\alpha.txt")]])
+    def forbidden(*args):
+        pytest.fail("fresh authoritative identity needs no extra shell inventory or normalization")
+    monkeypatch.setattr(uia, "explorer_shell_items", forbidden)
+    adapter._scroll_list_to_top = forbidden
+    assert adapter._select_files_by_name(None, "s", ["alpha.txt"])["selected"] == ["alpha.txt"]
+    assert adapter._find_row_with_paging(None, "s", "alpha.txt")[0] == "row-0"
+    assert events.count("snapshot") == 2
+
+
+@pytest.mark.parametrize("names,query", [(["alpha.txt"], "alpha"), (["alpha", "alpha.txt"], "alpha"),
+                                         (["alpha.txt", "alpha.txt.log"], "alpha.txt")])
+def test_inventory_does_not_prove_an_ambiguous_exact_display(names, query):
+    assert RowIndex([row(query)]).match(query, NameInventory(names)) is None
+
+
+@pytest.mark.parametrize("known,expected", [(["alpha.txt"], ["alpha.txt"]), (["alpha.txt", "alpha.log"], [])])
+def test_paste_hidden_extension_verification_uses_complete_inventory(monkeypatch, known, expected):
+    adapter, _, _ = harness(monkeypatch, [[row("alpha")]])
+    adapter._select_files_by_name = lambda *args: {"selected": ["alpha.txt"], "missing": []}
+    adapter._find_row_with_paging = lambda *args: ("row-0", {"row-0": (None, row("destination", "destination", r"C:\files\destination"))})
+    monkeypatch.setattr(uia, "explorer_shell_items", lambda _: [(name, name, name) for name in known])
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda *args: None)
+    ticks = iter(range(100))
+    monkeypatch.setattr(uia.time, "monotonic", lambda: next(ticks))
+    result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
+    assert result["verified"] == expected
+    assert result.get("unverified", []) == ([] if expected else ["alpha.txt"])
+
+
+def test_selection_pattern_remains_preferred_without_pointer_or_ctrl(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("one", "one.txt"), row("two", "two.txt")]])
+    def locate(window, node_id, **kwargs):
+        pattern = SimpleNamespace(Select=lambda: events.append("select"),
+                                  AddToSelection=lambda: events.append("add"), CurrentIsSelected=True)
+        return uia.LocatedControl(SimpleNamespace(iface_selection_item=pattern), dict(kwargs["cached_elements"][node_id][1]))
+    monkeypatch.setattr(uia, "locate_uia_control", locate)
+    assert adapter._select_files_by_name(None, "s", ["one.txt", "two.txt"])["selected"] == ["one.txt", "two.txt"]
+    assert "select" in events and "add" in events
+    assert not [e for e in events if isinstance(e, tuple) and e[0] in {"ctrl", "click"}]
+
+
+@pytest.mark.parametrize("names,display,expected", [
+    (["alpha.txt"], "alpha", "alpha.txt"),
+    (["alpha.txt"], "alpha.txt", "alpha.txt"),
+    (["alpha.txt", "alpha.log"], "alpha", None),
+    (["alpha", "alpha.log"], "alpha", None),
+    (["a  b.txt"], "a b", None),
+    (["a  b.txt"], "a  b", "a  b.txt"),
+    (["ß.txt"], "ss", None),
+])
+def test_filesystem_enumeration_is_joined_by_unique_name_only(names, display, expected):
+    node = dict(row(display), automation_id="0")
+    items = [(name, name, "C:\\folder\\" + name) for name in names]
+    uia.augment_explorer_shell_item_names({"children": [node]}, items)
+    assert node.get("shell_path") == ("C:\\folder\\" + expected if expected else None)
+    if expected:
+        assert RowIndex([node]).match(expected) == 0
+
+
+def test_repeated_filenames_are_rejected_before_toggling_selection(monkeypatch):
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.txt")]])
+    with pytest.raises(AdapterError, match="distinct"):
+        adapter._select_files_by_name(None, "s", ["alpha.txt", "ALPHA.TXT"])
+    assert not events
+
+
+@pytest.mark.parametrize("operation", ["select", "copy", "move"])
+@pytest.mark.parametrize("pattern", [False, True])
+def test_real_lookup_cannot_relabel_recycled_row_and_send_input(monkeypatch, operation, pattern):
+    lookup = uia.locate_uia_control
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.txt", r"C:\files\alpha.txt")]])
+    monkeypatch.setattr(uia, "locate_uia_control", lookup)
+    monkeypatch.setattr(uia, "shallow_current_uia_element", lambda element: row("beta"))
+    control = SimpleNamespace(node_id="row-0")
+    if pattern:
+        control.iface_selection_item = SimpleNamespace(Select=lambda: events.append("select"), CurrentIsSelected=True)
+    monkeypatch.setattr(uia, "_uia_wrapper_for_element", lambda element: control)
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda *args: events.append("keys"))
+    with pytest.raises(AdapterError) as err:
+        if operation == "select":
+            adapter._select_files_by_name(None, "s", ["alpha.txt"])
+        else:
+            adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "dest", operation == "move")
+    assert err.value.code == "stale_ref"
+    assert events == ["snapshot"]
+
+
+@pytest.mark.parametrize("operation", ["select", "find"])
+def test_hidden_extension_inventory_expires_on_next_page(monkeypatch, operation):
+    adapter, state, events = harness(monkeypatch, [[row("other")], [row("alpha")]])
+
+    def listing(_):
+        names = ["alpha.txt", "alpha.log"] if state["page"] else ["alpha.txt"]
+        return [(name, name, name) for name in names]
+
+    monkeypatch.setattr(uia, "explorer_shell_items", listing)
+    if operation == "select":
+        result = adapter._select_files_by_name(None, "s", ["alpha.txt"])
+        assert result["missing"] == ["alpha.txt"]
+    else:
+        assert adapter._find_row_with_paging(None, "s", "alpha.txt") is None
+    assert "down" in events
+    assert not [e for e in events if isinstance(e, tuple) and e[0] == "click"]
+
+
+@pytest.mark.parametrize("listing,valid", [
+    ([("alpha.txt", "alpha.txt", r"C:\files\alpha.txt")], True),
+    ([("alpha.txt", "alpha.txt", r"C:\other\alpha.txt")], False),
+    ([("alpha.txt", "alpha.txt", r"C:\files\alpha.txt"), ("alpha.log", "alpha.log", r"C:\files\alpha.log")], False),
+    ([], False),
+])
+def test_live_row_with_same_label_requires_fresh_shell_proof(monkeypatch, listing, valid):
+    lookup = uia.locate_uia_control
+    adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.txt", r"C:\files\alpha.txt")]])
+    monkeypatch.setattr(uia, "locate_uia_control", lookup)
+    monkeypatch.setattr(uia, "shallow_current_uia_element", lambda element: row("alpha"))
+    monkeypatch.setattr(uia, "explorer_shell_items", lambda window: listing)
+    monkeypatch.setattr(uia, "_uia_wrapper_for_element", lambda element: SimpleNamespace(node_id="row-0"))
+    if valid:
+        assert adapter._select_files_by_name(None, "s", ["alpha.txt"])["selected"] == ["alpha.txt"]
+    else:
+        with pytest.raises(AdapterError) as err:
+            adapter._select_files_by_name(None, "s", ["alpha.txt"])
+        assert err.value.code == "stale_ref"
+    assert (("click", "row-0") in events) is valid
+    assert "up" not in events
+
+
+def test_uncertain_pattern_dispatch_never_falls_back_to_click(monkeypatch):
+    node = row("alpha", "alpha.txt")
+    adapter, _, events = harness(monkeypatch, [[node]])
+
+    def dispatch():
+        events.append("select")
+        raise TimeoutError()
+
+    control = SimpleNamespace(iface_selection_item=SimpleNamespace(Select=dispatch))
+    monkeypatch.setattr(uia, "locate_uia_control", lambda *a, **k: uia.LocatedControl(control, node))
+    with pytest.raises(AdapterError, match="unknown"):
+        adapter._select_files_by_name(None, "s", ["alpha.txt"])
+    assert events == ["snapshot", "select"]
+
+
+@pytest.mark.parametrize("failure,expected", [
+    ("selection", []), ("no_view", []), ("other_parent", ["^x"]),
+    ("no_arrival", ["^x", "{ENTER}"]), ("lost_focus", ["^x", "{ENTER}"]),
+    ("ok", ["^x", "{ENTER}", "^v"]), ("stale", ["^x", "{ENTER}", "^v"]),
+])
+def test_transfer_requires_exact_selection_folder_and_foreground(monkeypatch, failure, expected):
+    folder = r"C:\other\destination" if failure == "other_parent" else r"C:\files\destination"
+    nodes = [row("alpha.txt", "alpha.txt", r"C:\files\alpha.txt"), row("destination", "destination", folder)]
+    adapter, _, events = harness(monkeypatch, [nodes])
+    keys = []
+
+    def view(handle, selection=False):
+        if failure == "no_view":
+            return None
+        if selection:
+            return r"C:\files", [r"C:\files\other.txt" if failure == "selection" else r"C:\files\alpha.txt"]
+        return (r"C:\files\destination-old" if failure == "no_arrival" else folder), []
+
+    monkeypatch.setattr(uia, "_explorer_transfer_view", view)
+    def send(_, seq):
+        keys.append(seq)
+        if seq == "^v" and failure != "stale":
+            nodes[0] = row("alpha.txt", "alpha.txt", r"C:\files\destination\alpha.txt")
+
+    monkeypatch.setattr(uia, "_send_key_sequence", send)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 8 if failure == "lost_focus" and "{ENTER}" in keys else 7)
+    ticks = iter(range(100))
+    monkeypatch.setattr(uia.time, "monotonic", lambda: next(ticks))
+    if failure == "stale":
+        result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
+        assert not result["verified"] and result["unverified"] == ["alpha.txt"]
+    elif failure == "ok":
+        result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
+        assert result["verified"] == ["alpha.txt"]
+        assert events.count("snapshot") == 3  # source, destination lookup, post-paste
+    else:
+        with pytest.raises(AdapterError) as err:
+            adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
+        assert err.value.code in {"stale_ref", "action_failed", "unavailable"}
+    assert keys == expected
+
+
+@pytest.mark.parametrize("view_count", [0, 1, 2])
+def test_shell_transfer_binding_requires_one_view_and_fresh_selection(monkeypatch, view_count):
+    import sys
+
+    selections = []
+    items = [SimpleNamespace(Path=r"C:\source\alpha.txt")]
+
+    def read_selection():
+        selections.append("read")
+        return items
+
+    document = SimpleNamespace(SelectedItems=read_selection)
+    view = SimpleNamespace(HWND=7, Document=document)
+    other = SimpleNamespace(HWND=8, Document=None)
+    shell = SimpleNamespace(Windows=lambda: [other] + [view] * view_count)
+    client = SimpleNamespace(Dispatch=lambda _: shell)
+    monkeypatch.setitem(sys.modules, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setitem(sys.modules, "win32com", SimpleNamespace(client=client))
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    monkeypatch.setattr(uia, "_shell_window_filesystem_path", lambda win: r"C:\source")
+    if view_count != 1:
+        assert uia._explorer_transfer_view(7, selection=True) is None
+        assert not selections
+    else:
+        assert uia._explorer_transfer_view(7) == (r"C:\source", [])
+        assert not selections
+        assert uia._explorer_transfer_view(7, selection=True) == (r"C:\source", [items[0].Path])
+        items.clear()
+        assert uia._explorer_transfer_view(7, selection=True) == (r"C:\source", [])
+        assert len(selections) == 2

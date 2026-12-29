@@ -172,17 +172,15 @@ def _occlusion_recovery(detail: str, surface: str) -> dict[str, Any] | None:
         return None
     blocker = detail[len(prefix):]
     if blocker.startswith("a modal or overlay in the same window;"):
-        return {
-            "action": "inspect the overlay before interacting with the covered control",
-            "next_call": {"tool": "snapshot", "arguments": {"surface": surface}},
-        }
-    if blocker.startswith("application modal window '"):
+        action = "inspect the overlay before interacting with the covered control"
+    elif blocker.startswith("application modal window '"):
         action = "inspect the application's modal dialog before returning to the target"
     elif blocker.startswith(("application window '", "another window of the same application;")):
         action = "check the application's windows and bring the intended one forward"
     else:
         action = "check which window covers the target before bringing the target forward"
-    return {"action": action, "next_call": {"tool": "surfaces", "arguments": {}}}
+    # The default MCP profile exposes the window inventory through snapshot.
+    return {"action": action, "next_call": {"tool": "snapshot", "arguments": {"surface": surface}}}
 
 
 def capture_bounds(window_info: dict[str, Any]) -> list[float]:

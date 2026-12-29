@@ -8,12 +8,14 @@ Windows-only pywinauto layer and is never imported or required on macOS/Linux.
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 import re
 import sys
 from typing import Any, Iterable
 from urllib.parse import quote
 
 from grounder.records import Cell, Collection, Element, Page, Row, validate_element
+from grounder.extract.explorer_identity import NameInventory, RowIndex, normalize
 
 CONTROL_ROLES = {
     "button": "button",
@@ -488,32 +490,24 @@ def _join_realized_row_actions(collection_node: dict[str, Any], rows: list[Row],
     were not clickable and agents fell back to coordinates plus screenshot verification — the dominant
     waste in Explorer manipulation tasks. The visible slice still exists as realized row nodes in the
     tree; matching them by display name restores click/select actionability for exactly those rows.
-    Explorer hides extensions for known types, so a row also matches when the realized label is the
-    filesystem stem of the direct-read name.
+    Hidden-extension matches require unique stems in the full direct inventory and a unique
+    realized row. Semantic/path identities override display names; no action is shared by rows.
     """
-    realized: dict[str, dict[str, Any]] = {}
-    for child in _children(collection_node):
-        if _ctype(child) not in ROW_TYPES:
+    realized = [child for child in _children(collection_node) if _ctype(child) in ROW_TYPES]
+    names = [next((cell.text for cell in row.cells if cell.text), "") for row in rows]
+    viewport = RowIndex(realized)
+    inventory = NameInventory(names)
+    name_counts = Counter(map(normalize, names))
+    assignments: dict[int, list[Row]] = {}
+    for row, name in zip(rows, names):
+        if row.actions or name_counts[normalize(name)] != 1:
             continue
-        label = _name(child).casefold()
-        if label and label not in realized:
-            realized[label] = child
-    if not realized:
-        return
-    for row in rows:
-        if row.actions:
-            continue
-        name = next((cell.text for cell in row.cells if cell.text), "")
-        folded = " ".join(name.casefold().split())
-        if not folded:
-            continue
-        stem = folded.rsplit(".", 1)[0] if "." in folded else folded
-        node = realized.get(folded)
-        if node is None:
-            node = realized.get(stem)
-        if node is None:
-            continue
-        row.actions = _row_actions(node, object_to_element)
+        index = viewport.match(name, inventory)
+        if index is not None:
+            assignments.setdefault(index, []).append(row)
+    for index, matched in assignments.items():
+        if len(matched) == 1:
+            matched[0].actions = _row_actions(realized[index], object_to_element)
 
 
 def _direct_rows(provided: dict[str, Any], columns: list[dict[str, str]]) -> list[Row]:

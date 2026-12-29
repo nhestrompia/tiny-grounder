@@ -73,7 +73,7 @@ from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
 from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image, validate_mcp_max_side
-from grounder_tool.server.waitops import normalise_predicate, wait_match
+from grounder_tool.server.waitops import normalise_predicate, run_batch_wait, wait_match
 from grounder_tool.server.waits import wait_until
 
 
@@ -119,7 +119,9 @@ def expand_wait_step(raw: Any) -> Any:
     rest = {key: item for key, item in raw.items() if key != "wait"}
     cap_ms = int(WAIT_STEP_MAX_SECONDS * 1000)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return {**rest, "op": "wait", "ms": int(round(min(max(float(value), 0.0), WAIT_STEP_MAX_SECONDS) * 1000))}
+        if value < 0 or (isinstance(value, float) and not math.isfinite(value)):
+            return {**rest, "op": "wait", "ms": value}
+        return {**rest, "op": "wait", "ms": round(min(value, WAIT_STEP_MAX_SECONDS) * 1000)}
     if isinstance(value, str) and value.strip():
         text = value.strip()
         try:
@@ -128,10 +130,10 @@ def expand_wait_step(raw: Any) -> Any:
             seconds = None
         if seconds is not None:
             return {**rest, "op": "wait", "ms": int(round(min(seconds, WAIT_STEP_MAX_SECONDS) * 1000))}
-        timeout = rest.get("timeout_ms")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-            timeout = cap_ms
-        return {**rest, "op": "wait", "text": text, "timeout_ms": min(int(timeout), cap_ms)}
+        timeout = rest.get("timeout_ms", cap_ms)
+        if type(timeout) in (int, float) and (isinstance(timeout, int) or math.isfinite(timeout)):
+            timeout = min(timeout, cap_ms)
+        return {**rest, "op": "wait", "text": text, "timeout_ms": timeout}
     return raw
 
 
@@ -1655,9 +1657,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         use_cache: bool = True,
         in_batch: bool = False,
     ):
+        routed_state = self.states.get(surface)
         state = self._state(surface)
         adapter = self._adapter(state)
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
+        if (in_batch and spec["op"] == "key" and routed_state is not None
+                and routed_state.adapter == "uia" and state is not routed_state):
+            raise ServerError("wrong_surface", "the keyboard target changed before dispatch")
         self._validate_revision_type(revision)
         # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported. It must also run before any
@@ -3241,6 +3247,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 routed["surface"] = explicit_ref_surface
             elif pinned_surface is not None:
                 routed["surface"] = pinned_surface
+        # A plain key following a confirmed UIA pin has no target to resolve.
+        # _prepare_action still refreshes the inventory immediately before each
+        # dispatch. Explicit targets, aliases and refs keep normal routing.
+        pinned = self.states.get(pinned_surface) if pinned_surface else None
+        if (
+            pinned is not None and pinned.adapter == "uia" and getattr(self, "_last_resolved_surface_id", None) == pinned.id
+            and clean.get("op") == "key" and not clean.get("ref")
+            and "surface" not in raw and "revision" not in raw
+        ):
+            self._validate_state_platform(pinned, platform)
+            surface_id, revision = pinned.id, pinned.revision
         if surface_id is None or revision is None:
             _payload, surface_id, revision = self._action_target(routed, platform=platform)
         cross_surface_desktop = (
@@ -3365,68 +3382,32 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                     details["row_click"] = True
 
             if opname == "wait":
-                # Batch-inline wait: agents otherwise screenshot-poll while apps settle (save dialogs,
-                # services starting, repaint after theme changes). Not part of the advertised op enum —
-                # the schema stays byte-identical; the desktop act description teaches the shape.
-                wait_error = None
-                matched = None
+                # A wait is a precondition for every remaining step. A failed
+                # observation must not change the routing of future input.
                 try:
-                    state = self.states.get(pinned_surface) if pinned_surface else None
-                    if state is None:
-                        state = self._resolve_surface(raw.get("surface"), platform=validated_platform, remember_selection=False)
-                    adapter = self._adapter(state)
-                    ms = raw.get("ms")
-                    timeout_ms = raw.get("timeout_ms", 3000)
-                    for value, name in ((timeout_ms, "timeout_ms"),):
-                        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 30000:
-                            raise ServerError("invalid_argument", f"wait {name} must be a number 0-30000")
-                    if isinstance(ms, bool) or (ms is not None and not isinstance(ms, (int, float))):
-                        raise ServerError("invalid_argument", "wait ms must be a number")
-                    if ms is not None and not 0 <= ms <= 30000:
-                        raise ServerError("invalid_argument", "wait ms must be a number 0-30000")
-                    text = raw.get("text")
-                    if ms is not None and text in (None, ""):
-                        import time as _t
-                        _t.sleep(min(float(ms), 30000) / 1000.0)
-                        matched = True
-                    elif isinstance(text, str) and text:
-                        gone = bool(raw.get("gone"))
-                        pred = {"type": "text_gone" if gone else "text_present", "text": text}
-                        initial_page = state.page or self._extract(state)
-                        last_page = initial_page
-
-                        def matched_now() -> bool:
-                            nonlocal last_page
-                            last_page = adapter.extract(state.id)
-                            # Match against the extracted page text rather than adapter.body_text:
-                            # the extraction is already paid for inside the poll loop, and page text
-                            # is uniform across adapters that have no body_text fast path.
-                            haystack = " ".join(
-                                " ".join(filter(None, (el.text, el.value or "", el.context)))
-                                for el in last_page.elements
-                            )
-                            needle = str(pred.get("text", ""))
-                            return (needle not in haystack) if pred["type"] == "text_gone" else (needle in haystack)
-
-                        matched = bool(wait_until(matched_now, float(timeout_ms) / 1000.0))
-                        commit_page(state, last_page)
+                    requested = raw.get("surface")
+                    if pinned_surface is not None:
+                        if requested not in (None, "current", "active", pinned_surface):
+                            raise ServerError("wrong_surface", "wait must target the batch surface")
+                        state = self.states.get(pinned_surface)
+                        if state is None:
+                            raise ServerError("unknown_surface", "the batch surface is no longer available")
                     else:
-                        raise ServerError("invalid_argument", 'wait needs ms (plain settle) or text (poll until present; add "gone":true to wait for disappearance)')
+                        state = self._resolve_surface(requested, platform=validated_platform, remember_selection=False)
+                    run_batch_wait(raw, state, self._adapter(state))
                 except (ServerError, AdapterError) as exc:
-                    wait_error = {"code": exc.code, "detail": exc.detail}
-                if wait_error is not None:
-                    steps.append({"index": index, "revision": 0, "action": "wait", "status": "failed", "error": wait_error})
+                    steps.append({
+                        "index": index, "action": "wait", "status": "failed",
+                        "error": {"code": exc.code, "detail": exc.detail},
+                        **({"wait_timeout": True} if exc.code == "timeout" else {}),
+                    })
                     stopped_at = index
                     break
                 if pinned_surface is None:
                     pinned_surface = self._last_resolved_surface_id = state.id
                 steps.append({
-                    "index": index,
-                    "revision": self.states.get(pinned_surface).revision if self.states.get(pinned_surface) else 0,
-                    "action": "wait",
-                    "status": "settled",
-                    **({"wait_matched": True} if matched is True else {}),
-                    **({"wait_timeout": True} if matched is False else {}),
+                    "index": index, "revision": state.revision, "action": "wait",
+                    "status": "settled", "wait_matched": True,
                 })
                 continue
 

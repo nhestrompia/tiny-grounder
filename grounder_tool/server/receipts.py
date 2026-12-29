@@ -352,7 +352,7 @@ DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do n
 
 
 def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, Any]:
-    """Share repeated guidance inside one AX action receipt, keeping per-ref state intact."""
+    """Project exact AX control/guidance overlaps while keeping per-ref state intact."""
     if adapter != "ax":
         return _drop_empty(out)
     out = dict(out)
@@ -367,6 +367,44 @@ def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, 
     seen: dict[str, dict[str, Any]] = {}
     rename_examples: set[str] = set()
 
+    descriptions = [out.get("focus")]
+    for key in ("selected", "form"):
+        if isinstance(out.get(key), list):
+            descriptions.extend(out[key])
+    additions = [item for item in (out.get("state_changes") if isinstance(out.get("state_changes"), list) else [])
+                 if isinstance(item, dict) and item.get("type") == "element_added"]
+
+    def same(value: Any, other: Any) -> bool:
+        # Python considers False == 0, including inside example payloads. State and
+        # actionable instructions require exact JSON types as well as equal values.
+        if type(value) is not type(other):
+            return False
+        if isinstance(value, dict):
+            return value.keys() == other.keys() and all(same(item, other[key]) for key, item in value.items())
+        if isinstance(value, list):
+            return len(value) == len(other) and all(same(a, b) for a, b in zip(value, other))
+        return value == other
+
+    def matching(control: dict[str, Any], candidates: list[Any]) -> list[dict[str, Any]]:
+        return [item for item in candidates if isinstance(item, dict) and control.get("ref")
+                and all(key in control and key in item and same(control[key], item[key])
+                        for key in ("ref", "role", "label"))]
+
+    if isinstance(out.get("handles"), dict):
+        handles = dict(out["handles"])
+        controls = handles.get("controls")
+        if isinstance(controls, list):
+            # A handle adds no next-step information when one current description
+            # already carries every field. Never combine partial/conflicting views
+            # to prove coverage, or remove focus/selection/transition membership.
+            handles["controls"] = [control for control in controls if not (
+                isinstance(control, dict) and any(
+                    all(key in item and same(value, item[key]) for key, value in control.items())
+                    for item in matching(control, descriptions + additions)
+                )
+            )]
+        out["handles"] = _drop_empty(handles)
+
     def compact(control: Any) -> Any:
         if not isinstance(control, dict) or not control.get("ref"):
             return control
@@ -378,7 +416,7 @@ def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, 
             if key not in item:
                 continue
             value = item[key]
-            if key in previous and previous[key] == value:
+            if key in previous and same(previous[key], value):
                 item.pop(key)
             else:
                 previous[key] = value
@@ -413,6 +451,19 @@ def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, 
             if isinstance(handles.get(key), list):
                 handles[key] = [compact(item) for item in handles[key]]
         out["handles"] = handles
+    if isinstance(out.get("state_changes"), list):
+        controls = (out.get("handles") or {}).get("controls") or []
+        candidates = [*descriptions, *controls]
+        changes = []
+        for change in out["state_changes"]:
+            item = dict(change) if isinstance(change, dict) else change
+            if isinstance(item, dict) and item.get("type") == "element_added":
+                for key in ("operations", "example", "finish_example", "input_hint", "shortcut_hint"):
+                    if key in item and any(key in control and same(item[key], control[key])
+                                           for control in matching(item, candidates)):
+                        item.pop(key)
+            changes.append(item)
+        out["state_changes"] = changes
     return _drop_empty(out)
 
 
@@ -1432,7 +1483,7 @@ def _compact_desktop_batch_step(step: dict[str, Any], *, uia: bool = False) -> d
     readback = compact_desktop_readback(step.get("readback"))
     if readback:
         out["readback"] = readback
-    for key in ("opened", "paste_effect", "file_op"):
+    for key in ("opened", "paste_effect", "file_op", "wait_timeout", "wait_matched"):
         if step.get(key):
             out[key] = step[key]
     error = step.get("error")

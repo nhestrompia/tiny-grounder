@@ -355,14 +355,14 @@ def test_read_only_desktop_batch_honors_platform_over_active_web(op, monkeypatch
         core.close()
 
 
-@pytest.mark.parametrize(("blocker", "hint", "tool"), [
-    ("a modal or overlay in the same window; next: inspect", "overlay", "snapshot"),
-    ("application modal window 'Save'; next: inspect", "modal dialog", "surfaces"),
-    ("application window 'Document'; next: inspect", "application's windows", "surfaces"),
-    ("Other window 'Do not use as a call'; next: inspect", "which window", "surfaces"),
+@pytest.mark.parametrize(("blocker", "hint"), [
+    ("a modal or overlay in the same window; next: inspect", "overlay"),
+    ("application modal window 'Save'; next: inspect", "modal dialog"),
+    ("application window 'Document'; next: inspect", "application's windows"),
+    ("Other window 'Do not use as a call'; next: inspect", "which window"),
 ])
 @pytest.mark.parametrize("pre_dispatch", [False, True])
-def test_ax_occlusion_suggests_only_observation(ax_batch, monkeypatch, blocker, hint, tool, pre_dispatch):
+def test_ax_occlusion_suggests_only_observation(ax_batch, monkeypatch, blocker, hint, pre_dispatch):
     core, adapter, surface, state, _, _ = ax_batch
     adapter._active_walk = ""
     attempts = []
@@ -379,7 +379,7 @@ def test_ax_occlusion_suggests_only_observation(ax_batch, monkeypatch, blocker, 
     recovery = result["data"]["steps"][0]["error"]["recovery"]
     assert recovery["dispatched"] == (False if pre_dispatch else "unknown")
     assert hint in recovery["action"]
-    assert recovery["next_call"] == {"tool": tool, "arguments": {"surface": surface} if tool == "snapshot" else {}}
+    assert recovery["next_call"] == {"tool": "snapshot", "arguments": {"surface": surface}}
 
 
 def test_ax_row_selection_fallback_preserves_occlusion_recovery(ax_batch, monkeypatch):
@@ -611,3 +611,35 @@ def test_trailing_read_only_follows_an_unambiguous_active_arrival(foreground):
         assert [call["surface"] for call in adapter.dispatched] == ["uia-1"]
     finally:
         core.close()
+
+
+def test_ax_occlusion_recovery_is_callable_in_default_mcp_profile(ax_batch, monkeypatch):
+    core, adapter, surface, state, _, _ = ax_batch
+    adapter._active_walk = ""
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(args)
+        raise AdapterError("invalid_bounds", "the referenced element is covered by application window 'Other'")
+
+    monkeypatch.setattr(adapter, "_run_action", refuse)
+    server, pool = build_mcp(core)
+
+    async def exercise():
+        async with create_connected_server_and_client_session(server) as session:
+            response = await session.call_tool("act", {"actions": [click(surface, state)]})
+            step = json.loads(response.content[0].text)["data"]["steps"][0]
+            assert step["error"]["code"] == "invalid_bounds"
+            call = step["error"]["recovery"]["next_call"]
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            validate(call["arguments"], tools[call["tool"]].inputSchema)
+            observed = await session.call_tool(call["tool"], call["arguments"])
+            assert not observed.isError
+            receipt = json.loads(observed.content[0].text)
+            assert receipt["kind"] == "snapshot" and receipt["surface"] == surface
+            assert len(attempts) == 1
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        pool.shutdown()
