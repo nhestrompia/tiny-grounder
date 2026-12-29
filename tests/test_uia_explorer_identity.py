@@ -198,15 +198,24 @@ def test_fast_path_requires_all_requested_identities(monkeypatch):
     assert result["missing"] == ["missing.txt"] and "up" in events
 
 
-def test_authoritative_fast_path_avoids_extra_inventory_calls(monkeypatch):
+def test_authoritative_rows_skip_paging_but_recheck_live_identity_before_input(monkeypatch):
+    lookup = uia.locate_uia_control
     adapter, _, events = harness(monkeypatch, [[row("alpha", path=r"C:\files\alpha.txt")]])
-    def forbidden(*args):
-        pytest.fail("fresh authoritative identity needs no extra shell inventory or normalization")
-    monkeypatch.setattr(uia, "explorer_shell_items", forbidden)
-    adapter._scroll_list_to_top = forbidden
+    monkeypatch.setattr(uia, "locate_uia_control", lookup)
+    monkeypatch.setattr(uia, "shallow_current_uia_element", lambda element: row("alpha"))
+    monkeypatch.setattr(uia, "_uia_wrapper_for_element", lambda element: SimpleNamespace(node_id="row-0"))
+
+    def listing(_):
+        events.append("inventory")
+        return [("alpha.txt", "alpha.txt", r"C:\files\alpha.txt")]
+
+    monkeypatch.setattr(uia, "explorer_shell_items", listing)
+    adapter._scroll_list_to_top = lambda *args: pytest.fail("realized rows should not require paging")
     assert adapter._select_files_by_name(None, "s", ["alpha.txt"])["selected"] == ["alpha.txt"]
     assert adapter._find_row_with_paging(None, "s", "alpha.txt")[0] == "row-0"
-    assert events.count("snapshot") == 2
+    assert [event for event in events if event in ("snapshot", "inventory", ("click", "row-0"))] == [
+        "snapshot", "inventory", ("click", "row-0"), "snapshot",
+    ]
 
 
 @pytest.mark.parametrize("names,query", [(["alpha.txt"], "alpha"), (["alpha", "alpha.txt"], "alpha"),
