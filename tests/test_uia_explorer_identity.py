@@ -387,50 +387,74 @@ def test_transfer_requires_exact_selection_folder_and_foreground(monkeypatch, fa
     assert keys == expected
 
 
+def install_shell(monkeypatch, windows):
+    import sys
+
+    client = SimpleNamespace(Dispatch=lambda _: SimpleNamespace(Windows=windows))
+    monkeypatch.setitem(sys.modules, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
+    monkeypatch.setitem(sys.modules, "win32com", SimpleNamespace(client=client))
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+
+
 @pytest.mark.parametrize("after_click,expected_keys", [
     ("wrong", ["^c"]), ("multiple", ["^c"]), ("empty", ["^c"]),
     ("changed_folder", ["^c"]), ("lost_view", ["^c"]), ("lost_focus", ["^c"]),
     ("opened", ["^c", "^v"]), ("immediate", ["^c", "{ENTER}", "^v"]),
-    ("delayed", ["^c", "{ENTER}", "^v"]),
+    ("delayed", ["^c", "{ENTER}", "^v"]), ("second_tab", ["^c"]),
+    ("delayed_open", ["^c", "^v"]), ("slow_arrival", ["^c", "{ENTER}", "^v"]),
 ])
 def test_transfer_checks_destination_selection_before_enter(monkeypatch, after_click, expected_keys):
+    """Run the production transfer and Shell binding together against a simulated Shell."""
+    transfer_view = uia._explorer_transfer_view
     source, target = r"C:\files", r"C:\files\destination"
     original = r"C:\files\alpha.txt"
     nodes = [row("alpha.txt", "alpha.txt", original), row("destination", "destination", target)]
     adapter, _, events = harness(monkeypatch, [nodes])
-    keys, probes = [], []
+    monkeypatch.setattr(uia, "_explorer_transfer_view", transfer_view)
+    monkeypatch.setattr(uia.os.path, "isdir", lambda path: path in {source, target, r"C:\other"})
+    keys, arrivals = [], []
 
-    def view(handle, selection=False):
+    def folder_and_selection():
         if not keys:
-            assert selection
             return source, [original]
-        if not selection:
-            assert "{ENTER}" in keys or after_click == "opened"
+        if "{ENTER}" in keys:
+            arrivals.append(True)
+            if after_click == "slow_arrival" and len(arrivals) <= 2:
+                return source, [target]
             return target, []
         assert ("click", "row-1") in events
-        probes.append(handle)
-        if after_click == "opened":
-            return target, [original]
-        if after_click == "lost_view":
-            return None
+        settled = ("sleep", 0.25) in events
+        if after_click == "opened" or (after_click == "delayed_open" and settled):
+            return target, []
         if after_click == "changed_folder":
             return r"C:\other", [target]
         if after_click == "multiple":
             return source, [target, original]
         if after_click == "empty":
             return source, []
-        if after_click == "wrong" or (after_click == "delayed" and len(probes) == 1):
+        if after_click == "wrong" or (after_click in {"delayed", "delayed_open"} and not settled):
             return source, [original]
         return source, [target]
+
+    def windows():
+        path, selected = folder_and_selection()
+        folder = SimpleNamespace(Self=SimpleNamespace(Path=path))
+        document = SimpleNamespace(Folder=folder, SelectedItems=lambda: [SimpleNamespace(Path=p) for p in selected])
+        view = SimpleNamespace(HWND=7, Document=document)
+        if keys and after_click == "lost_view":
+            return []
+        if keys and after_click == "second_tab":
+            return [view, view]
+        return [view]
 
     def send(_, key):
         keys.append(key)
         if key == "^v":
             nodes[0] = row("alpha.txt", "alpha.txt", target + r"\alpha.txt")
 
-    monkeypatch.setattr(uia, "_explorer_transfer_view", view)
+    install_shell(monkeypatch, windows)
     monkeypatch.setattr(uia, "_send_key_sequence", send)
-    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 8 if probes and after_click == "lost_focus" else 7)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 8 if keys and after_click == "lost_focus" else 7)
     if "^v" in expected_keys:
         result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", False)
         assert result["verified"] == ["alpha.txt"]
@@ -438,18 +462,16 @@ def test_transfer_checks_destination_selection_before_enter(monkeypatch, after_c
         with pytest.raises(AdapterError) as err:
             adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", False)
         assert err.value.code == {
-            "lost_focus": "unavailable", "lost_view": "stale_ref", "changed_folder": "stale_ref",
+            "lost_focus": "unavailable", "lost_view": "stale_ref", "changed_folder": "stale_ref", "second_tab": "stale_ref",
         }.get(after_click, "action_failed")
     assert keys == expected_keys
-    delayed = after_click in {"delayed", "wrong", "multiple", "empty"}
-    assert probes == [7] * (2 if delayed else 1)
+    delayed = after_click in {"delayed", "delayed_open", "wrong", "multiple", "empty"}
     assert events.count(("sleep", 0.25)) == int(delayed)
+    assert events.count(("sleep", 0.1)) == (2 if after_click == "slow_arrival" else 0)
 
 
 @pytest.mark.parametrize("view_count", [0, 1, 2])
 def test_shell_transfer_binding_requires_one_view_and_fresh_selection(monkeypatch, view_count):
-    import sys
-
     selections = []
     items = [SimpleNamespace(Path=r"C:\source\alpha.txt")]
 
@@ -460,11 +482,7 @@ def test_shell_transfer_binding_requires_one_view_and_fresh_selection(monkeypatc
     document = SimpleNamespace(SelectedItems=read_selection)
     view = SimpleNamespace(HWND=7, Document=document)
     other = SimpleNamespace(HWND=8, Document=None)
-    shell = SimpleNamespace(Windows=lambda: [other] + [view] * view_count)
-    client = SimpleNamespace(Dispatch=lambda _: shell)
-    monkeypatch.setitem(sys.modules, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
-    monkeypatch.setitem(sys.modules, "win32com", SimpleNamespace(client=client))
-    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    install_shell(monkeypatch, lambda: [other] + [view] * view_count)
     monkeypatch.setattr(uia, "_shell_window_filesystem_path", lambda win: r"C:\source")
     if view_count != 1:
         assert uia._explorer_transfer_view(7, selection=True) is None
@@ -562,10 +580,7 @@ def test_shell_tabs_cannot_cross_certify_a_hidden_filename(monkeypatch, order):
         if order != "one":
             yield first if order == "reverse" else second
 
-    client = SimpleNamespace(Dispatch=lambda _: SimpleNamespace(Windows=windows))
-    monkeypatch.setitem(sys.modules, "pythoncom", SimpleNamespace(CoInitialize=lambda: None))
-    monkeypatch.setitem(sys.modules, "win32com", SimpleNamespace(client=client))
-    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    install_shell(monkeypatch, windows)
     monkeypatch.setattr(uia.os.path, "isdir", lambda _: True)
     monkeypatch.setattr(uia.os, "listdir", lambda folder: ["alpha.txt" if folder == r"C:\first" else "alpha.log"], raising=False)
     monkeypatch.setattr(uia, "_filesystem_rows_for_folder", lambda folder: [[uia.os.listdir(folder)[0]]])
