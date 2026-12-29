@@ -198,7 +198,7 @@ def test_fast_path_requires_all_requested_identities(monkeypatch):
     assert result["missing"] == ["missing.txt"] and "up" in events
 
 
-def test_authoritative_rows_skip_paging_but_recheck_live_identity_before_input(monkeypatch):
+def test_authoritative_rows_skip_paging_but_recheck_identity_before_input(monkeypatch):
     lookup = uia.locate_uia_control
     adapter, _, events = harness(monkeypatch, [[row("alpha", path=r"C:\files\alpha.txt")]])
     monkeypatch.setattr(uia, "locate_uia_control", lookup)
@@ -320,7 +320,7 @@ def test_hidden_extension_inventory_expires_on_next_page(monkeypatch, operation)
     ([("alpha.txt", "alpha.txt", r"C:\files\alpha.txt"), ("alpha.log", "alpha.log", r"C:\files\alpha.log")], False),
     ([], False),
 ])
-def test_live_row_with_same_label_requires_fresh_shell_proof(monkeypatch, listing, valid):
+def test_recycled_row_with_same_label_requires_fresh_shell_proof(monkeypatch, listing, valid):
     lookup = uia.locate_uia_control
     adapter, _, events = harness(monkeypatch, [[row("alpha", "alpha.txt", r"C:\files\alpha.txt")]])
     monkeypatch.setattr(uia, "locate_uia_control", lookup)
@@ -610,7 +610,7 @@ def test_shell_tabs_cannot_cross_certify_a_hidden_filename(monkeypatch, order):
 
 
 @pytest.mark.parametrize("label", ["alpha", "alpha.txt", "a.b", ".hidden", "ß", "a  b", "README"])
-def test_single_live_row_preserves_all_full_tree_collisions(label):
+def test_single_shallow_row_preserves_all_full_tree_collisions(label):
     import copy
 
     # Compare one shallow live row with the full-tree join. A full name,

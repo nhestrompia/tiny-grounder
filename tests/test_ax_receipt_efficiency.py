@@ -218,7 +218,7 @@ def test_row_property_goal_keeps_pending_inline_editor_guidance_first(value):
 
 
 @pytest.mark.parametrize("reason", ["ambiguous", "disabled", "menu", "context_menu", "closed", "opened", "empty"])
-def test_ax_property_hint_requires_one_live_target_without_a_menu_or_window_transition(reason):
+def test_ax_property_hint_requires_one_current_target_without_a_menu_or_window_transition(reason):
     row = Element(1, "other", "Row", selected=True, collection_row=True, enabled=reason != "disabled")
     elements = [row]
     if reason == "ambiguous":
