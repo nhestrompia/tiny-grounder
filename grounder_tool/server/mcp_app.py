@@ -135,7 +135,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "End a batch with {\"op\":\"snapshot\"}, {\"op\":\"find\",\"text\":\"…\"}, {\"op\":\"screenshot\"} or {\"op\":\"ocr\"} to read in one call. "
     "Menus in one op: {\"op\":\"context_menu\",\"ref\":\"R\",\"path\":[\"New\",\"Key\"]} or {\"op\":\"menu\",\"path\":[\"Edit\",\"New\",\"Key\"]}; batch a ref-less type after it to name the new item. "
     "Key {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves; prefer key chords over menus. "
-    'Use {"op":"wait","ms":200} or {"op":"wait","text":"Save"} until shown. Timeout stops the batch. '
+    'Pause {"op":"wait","ms":1000} ({"wait":1}) or await {"op":"wait","text":"Save"}. Timeout stops the batch. '
     "read_text reads editors; replace_text rewrites exact text; omit replace. "
     "type without ref types into whatever has focus (grids, canvases) — one op for the text. "
     "Batched row clicks multi-select (ctrl+click). "
