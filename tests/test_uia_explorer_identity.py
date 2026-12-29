@@ -80,8 +80,14 @@ def harness(monkeypatch, pages):
     monkeypatch.setattr(uia, "os", SimpleNamespace(path=SimpleNamespace(isdir=lambda path: path == r"C:\files\destination")))
     monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
     monkeypatch.setattr(uia, "explorer_shell_items", lambda _: [])
-    monkeypatch.setattr(uia, "_explorer_transfer_view", lambda handle, selection=False:
-                        (r"C:\files", [r"C:\files\alpha.txt"]) if selection else (r"C:\files\destination", []))
+    selections = iter([r"C:\files\alpha.txt", r"C:\files\destination"])
+
+    def transfer_view(handle, selection=False):
+        if not selection:
+            return r"C:\files\destination", []
+        return r"C:\files", [next(selections)]
+
+    monkeypatch.setattr(uia, "_explorer_transfer_view", transfer_view)
     monkeypatch.setattr(uia, "_perform_uia_scroll", scroll)
     monkeypatch.setattr(uia, "locate_uia_control", locate)
     monkeypatch.setattr(uia, "_input_click_control", lambda control, _: events.append(("click", control.node_id)) or {})
@@ -351,6 +357,8 @@ def test_transfer_requires_exact_selection_folder_and_foreground(monkeypatch, fa
     def view(handle, selection=False):
         if failure == "no_view":
             return None
+        if selection and keys:
+            return r"C:\files", [folder]
         if selection:
             return r"C:\files", [r"C:\files\other.txt" if failure == "selection" else r"C:\files\alpha.txt"]
         return (r"C:\files\destination-old" if failure == "no_arrival" else folder), []
@@ -377,6 +385,65 @@ def test_transfer_requires_exact_selection_folder_and_foreground(monkeypatch, fa
             adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
         assert err.value.code in {"stale_ref", "action_failed", "unavailable"}
     assert keys == expected
+
+
+@pytest.mark.parametrize("after_click,expected_keys", [
+    ("wrong", ["^c"]), ("multiple", ["^c"]), ("empty", ["^c"]),
+    ("changed_folder", ["^c"]), ("lost_view", ["^c"]), ("lost_focus", ["^c"]),
+    ("opened", ["^c", "^v"]), ("immediate", ["^c", "{ENTER}", "^v"]),
+    ("delayed", ["^c", "{ENTER}", "^v"]),
+])
+def test_transfer_checks_destination_selection_before_enter(monkeypatch, after_click, expected_keys):
+    source, target = r"C:\files", r"C:\files\destination"
+    original = r"C:\files\alpha.txt"
+    nodes = [row("alpha.txt", "alpha.txt", original), row("destination", "destination", target)]
+    adapter, _, events = harness(monkeypatch, [nodes])
+    keys, probes = [], []
+
+    def view(handle, selection=False):
+        if not keys:
+            assert selection
+            return source, [original]
+        if not selection:
+            assert "{ENTER}" in keys or after_click == "opened"
+            return target, []
+        assert ("click", "row-1") in events
+        probes.append(handle)
+        if after_click == "opened":
+            return target, [original]
+        if after_click == "lost_view":
+            return None
+        if after_click == "changed_folder":
+            return r"C:\other", [target]
+        if after_click == "multiple":
+            return source, [target, original]
+        if after_click == "empty":
+            return source, []
+        if after_click == "wrong" or (after_click == "delayed" and len(probes) == 1):
+            return source, [original]
+        return source, [target]
+
+    def send(_, key):
+        keys.append(key)
+        if key == "^v":
+            nodes[0] = row("alpha.txt", "alpha.txt", target + r"\alpha.txt")
+
+    monkeypatch.setattr(uia, "_explorer_transfer_view", view)
+    monkeypatch.setattr(uia, "_send_key_sequence", send)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 8 if probes and after_click == "lost_focus" else 7)
+    if "^v" in expected_keys:
+        result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", False)
+        assert result["verified"] == ["alpha.txt"]
+    else:
+        with pytest.raises(AdapterError) as err:
+            adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", False)
+        assert err.value.code == {
+            "lost_focus": "unavailable", "lost_view": "stale_ref", "changed_folder": "stale_ref",
+        }.get(after_click, "action_failed")
+    assert keys == expected_keys
+    delayed = after_click in {"delayed", "wrong", "multiple", "empty"}
+    assert probes == [7] * (2 if delayed else 1)
+    assert events.count(("sleep", 0.25)) == int(delayed)
 
 
 @pytest.mark.parametrize("view_count", [0, 1, 2])

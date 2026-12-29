@@ -6345,10 +6345,22 @@ class UIAutomationAdapter(DesktopAdapter):
         clicked = _input_click_control(located.control, window)
         if clicked is None:
             raise AdapterError("action_failed", "could not click the destination folder row")
-        time.sleep(0.25)
-        if not os.path.isdir(target):
-            raise AdapterError("stale_ref", "the Explorer destination is no longer a folder")
-        send("{ENTER}")
+        # A click can miss, retain the old selection, or open the folder
+        # itself in single-click mode. Only press Enter on the exact folder.
+        for attempt in range(2):
+            view = _explorer_transfer_view(handle, selection=True)
+            if not view or not os.path.isdir(target):
+                raise AdapterError("stale_ref", "Explorer destination folder could not be confirmed after click")
+            if normalize(view[0]) == target_path:
+                break
+            if normalize(view[0]) != normalize(source[0]):
+                raise AdapterError("stale_ref", "Explorer changed folders after the destination click")
+            if len(view[1]) == 1 and normalize(view[1][0]) == target_path:
+                send("{ENTER}")
+                break
+            if attempt:
+                raise AdapterError("action_failed", "Explorer did not confirm the destination selection; Enter was refused")
+            time.sleep(0.25)
         # A parent title containing the destination name does not prove navigation.
         # Poll the bound folder instead of walking the entire UIA tree on each try.
         def at_destination() -> bool:
