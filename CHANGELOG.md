@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Adding a final desktop read no longer redirects earlier keyboard input. Failed waits retain completed steps, and compact macOS batches no longer hide the first full state receipt.
+- Explorer checks live filename collisions without indexing unrelated files for every selected row.
 - A text wait that times out now stops the batch before dependent input. The first poll reads the target once, including on a cold start.
 - The web `run` tool can open a known URL and read a table in one call with [`openRows`](docs/batch-efficiency.md). The read stays on the returned tab and requires a successful arrival.
 - Explorer checks filenames against shell identities and skips scrolling when every target is already identified. Windows batches avoid repeated window discovery for keys on a pinned window.

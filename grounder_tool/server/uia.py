@@ -4126,10 +4126,18 @@ def augment_explorer_shell_item_names(root: dict[str, Any], items: list[tuple[st
         return 0
     # UIA automation ids are not filesystem enumeration indices. Only
     # associate labels that identify a single entry in the complete listing.
+    # Live input revalidates one shallow row against a fresh listing. Keep
+    # all potential collisions, without building an index of the whole folder.
+    # A full tree may contain other labels and still needs the entire index.
+    single = normalize(root.get("name")) if not root.get("children") else ""
+    prefix = single + "."
     by_display: dict[str, list[tuple[str, str, str]]] = {}
     for item in items:
         full = normalize(item[1])
-        for display in {normalize(item[0]), full, ntpath.splitext(full)[0]} - {""}:
+        label = normalize(item[0])
+        if single and single != label and single != full and not full.startswith(prefix):
+            continue
+        for display in {label, full, ntpath.splitext(full)[0]} - {""}:
             by_display.setdefault(display, []).append(item)
     changed = 0
 

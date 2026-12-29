@@ -607,3 +607,19 @@ def test_shell_tabs_cannot_cross_certify_a_hidden_filename(monkeypatch, order):
             adapter._select_files_by_name(None, "s", ["alpha.txt"])
         assert err.value.code == "stale_ref"
         assert events == ["snapshot"]
+
+
+@pytest.mark.parametrize("label", ["alpha", "alpha.txt", "a.b", ".hidden", "ß", "a  b", "README"])
+def test_single_live_row_preserves_all_full_tree_collisions(label):
+    import copy
+
+    # Compare one shallow live row with the full-tree join. A full name,
+    # hidden extension, or unrelated filename with the same display may collide.
+    for extra in ([], [label], [label + ".log"], ["elsewhere"], [label.upper() + ".TXT"]):
+        names = [label + ".txt", "unrelated.bin", label + ".extra.txt", *extra]
+        items = [(label if name == "elsewhere" else name, name, "C:\\files\\" + name) for name in names]
+        live = row(label)
+        tree_row = copy.deepcopy(live)
+        expected = uia.augment_explorer_shell_item_names({"children": [tree_row]}, items)
+        assert uia.augment_explorer_shell_item_names(live, items) == expected
+        assert live == tree_row

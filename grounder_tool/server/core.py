@@ -3314,6 +3314,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             slim["re_resolved"] = True
         return slim
 
+    def _observe_batch_wait(
+        self, step: dict[str, Any], pinned_surface: str | None, platform: str | None,
+    ) -> SurfaceState:
+        requested = step.get("surface")
+        if pinned_surface is not None:
+            if requested not in (None, "current", "active", pinned_surface):
+                raise ServerError("wrong_surface", "wait must target the batch surface")
+            state = self.states.get(pinned_surface)
+            if state is None:
+                raise ServerError("unknown_surface", "the batch surface is no longer available")
+        else:
+            state = self._resolve_surface(requested, platform=platform, remember_selection=False)
+        run_batch_wait(step, state, self._adapter(state))
+        return state
+
     def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
         target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
@@ -3384,25 +3399,20 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             if opname == "wait":
                 # A wait is a precondition for every remaining step. A failed
                 # observation must not change the routing of future input.
-                try:
-                    requested = raw.get("surface")
-                    if pinned_surface is not None:
-                        if requested not in (None, "current", "active", pinned_surface):
-                            raise ServerError("wrong_surface", "wait must target the batch surface")
-                        state = self.states.get(pinned_surface)
-                        if state is None:
-                            raise ServerError("unknown_surface", "the batch surface is no longer available")
-                    else:
-                        state = self._resolve_surface(requested, platform=validated_platform, remember_selection=False)
-                    run_batch_wait(raw, state, self._adapter(state))
-                except (ServerError, AdapterError) as exc:
+                observation = self._call_read(
+                    pinned_surface or "", lambda: self._observe_batch_wait(raw, pinned_surface, validated_platform),
+                    tool="act", arguments={"action": raw},
+                )
+                if isinstance(observation, dict):
+                    error = observation["error"]
                     steps.append({
                         "index": index, "action": "wait", "status": "failed",
-                        "error": {"code": exc.code, "detail": exc.detail},
-                        **({"wait_timeout": True} if exc.code == "timeout" else {}),
+                        "error": {"code": error["code"], "detail": error["detail"]},
+                        **({"wait_timeout": True} if error["code"] == "timeout" else {}),
                     })
                     stopped_at = index
                     break
+                state = observation
                 if pinned_surface is None:
                     pinned_surface = self._last_resolved_surface_id = state.id
                 steps.append({
@@ -3451,7 +3461,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 break
 
             data = out["data"]
-            if trailing_read is not None and out.get("surface"):
+            # A read may follow the final explicit target, but must never
+            # change where a later input or wait in the batch is routed.
+            if trailing_read is not None and index == len(actions) - 1 and out.get("surface"):
                 pinned_surface = str(out["surface"])
             popup_owner = self._closed_popup_owner(pinned_surface) if pinned_surface else None
             if popup_owner:
@@ -3503,11 +3515,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         if deferred_extract and pinned_surface:
             state_for_extract = self.states.get(pinned_surface)
             if state_for_extract is not None:
-                try:
-                    self._extract(state_for_extract)
-                except AdapterError as exc:
+                final = self._call_read(pinned_surface, lambda: self._extract(state_for_extract), tool="act_read")
+                if isinstance(final, dict):
                     diff_complete = False
-                    final_extraction_error = {"code": exc.code, "detail": exc.detail}
+                    final_extraction_error = {key: final["error"][key] for key in ("code", "detail")}
 
         # Non-UIA coordinate tokens die with the batch. UIA retains the pixel frame only; a later
         # click_at must revalidate its captured HWND, process and bounds before using those pixels.
@@ -3518,7 +3529,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 if touched_state.adapter != "uia":
                     touched_state.image_frame = None
         state = self.states.get(pinned_surface) if pinned_surface else None
-        last_committed = state.page if state is not None else None
+        # A failed final walk leaves the pre-write page in state. Never
+        # present that stale inventory or its values as a post-write readback.
+        last_committed = state.page if state is not None and final_extraction_error is None else None
         # Capture before window discovery or receipt construction can refresh the inventory.
         snapshot = None
         if trailing_read is not None and trailing_read["op"] == "snapshot" and stopped_at is None:
@@ -3631,7 +3644,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.
             if isinstance(adapter, DesktopAdapter):
-                data["post_state"] = self._desktop_post_state_deduped(state, last_committed)
+                # Compact AX builds its own changed-control projection below.
+                # Do not mark an undisclosed full inventory as already seen.
+                if state.adapter != "ax" or detail_value != "compact":
+                    data["post_state"] = self._desktop_post_state_deduped(state, last_committed)
             else:
                 form_controls = receipt_form_controls(state, last_committed)
                 if form_controls:
@@ -3680,7 +3696,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         if state is not None and state.adapter == "uia":
             typed_action = next((item for item in reversed(actions) if item.get("op") in {"type", "fill"}), None)
             if typed_action is not None:
-                pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed or state.page)
+                pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed)
                 if pending_dialog is not None:
                     data["pending_dialog"] = pending_dialog
             data = compact_uia_act_receipt(data, state.id)
