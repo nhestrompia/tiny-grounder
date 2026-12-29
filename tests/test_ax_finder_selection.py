@@ -76,7 +76,7 @@ def test_disappearing_item_after_deselect_is_not_silently_removed_from_transfer(
 
 
 def test_occluded_group_exposes_inspection_only_and_cannot_replay(finder):
-    core, world, _, _ = finder
+    core, world, _, surface = finder
 
     def refuse(w, action, node):
         raise AdapterError("invalid_bounds", "the referenced element is covered by another window of the same application; next: inspect", pre_dispatch=True)
@@ -84,7 +84,9 @@ def test_occluded_group_exposes_inspection_only_and_cannot_replay(finder):
     world.on_action = refuse
     error = move(core)["error"]
     assert error["code"] == "invalid_bounds"
-    assert error["recovery"]["next_call"] == {"tool": "surfaces", "arguments": {}}
+    call = error["recovery"]["next_call"]
+    assert call == {"tool": "snapshot", "arguments": {"surface": surface}}
+    assert core.snapshot(**call["arguments"])["kind"] == "snapshot"
     assert error["recovery"]["dispatched"] == "unknown"
     assert len(world.actions) == 1
 

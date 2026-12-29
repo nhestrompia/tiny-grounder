@@ -104,10 +104,22 @@ async function openRows(url, collection, options) {
   // A successful row read supersedes the page preview and its suggested
   // read. Keep origin, applied view and predicate evidence with the rows.
   if (plan.detail !== 'full') {
-    const pick = (obj, keys) => Object.fromEntries(keys.filter(k => k in obj).map(k => [k, obj[k]]));
+    const pick = (obj, keys) => Object.fromEntries(keys.filter(k =>
+      obj[k] != null && (!Array.isArray(obj[k]) || obj[k].length)).map(k => [k, obj[k]]));
     const evidence = pick(data, ['status', 'identity', 'http_status', 'reused', 'active_filters',
       'active_sort', 'requested_predicates', 'filter_results', 'side_effects', 'warnings']);
     if (data.collection) evidence.collection = pick(data.collection, ['name','handle','ready','state']);
+    if (data.identity) evidence.identity = pick(data.identity, ['url','title']);
+    if (evidence.requested_predicates) {
+      // Do not echo the same absolute URL three times. Redirects and
+      // nontrivial view predicates retain the requested and observed values.
+      const retained = evidence.requested_predicates.filter(p =>
+        !(p.type === 'destination' && p.satisfied === true && p.requested === url &&
+          p.observed?.url === url && evidence.identity?.url === url &&
+          p.observed.title === evidence.identity.title));
+      if (retained.length) evidence.requested_predicates = retained;
+      else delete evidence.requested_predicates;
+    }
     return Object.assign({}, result, {open: {surface: arrival.surface, revision: arrival.revision,
       kind: arrival.kind, data: evidence}});
   }

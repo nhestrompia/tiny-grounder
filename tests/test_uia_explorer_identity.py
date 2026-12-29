@@ -77,6 +77,7 @@ def harness(monkeypatch, pages):
 
     adapter.snapshot = snapshot
     monkeypatch.setattr(uia, "_window_handle", lambda _: 7)
+    monkeypatch.setattr(uia, "os", SimpleNamespace(path=SimpleNamespace(isdir=lambda path: path == r"C:\files\destination")))
     monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
     monkeypatch.setattr(uia, "explorer_shell_items", lambda _: [])
     monkeypatch.setattr(uia, "_explorer_transfer_view", lambda handle, selection=False:
@@ -408,3 +409,26 @@ def test_shell_transfer_binding_requires_one_view_and_fresh_selection(monkeypatc
         items.clear()
         assert uia._explorer_transfer_view(7, selection=True) == (r"C:\source", [])
         assert len(selections) == 2
+
+
+@pytest.mark.parametrize("vanishes_after,expected_keys", [(0, []), (1, ["^c"]), (2, ["^c"])])
+def test_regular_file_or_replaced_folder_is_never_opened(monkeypatch, vanishes_after, expected_keys):
+    nodes = [row("alpha.txt", "alpha.txt", r"C:\files\alpha.txt"),
+             row("launch.exe", "launch.exe", r"C:\files\launch.exe")]
+    adapter, _, events = harness(monkeypatch, [nodes])
+    checks = []
+
+    def directory(path):
+        checks.append(path)
+        return len(checks) <= vanishes_after
+
+    monkeypatch.setattr(uia.os.path, "isdir", directory)
+    keys = []
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda _, seq: keys.append(seq))
+    with pytest.raises(AdapterError) as err:
+        adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "launch.exe", False)
+    assert err.value.code == ("invalid_argument" if not vanishes_after else "stale_ref")
+    assert checks == [r"C:\files\launch.exe"] * (vanishes_after + 1)
+    assert keys == expected_keys
+    if not vanishes_after:
+        assert ("click", "row-1") not in events

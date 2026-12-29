@@ -263,3 +263,19 @@ def test_compact_open_drops_preview_only_after_success_and_full_keeps_it():
     assert full["open"] == core.arrival
     assert compact["rows"] == full["rows"]
     assert compact["coverage"] == full["coverage"]
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_compact_open_omits_only_repeated_destination_evidence(redirect):
+    core = SyntheticCore()
+    requested = "https://example.test/items"
+    observed = {"url": requested + ("/moved" if redirect else ""), "title": "Items"}
+    destination = {"type": "destination", "requested": requested, "observed": observed, "satisfied": True}
+    sort = {"type": "sort", "requested": {"field": "Name"}, "satisfied": True}
+    core.arrival["data"].update(identity=observed, requested_predicates=[destination, sort])
+    returned = evaluate(core, SCRIPT)["data"]["returned"]
+    data = returned["open"]["data"]
+    assert data["identity"] == observed
+    assert data["requested_predicates"] == ([destination, sort] if redirect else [sort])
+    if not redirect:
+        assert json.dumps(returned).count(requested) == 1

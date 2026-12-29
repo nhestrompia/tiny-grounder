@@ -6347,6 +6347,7 @@ class UIAutomationAdapter(DesktopAdapter):
         if not sel["selected"]:
             raise AdapterError("action_failed", "none of the named files could be selected")
         handle = _window_handle(window)
+
         def send(keys: str) -> None:
             if handle is None or foreground_window_handle() != handle:
                 raise AdapterError("unavailable", "Explorer lost foreground focus; keyboard input was refused")
@@ -6357,7 +6358,10 @@ class UIAutomationAdapter(DesktopAdapter):
             normalize(ntpath.join(source[0], name)) for name in names
         ):
             raise AdapterError("action_failed", "Explorer did not confirm the exact selected files before copy or cut")
-        target_path = normalize(ntpath.join(source[0], destination))
+        target = ntpath.join(source[0], destination)
+        target_path = normalize(target)
+        if not os.path.isdir(target):
+            raise AdapterError("invalid_argument", "the Explorer destination must be an existing subfolder")
         send("^x" if move else "^c")
         time.sleep(0.3)
         found = self._find_row_with_paging(window, canonical, destination)
@@ -6368,12 +6372,14 @@ class UIAutomationAdapter(DesktopAdapter):
             )
         node_id, cached = found
         located = _live_explorer_row(window, node_id, cached, destination)
-        if normalize(located.node.get("shell_path")) != target_path:
+        if normalize(located.node.get("shell_path")) != target_path or not os.path.isdir(target):
             raise AdapterError("stale_ref", "Explorer destination no longer belongs to the source folder")
         clicked = _input_click_control(located.control, window)
         if clicked is None:
             raise AdapterError("action_failed", "could not click the destination folder row")
         time.sleep(0.25)
+        if not os.path.isdir(target):
+            raise AdapterError("stale_ref", "the Explorer destination is no longer a folder")
         send("{ENTER}")
         # A parent title containing the destination name does not prove navigation.
         # Poll the bound folder instead of walking the entire UIA tree on each try.
