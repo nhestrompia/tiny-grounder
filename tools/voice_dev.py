@@ -1,6 +1,6 @@
 """Run the voice-v0 desktop dev split (tools/voice_dev_tasks.json) on the VMs, one task per VM lock hold.
 
-    python -m tools.voice_dev run OUT [--platform mac|win] [--only ID ...] [--config planner/configs/voice-v0.toml]
+    python -m tools.voice_dev run OUT [--platform mac|win] [--config CFG] [--tasks FILE] [--only ID ...]
     python -m tools.voice_dev report OUT [OUT2]
 
 Per task: take /tmp/tg-<vm>vm.lock (owner "<label> <date>"), set up its scratch folder (and any app state) in the VM,
@@ -235,7 +235,9 @@ def main(argv: list[str]) -> int:
     plat = argv[argv.index("--platform") + 1] if "--platform" in argv else ""
     only = argv[argv.index("--only") + 1:] if "--only" in argv else []
     config = argv[argv.index("--config") + 1] if "--config" in argv else "planner/configs/voice-v0.toml"
-    tasks = [t for t in json.loads(TASKS.read_text())["tasks"] if (not plat or t["platform"] == plat) and (not only or t["id"] in only)]
+    file = Path(argv[argv.index("--tasks") + 1]) if "--tasks" in argv else TASKS
+    only = [a for a in only if a not in ("--tasks", str(file))]
+    tasks = [t for t in json.loads(file.read_text())["tasks"] if (not plat or t["platform"] == plat) and (not only or t["id"] in only)]
     for t in tasks:
         row = run_task(t, out, config, "t3/voice-v0 dev")
         if row.get("invalid"):

@@ -541,6 +541,26 @@ def test_spoken_postcondition_quit_is_not_closing_a_window() -> None:
     assert not any(i.kind == "quit" for i in goal_intents("close this tab", spoken=True))
 
 
+def test_app_names_ignore_spacing_and_case() -> None:
+    from grounder_planner.assistant.steps import app_name
+    assert app_name("text edit", "macos") == app_name("TextEdit", "macos") == app_name("Text Edit", "macos") == "TextEdit"
+    assert app_name("Face Time", "macos") == "FaceTime" and app_name("app store", "macos") == "App Store"
+    assert app_name("Note Pad", "windows") == "Notepad" and app_name("snippingtool", "windows") == "Snipping Tool"
+    assert app_name("text", "macos") is None
+    assert compile_request("Quit text edit", "macos")[0][0].args == {"app": "TextEdit"}
+
+
+def test_spoken_postcondition_quit_matches_names_that_differ_in_spacing() -> None:
+    from grounder_planner.skills.intents import Facts, goal_intents, unmet
+    quit_te = _r("quit_app", {"app": "TextEdit"}, "TextEdit quit: its window ax-textedit is gone")
+    assert unmet(goal_intents("Quit text edit", spoken=True), Facts(steps=[quit_te])) == []
+    quit_pp = _r("quit_app", {"app": "Power Point"}, "Power Point quit")
+    assert unmet(goal_intents("quit powerpoint", spoken=True), Facts(steps=[quit_pp])) == []
+    # a different app is still not the one asked for
+    assert unmet(goal_intents("quit text edit", spoken=True), Facts(steps=[_r("quit_app", {"app": "Notes"}, "Notes quit")]))
+    assert unmet(goal_intents("quit text edit", spoken=True), Facts(steps=[_r("quit_app", {"app": "Text"}, "Text quit")]))
+
+
 def test_spoken_postcondition_answer_must_come_from_the_asked_item() -> None:
     s = make_session()
     s.goal = "Goal: what's on my camping list"

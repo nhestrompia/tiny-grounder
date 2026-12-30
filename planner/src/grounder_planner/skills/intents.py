@@ -248,6 +248,8 @@ def _shown(target: str, facts: Facts, names: Iterable[str] | None = None, eviden
         return False
     if all(w in have or w.rstrip("s") in have for w in want):
         return True
+    if _squashed_match(want, _words(seen)):
+        return True
     # a phrase the alias table (or a confirmed ask) maps to a label: that label shown stands for the phrase
     for phrase, labels in facts.aliases.items():
         pw = _words(phrase)
@@ -257,6 +259,18 @@ def _shown(target: str, facts: Facts, names: Iterable[str] | None = None, eviden
                     _words(lab) and all(w in have for w in _words(lab)) for lab in labels):
                 return True
     return False
+
+
+def _squashed_match(want: list[str], seen: list[str]) -> bool:
+    """Names that differ only in spacing are the same name: speech writes "text edit" for TextEdit and "power point"
+    for PowerPoint, and a label may be split the other way. The whole target, spaces removed, must equal one seen
+    word or a run of up to three adjacent seen words joined."""
+    squash = "".join(want)
+    if len(squash) < 4:
+        return False
+    if len(want) > 1 and squash in seen:
+        return True
+    return any("".join(seen[i:i + n]) == squash for n in (2, 3) for i in range(len(seen) - n + 1))
 
 
 def _verified(facts: Facts, names: Iterable[str]) -> list[Any]:

@@ -1,0 +1,33 @@
+{
+ "_about": "Settings dev requests for voice-v0, written from general knowledge of what people ask a voice assistant about system settings. Not everyday-benchmark text. Dark mode, accent colour and key repeat are the skills-gate dev Mac families (demo/macapps/tasks.json systemsettings-*). Each task quits System Settings first and restores the setting after.",
+ "tasks": [
+  {"id": "s-accent", "platform": "mac", "family": "settings_select", "request": "change the accent colour to purple",
+   "pre": "osascript -e 'quit app \"System Settings\"'; sleep 1",
+   "check": "[ \"$(defaults read -g AppleAccentColor 2>/dev/null)\" = 5 ]",
+   "cleanup": "defaults delete -g AppleAccentColor 2>/dev/null; osascript -e 'quit app \"System Settings\"'"},
+  {"id": "s-keyrepeat", "platform": "mac", "family": "settings_slider", "request": "make the key repeat rate as fast as it goes",
+   "pre": "defaults write -g KeyRepeat -int 6; osascript -e 'quit app \"System Settings\"'; sleep 1",
+   "check": "[ \"$(defaults read -g KeyRepeat 2>/dev/null)\" -le 2 ]",
+   "cleanup": "defaults write -g KeyRepeat -int 6; osascript -e 'quit app \"System Settings\"'"},
+  {"id": "s-dark", "platform": "mac", "family": "settings_appearance", "request": "switch my mac over to the dark appearance",
+   "pre": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false' -e 'quit app \"System Settings\"'; sleep 1",
+   "check": "[ \"$(defaults read -g AppleInterfaceStyle 2>/dev/null)\" = Dark ]",
+   "cleanup": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false' -e 'quit app \"System Settings\"'"},
+  {"id": "s-scrollbars", "platform": "mac", "family": "settings_select", "request": "always show the scroll bars",
+   "pre": "defaults delete -g AppleShowScrollBars 2>/dev/null; osascript -e 'quit app \"System Settings\"'; sleep 1",
+   "check": "[ \"$(defaults read -g AppleShowScrollBars 2>/dev/null)\" = Always ]",
+   "cleanup": "defaults delete -g AppleShowScrollBars 2>/dev/null; osascript -e 'quit app \"System Settings\"'"},
+  {"id": "s-magnify", "platform": "mac", "family": "settings_toggle", "request": "turn on magnification for the dock",
+   "pre": "defaults write com.apple.dock magnification -bool false; killall Dock; osascript -e 'quit app \"System Settings\"'; sleep 2",
+   "check": "[ \"$(defaults read com.apple.dock magnification 2>/dev/null)\" = 1 ]",
+   "cleanup": "defaults write com.apple.dock magnification -bool false; killall Dock; osascript -e 'quit app \"System Settings\"'"},
+  {"id": "s-24h", "platform": "mac", "family": "settings_toggle", "request": "use 24-hour time",
+   "pre": "defaults delete -g AppleICUForce24HourTime 2>/dev/null; osascript -e 'quit app \"System Settings\"'; sleep 1",
+   "check": "[ \"$(defaults read -g AppleICUForce24HourTime 2>/dev/null)\" = 1 ]",
+   "cleanup": "defaults delete -g AppleICUForce24HourTime 2>/dev/null; osascript -e 'quit app \"System Settings\"'"},
+  {"id": "s-minimize", "platform": "mac", "family": "settings_select", "request": "set the minimize effect to scale",
+   "pre": "defaults write com.apple.dock mineffect -string genie; killall Dock; osascript -e 'quit app \"System Settings\"'; sleep 2",
+   "check": "[ \"$(defaults read com.apple.dock mineffect 2>/dev/null)\" = scale ]",
+   "cleanup": "defaults write com.apple.dock mineffect -string genie; killall Dock; osascript -e 'quit app \"System Settings\"'"}
+ ]
+}

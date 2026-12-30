@@ -367,6 +367,11 @@ def split_clauses(text: str) -> list[str]:
 def app_name(spoken: str, platform: str) -> str | None:
     """The app a spoken name means on this platform (None: not a known app)."""
     s = strip_article(norm(spoken)).removesuffix(" app").strip()
+    if s not in APP_ALIASES:
+        # spacing and case are not part of a name: speech writes "text edit", "quick time", "Face Time", "safari"
+        squash = s.replace(" ", "").replace("-", "")
+        s = next((k for k in APP_ALIASES if k.replace(" ", "").replace("-", "") == squash), "") or next(
+            (k for k, apps in APP_ALIASES.items() if any(a and a.casefold().replace(" ", "") == squash for a in apps)), s)
     if s in APP_ALIASES:
         mac, win = APP_ALIASES[s]
         return (win if platform == "windows" else mac) or None
