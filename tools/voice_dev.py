@@ -249,6 +249,14 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         row["passed"] = check(vm, t)
         if t.get("_seen"):
             row["seen"] = t["_seen"]
+        if t.get("reset_request"):
+            # a setting whose state no shell command can restore is put back by the agent itself (not measured)
+            with open(out / f"{t['id']}.reset.out", "w") as fh:
+                subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", str(REPO / "planner/.venv/bin/grounder-planner"), "run",
+                                "--config", config, "--platform", "windows" if kind == "win" else "desktop",
+                                "--goal", f"Goal: {t['reset_request']}", "--server-command", server,
+                                "--trace", str(out / f"{t['id']}.reset.jsonl"), "--max-wall-seconds", "150"],
+                               cwd=REPO, stdout=fh, stderr=subprocess.STDOUT)
     finally:
         try:
             cleanup(vm, t)
