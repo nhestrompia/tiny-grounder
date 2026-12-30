@@ -95,6 +95,7 @@ class PlannerConfig:
     cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs
     cua_max_side: int = 1280  # screenshot max_side requested from tiny-grounder
     cua_max_elements: int = 60
+    cua_think_budget: int = -1  # >= 0 caps the model's <think> block (Mage); -1 leaves it alone
     cua_canvas: str = ""  # "WxH" overrides the family's harness canvas (smaller = faster prefill)  # grounded list / web point resolution candidates
 
 

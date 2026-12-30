@@ -67,7 +67,8 @@ def score(item: dict, actions: list[Action]) -> dict:
 
 
 def run(items_path: Path, family: str, base_url: str, mode: str, out: Path, max_tokens: int, timeout: float,
-        chat_kwargs: dict, limit: int | None, canvas: tuple[int, int] | None = None) -> list[dict]:
+        chat_kwargs: dict, limit: int | None, canvas: tuple[int, int] | None = None,
+        think_budget: int | None = None) -> list[dict]:
     root = items_path.parent
     items = [json.loads(line) for line in items_path.open()]
     if limit:
@@ -87,6 +88,8 @@ def run(items_path: Path, family: str, base_url: str, mode: str, out: Path, max_
             messages, tools = build_messages(family, it["goal"], it["history"], url, platform=it["platform"],
                                              elements=elements)
             body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0.0}
+            if think_budget is not None:
+                body["think_budget"] = think_budget
             if tools:
                 body["tools"] = tools
             if chat_kwargs:
@@ -152,9 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--chat-kwargs", default="{}", help='JSON, e.g. {"enable_thinking": false}')
     ap.add_argument("--limit", type=int)
     ap.add_argument("--canvas", default="", help="override the family canvas, e.g. 1024x640 (same fit mode)")
+    ap.add_argument("--think-budget", type=int, help="cap the <think> block at N tokens (Mage)")
     a = ap.parse_args(argv)
     recs = run(a.items, a.family, a.base_url, a.mode, a.out, a.max_tokens, a.timeout, json.loads(a.chat_kwargs),
-               a.limit, parse_canvas(a.canvas))
+               a.limit, parse_canvas(a.canvas), a.think_budget)
     print(json.dumps(summarise(recs)))
     return 0
 

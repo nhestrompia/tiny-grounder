@@ -46,7 +46,8 @@ def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
     if cfg.runtime.provider == "openai-vlm":
         from .providers.openai_vlm import OpenAIVlmProvider
 
-        return OpenAIVlmProvider(base_url or cfg.runtime.base_url, cfg.sampling.temperature, cfg.sampling.max_tokens)
+        return OpenAIVlmProvider(base_url or cfg.runtime.base_url, cfg.sampling.temperature, cfg.sampling.max_tokens,
+                                 think_budget=cfg.planner.cua_think_budget if cfg.planner.cua_think_budget >= 0 else None)
     if cfg.runtime.provider != "llamacpp":
         raise ValueError(f"unsupported provider {cfg.runtime.provider!r}")
     s = cfg.sampling

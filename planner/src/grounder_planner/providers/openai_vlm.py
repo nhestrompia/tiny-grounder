@@ -26,6 +26,7 @@ class OpenAIVlmProvider:
     timeout: float = 300.0
     chat_template_kwargs: dict[str, Any] = field(default_factory=dict)
     accepts_images: bool = True
+    think_budget: int | None = None  # cap a <think> block at this many tokens (served by cua.mlx_server)
 
     def __post_init__(self) -> None:
         host = urlparse(self.base_url).hostname or ""
@@ -40,6 +41,8 @@ class OpenAIVlmProvider:
             body["tools"] = tools
         if self.chat_template_kwargs:
             body["chat_template_kwargs"] = self.chat_template_kwargs
+        if self.think_budget is not None:
+            body["think_budget"] = self.think_budget
         started = time.perf_counter()
         try:
             response = self.client.post(f"{self.base_url}/v1/chat/completions", json=body)

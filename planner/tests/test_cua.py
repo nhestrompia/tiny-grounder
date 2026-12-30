@@ -313,3 +313,31 @@ def test_canvas_override_keeps_fit_mode_and_maps_back():
     _, _, f = prepare_image("fara", _png(1280, 800), (1024, 640))
     assert (f.canvas_w, f.canvas_h) == (1024, 640) and f.sx == pytest.approx(0.8)
     assert f.back(512, 320) == pytest.approx((640.0, 400.0))
+
+
+def test_mlx_server_prefix_helpers():
+    from grounder_planner.cua.mlx_server import common_prefix, first_media
+
+    assert common_prefix([1, 2, 3, 4], [1, 2, 9]) == 2 and common_prefix([], [1]) == 0
+    assert first_media([5, 6, 99, 99, 7], {99}) == 2 and first_media([1, 2], {99}) == -1
+
+
+def test_provider_sends_think_budget():
+    import httpx
+
+    from grounder_planner.providers.openai_vlm import OpenAIVlmProvider
+
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": {}})
+
+    p = OpenAIVlmProvider("http://127.0.0.1:8095", think_budget=64)
+    p.client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert p.complete([{"role": "user", "content": "hi"}]).content == "ok"
+    assert seen["think_budget"] == 64
+    seen.clear()
+    p.think_budget = None
+    p.complete([{"role": "user", "content": "hi"}])
+    assert "think_budget" not in seen
