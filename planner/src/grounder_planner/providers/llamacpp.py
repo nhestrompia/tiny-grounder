@@ -48,7 +48,7 @@ class LlamaCppProvider:
             self.client = httpx.Client(timeout=self.timeout)
 
     def payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], thinking: bool,
-                response_format: dict[str, Any] | None = None) -> dict[str, Any]:
+                response_format: dict[str, Any] | None = None, grammar: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
             "messages": messages,
             "temperature": self.temperature,
@@ -71,13 +71,17 @@ class LlamaCppProvider:
                 # With a grammar, Gemma 4 E4B still opens a thought channel (~170 hidden tokens per decision) despite
                 # enable_thinking=false. A zero thinking budget closes it; requests without a grammar are unchanged.
                 body["thinking_budget_tokens"] = 0
+        if grammar:
+            # a raw GBNF grammar: the json_schema path can route Gemma 4 output into a thought channel (empty content)
+            body["grammar"] = grammar
         body.update(self.extra)
         return body
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
-             cancel: threading.Event | None = None, response_format: dict[str, Any] | None = None) -> ProviderTurn:
+             cancel: threading.Event | None = None, response_format: dict[str, Any] | None = None,
+             grammar: str | None = None) -> ProviderTurn:
         started = time.perf_counter()
-        body = self.payload(messages, tools, thinking, response_format)
+        body = self.payload(messages, tools, thinking, response_format, grammar)
         if cancel is None:
             try:
                 response = self.client.post(f"{self.base_url}/v1/chat/completions", json=body)

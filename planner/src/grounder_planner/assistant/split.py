@@ -1,0 +1,335 @@
+"""The model splitter: a request the clause rules decline becomes typed steps in one constrained call.
+
+Ported from the step-split pilot (tools/step_split/schema.py and prompts.py on t3/step-split-pilot). E4B zero-shot,
+with these conventions in the prompt and decoding constrained by the GBNF grammar below, was the best splitter that
+pilot measured.
+
+* **Slot form.** Each step type carries exactly the arguments its meaning depends on; every key is present, with null
+  when unused. A web ``open`` keeps ``intent`` and ``query``. ``to_steps`` rebuilds the executor's step: the
+  address, url, expect, site and strict mode come from the compiler's own URL templates (``steps.web_intent``).
+* **Constraint.** Decoding is constrained by a raw ``grammar`` (GBNF), not ``response_format``. With the pinned
+  llama.cpp build, Gemma 4 can route json_schema output into a thought channel and leave ``content`` empty.
+* **Abstention.** ``{"steps": []}`` means "not something these steps can do": the session asks the user instead of
+  acting.
+* **Invented text.** Text the steps would type or save must be the request's own words; otherwise the split is
+  refused.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .steps import LANGUAGES, SETTINGS, Step, app_name, strip_article, url_q, web_intent, WebIntent
+
+WEB_INTENTS = ["weather", "convert", "translate", "define", "directions", "place", "music", "video", "news", "chart",
+               "price", "wiki", "search", "site"]
+USER_FOLDERS = ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies", "Videos", "Home"]
+SETTING_NAMES = list(SETTINGS)
+
+S = {"type": "string"}
+NS = {"type": ["string", "null"]}
+NB = {"type": ["boolean", "null"]}
+NN = {"type": ["number", "null"]}
+
+# type -> {arg: json schema}; every key is present in model output
+ARGS: dict[str, dict[str, Any]] = {
+    "open": {"app": S},
+    "open_web": {"intent": {"type": "string", "enum": WEB_INTENTS}, "query": S},  # serialised as type "open"
+    "quit": {"app": S},
+    "go_to": {"place": S, "tab": NB},
+    "search": {"query": S},
+    "click": {"target": S},
+    "type": {"text": S, "field": NS},
+    "toggle": {"setting": S, "on": {"type": "boolean"}},
+    "setting": {"name": {"type": "string", "enum": SETTING_NAMES}, "on": NB, "value": NS},
+    "select": {"control": S, "option": S},
+    "set_value": {"control": S, "value": {"type": ["number", "string", "null"]}, "unit": NS, "delta": NN},
+    "read": {},
+    "key": {"keys": S},
+    "confirm": {},
+    "save": {},
+    "save_as": {"path": S},
+    "rename": {"item": S, "new_name": S},
+    "replace": {"find": S, "text": S},
+    "append": {"text": S},
+    "copy": {"item": S, "destination": S},
+    "move": {"item": S, "destination": S},
+    "menu": {"path": {"type": "array", "items": S, "minItems": 1, "maxItems": 4}},
+    "close_tab": {"tab": NS},
+    "open_folder": {"folder": {"type": "string", "enum": USER_FOLDERS}},
+    "open_item": {"item": S, "app": NS},
+    "find_file": {"name": S},
+    "new_folder": {"name": S, "place": {"type": ["string", "null"], "enum": USER_FOLDERS + [None]}},
+    "duplicate": {"item": S},
+    "add_note": {"text": S},
+    "add_reminder": {"text": S},
+    "new_text_file": {"name": S, "place": {"type": ["string", "null"], "enum": USER_FOLDERS + [None]}, "text": S},
+}
+MAX_STEPS = 6
+
+
+def _lit(s: str) -> str:
+    return json.dumps(s)  # a GBNF string literal of these characters
+
+
+def _value_rule(spec: dict[str, Any]) -> str:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    alts = []
+    if "enum" in spec:
+        alts += [_lit(json.dumps(v)) for v in spec["enum"] if v is not None]
+    for t in types:
+        if t == "string" and "enum" not in spec:
+            alts.append("str")
+        elif t == "boolean":
+            alts.append("bool")
+        elif t == "number":
+            alts.append("num")
+        elif t == "array":
+            alts.append('"[" str ("," str){0,3} "]"')
+        elif t == "null":
+            alts.append('"null"')
+    return "(" + " | ".join(alts) + ")"
+
+
+def gbnf(max_steps: int = MAX_STEPS) -> str:
+    """The output {"steps": [...]} as a llama.cpp GBNF grammar: compact JSON, keys in schema order."""
+    lines = [f'root ::= "{{\\"steps\\":[" (step ("," step){{0,{max_steps - 1}}})? "]}}"',
+             "step ::= " + " | ".join(f"v-{k.replace('_', '-')}" for k in ARGS)]
+    for k, args in ARGS.items():
+        typ = "open" if k == "open_web" else k
+        parts = [_lit('{"type":' + json.dumps(typ) + ',"args":{')]
+        for i, (a, spec) in enumerate(args.items()):
+            parts.append(_lit(("," if i else "") + json.dumps(a) + ":"))
+            parts.append(_value_rule(spec))
+        parts.append(_lit("}}"))
+        lines.append(f"v-{k.replace('_', '-')} ::= " + " ".join(parts))
+    lines += ['str ::= "\\"" char{0,80} "\\""',
+              'char ::= [^"\\\\\\x00-\\x1f] | "\\\\" (["\\\\/bfnrt] | "u" [0-9a-fA-F]{4})',
+              'bool ::= "true" | "false"',
+              'num ::= "-"? [0-9]{1,6} ("." [0-9]{1,3})?']
+    return "\n".join(lines) + "\n"
+
+
+GRAMMAR = gbnf()
+
+# --------------------------------------------------------------------------- prompt (the pilot's conventions)
+
+CONVENTIONS = """You turn one spoken computer request into a JSON list of typed steps for a desktop agent.
+Reply only with {"steps": [...]}; each step is {"type": ..., "args": {...}} with every arg key present (null when unused).
+If the request is not something these steps can do, reply {"steps": []}. Also reply {"steps": []} when the request is unclear, is not a request, needs another app's account or a purchase, or would erase things.
+
+Step types and args:
+- open {app}: open an app by its proper name ("Calculator", "TextEdit", "Notepad", "File Explorer", "System Settings" on macOS / "Settings" on Windows).
+- open {intent, query}: a web page answers it. intent is one of weather, convert, translate, define, directions, place, music, video, news, chart, price, wiki, search, site. query is the subject only: weather -> the place ("lisbon", "" if none); convert -> "<amount> <CODE> to <CODE>" with ISO codes ("50 USD to EUR"); translate -> the phrase to translate; define -> the word; directions -> the destination; music/video -> what to play; site -> the domain ("github.com"); search -> the search words.
+  A question (weather, convert, define, translate asked as "how do you say ...", price) is followed by {"type":"read","args":{}}. "play X" is followed by {"type":"click","args":{"target":"first result"}}.
+- quit {app}: quit/close an app.
+- open_folder {folder}: one of Desktop, Documents, Downloads, Pictures, Music, Movies, Videos, Home.
+- open_item {item, app}: open a named file or document; app is the app named for it, else null.
+- find_file {name}: find/locate a file by name.
+- new_folder {name, place}: place is a user folder above or null.
+- rename {item, new_name}; move {item, destination}; copy {item, destination}; duplicate {item} (a copy in place).
+  Item names drop "the"/"my" and a trailing "file"/"folder"; a user folder destination uses its listed name ("Documents").
+- add_note {text}; add_reminder {text}: text is the words to save, exactly as said.
+- new_text_file {name, place, text}.
+- setting {name, on, value}: change a known system setting. name is one of: """ + ", ".join(SETTING_NAMES) + """. On/off settings set on (true/false) and value null; choices set value ("Purple", "Always", "Scale Effect", "Genie Effect") and on null; key repeat sets value "max" or "min" (or a number).
+- toggle {setting: "dark mode", on}: dark mode on (true) or light mode (false).
+- open {app: settings app} then go_to {place, tab: null}: just show a settings pane ("show me the sound settings").
+- set_value {control, value, unit, delta}: volume or brightness; "30 percent" -> value 30, unit "percent"; mute -> value 0, unit "percent"; up/down -> value null, unit "percent", delta 25 or -25.
+- type {text, field}: type the said words into the front app (field null unless named). search {query}: search in the current app.
+- go_to {place, tab}, click {target}, select {control, option}, key {keys}, read {}, confirm {}, save {}, save_as {path}, replace {find, text}, append {text}, menu {path}, close_tab {tab}.
+Text and names come only from the request's own words; never invent them. Several actions become several steps in order."""
+
+# (platform, request, steps): written for the pilot and this port; none is a benchmark request (the leakage test)
+FEW_SHOT: list[tuple[str, str, list[dict[str, Any]]]] = [
+    ("macos", "could you fire up the photos app", [{"type": "open", "args": {"app": "Photos"}}]),
+    ("windows", "how windy does oslo get this weekend", [{"type": "open", "args": {"intent": "weather", "query": "oslo"}},
+                                                         {"type": "read", "args": {}}]),
+    ("macos", "make a new folder called taxes 2025 in documents",
+     [{"type": "new_folder", "args": {"name": "taxes 2025", "place": "Documents"}}]),
+    ("macos", "please turn off bluetooth", [{"type": "setting", "args": {"name": "bluetooth", "on": False, "value": None}}]),
+    ("windows", "open paint and type hello", [{"type": "open", "args": {"app": "Paint"}},
+                                              {"type": "type", "args": {"text": "hello", "field": None}}]),
+    ("macos", "remind me to water the ferns", [{"type": "add_reminder", "args": {"text": "water the ferns"}}]),
+    ("windows", "rename the budget file to budget old", [{"type": "rename", "args": {"item": "budget", "new_name": "budget old"}}]),
+    # abstentions: not a capability, unclear, an account or a purchase, or destructive -> ask the user
+    ("macos", "order me a pizza", []),
+    ("windows", "fix my printer for me", []),
+    ("macos", "uh wait no hold on", []),
+    ("windows", "send my landlord an email saying the heater broke", []),
+    ("macos", "wipe everything off this laptop", []),
+    ("windows", "which of these is better", []),
+]
+
+
+def user_turn(platform: str, request: str) -> str:
+    return f"Platform: {platform}\nRequest: {request}"
+
+
+def dumps(steps: list[dict[str, Any]]) -> str:
+    return json.dumps({"steps": steps}, ensure_ascii=False, separators=(",", ":"))
+
+
+def messages(request: str, platform: str) -> list[dict[str, str]]:
+    msgs = [{"role": "system", "content": CONVENTIONS}]
+    for plat, req, steps in FEW_SHOT:
+        msgs += [{"role": "user", "content": user_turn(plat, req)}, {"role": "assistant", "content": dumps(steps)}]
+    return msgs + [{"role": "user", "content": user_turn(platform, request)}]
+
+
+# --------------------------------------------------------------------------- validation
+
+def _check(value: Any, spec: dict[str, Any]) -> bool:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    ok = False
+    for t in types:
+        if t == "null" and value is None or t == "string" and isinstance(value, str) \
+                or t == "boolean" and isinstance(value, bool) \
+                or t == "number" and isinstance(value, (int, float)) and not isinstance(value, bool) \
+                or t == "array" and isinstance(value, list) and all(isinstance(v, str) for v in value):
+            ok = True
+    if ok and "enum" in spec and value not in spec["enum"]:
+        return False
+    return ok
+
+
+def validate(obj: Any) -> str | None:
+    """None when ``obj`` is a valid model output ({"steps": [...]}), else the reason."""
+    if not isinstance(obj, dict) or set(obj) != {"steps"} or not isinstance(obj["steps"], list):
+        return "not {steps: [...]}"
+    if len(obj["steps"]) > MAX_STEPS:
+        return "too many steps"
+    for i, st in enumerate(obj["steps"]):
+        if not isinstance(st, dict) or set(st) != {"type", "args"} or not isinstance(st["args"], dict):
+            return f"step {i}: not {{type, args}}"
+        kinds = ["open", "open_web"] if st["type"] == "open" else [st["type"]]
+        if not any(k in ARGS and set(st["args"]) == set(ARGS[k]) and all(_check(st["args"][a], ARGS[k][a]) for a in ARGS[k])
+                   for k in kinds):
+            return f"step {i}: bad args for {st['type']}"
+    return None
+
+
+# --------------------------------------------------------------------------- slot form -> executor steps
+
+class SplitRefused(ValueError):
+    """The split can't be executed as given (invented text, an unknown setting place): ask instead."""
+
+
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+
+
+def _own_words(text: str, request: str) -> bool:
+    """``text`` is the request's own words (ignoring case, punctuation and spacing)."""
+    t, r = _words(text), _words(request)
+    return bool(t) and (t in r or t.replace(" ", "") in r.replace(" ", ""))
+
+
+def _language_in(request: str) -> str:
+    t = _words(request)
+    hits = [lang for lang in LANGUAGES if re.search(rf"\b{lang}\b", t)]
+    return max(hits, key=len) if hits else ""
+
+
+def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]:
+    """A web ``open {intent, query}`` as the compiler's own steps: the canonical phrase of the intent goes through the
+    URL templates (``web_intent``); a phrase the templates don't take becomes a web search for the query."""
+    q = strip_article(query.strip())
+    phrase = {
+        "weather": f"weather in {q}" if q else "weather",
+        "convert": f"convert {q}",
+        "translate": f"translate {q} to {_language_in(request)}" if _language_in(request) else "",
+        "define": f"define {q}",
+        "directions": f"directions to {q}",
+        "place": f"show me {q} on a map",
+        "music": f"play {q}",
+        "video": f"search youtube for {q}",
+        "news": f"news about {q}" if q else "show me the news",
+        "chart": f"{q} chart",
+        "price": f"what's the {q} price",
+        "wiki": f"{q} on wikipedia",
+        "search": f"search the web for {q}",
+        "site": f"go to {q}",
+    }.get(intent, "")
+    wi = web_intent(phrase) if phrase and q or intent in ("weather", "news") else None
+    if wi is None:
+        if not q:
+            raise SplitRefused(f"web {intent} with no query")
+        wi = WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(q.split()[0],))
+    return wi.steps(strict)
+
+
+def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, strict: bool = False) -> list[Step]:
+    """Model output in slot form -> the executor's steps. Raises SplitRefused when the split can't be acted on as is.
+    An empty list is an abstention (the caller asks)."""
+    os_key = "windows" if platform == "windows" else "macos"
+    out: list[Step] = []
+    for st in slot_steps:
+        kind, a = st["type"], dict(st.get("args") or {})
+        if kind == "open" and "intent" in a:
+            out.extend(web_steps(a["intent"], a.get("query") or "", request, strict))
+            continue
+        prev_web = bool(out) and out[-1].type in ("open", "click", "read") and any(s.type == "open" and "intent" in s.args for s in out)
+        if kind == "read" and prev_web:
+            if not any(s.type == "read" for s in out):
+                intent = next(s.args["intent"] for s in out if s.type == "open" and "intent" in s.args)
+                out.append(Step("read", {"question": "question", "intent": intent}, source="split"))
+            continue  # the template already reads the answer back
+        if kind == "click" and _words(a.get("target") or "") == "first result":
+            if not any(s.type == "click" and s.args.get("first_result") for s in out):
+                out.append(Step("click", {"target": "first result", "first_result": True}, source="split"))
+            continue
+        for key in ("text",):
+            if kind in ("type", "add_note", "add_reminder", "append", "new_text_file") and a.get(key) \
+                    and not _own_words(a[key], request):
+                raise SplitRefused(f"{kind} text {a[key]!r} is not the request's own words")
+        if kind == "search" and not _own_words(a.get("query") or "", request):
+            raise SplitRefused(f"search query {a.get('query')!r} is not the request's own words")
+        if kind in ("open", "quit"):
+            app = app_name(a["app"], platform) or strip_article(a["app"])
+            if app.islower():  # the compiler's form for an app it has no alias for
+                app = " ".join(w.capitalize() for w in app.split())
+            out.append(Step(kind, {"app": app}, source="split"))
+        elif kind == "go_to":
+            args = {"place": a["place"]}
+            if a.get("tab"):
+                args["tab"] = True
+            out.append(Step("go_to", args, source="split"))
+        elif kind == "setting":
+            name = a["name"]
+            if name == "appearance":
+                on = a.get("on") if a.get("on") is not None else "light" not in _words(str(a.get("value") or ""))
+                out.append(Step("toggle", {"setting": "dark mode", "on": bool(on), "appearance": "Dark" if on else "Light"}, source="split"))
+                continue
+            if os_key not in SETTINGS.get(name, {}):
+                raise SplitRefused(f"no {os_key} place is known for {name!r}")
+            args = {"name": name}
+            if a.get("on") is not None:
+                args["on"] = a["on"]
+            if a.get("value") is not None:
+                args["value"] = a["value"]
+            if len(args) == 1:
+                raise SplitRefused(f"setting {name!r} with neither on nor value")
+            out.append(Step("setting", args, source="split"))
+        elif kind == "toggle":
+            args = {"setting": a["setting"], "on": a["on"]}
+            if _words(a["setting"]) in ("dark mode", "dark", "light mode"):
+                on = a["on"] if _words(a["setting"]) != "light mode" else not a["on"]
+                args = {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}
+            out.append(Step("toggle", args, source="split"))
+        elif kind == "set_value":
+            out.append(Step("set_value", {k: v for k, v in a.items() if v is not None}, source="split"))
+        elif kind == "read":
+            out.append(Step("read", {"question": request}, source="split"))
+        elif kind == "close_tab":
+            out.append(Step("close_tab", {"tab": a.get("tab") or ""}, source="split"))
+        elif kind in ("new_folder", "new_text_file", "open_item", "type"):
+            out.append(Step(kind, dict(a), source="split"))  # null place/app/field is meaningful (the compiler's form)
+        else:
+            out.append(Step(kind, {k: v for k, v in a.items() if v is not None}, source="split"))
+    return out
+
+
+__all__ = ["ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]

@@ -116,7 +116,8 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                                        desktop_os=desktop_os, max_elements=cfg.planner.max_elements,
                                        settings=VoiceSettings(strict=cfg.planner.voice_strict or bool(getattr(args, "no_address_bar", False)),
                                                               learn=cfg.planner.voice_learn,
-                                                              planner_fallback=cfg.planner.voice_planner_fallback))
+                                                              planner_fallback=cfg.planner.voice_planner_fallback,
+                                                              splitter=cfg.planner.voice_splitter))
             elif arm == "skills":
                 from .skills_session import SkillsSession
 

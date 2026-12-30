@@ -94,6 +94,7 @@ class PlannerConfig:
     voice_strict: bool = False  # voice mode: no address-bar URLs (the browser's default search and the site's own UI)
     voice_learn: bool = False  # voice mode: learned recipes (never in benchmark configs)
     voice_planner_fallback: bool = True  # voice mode: the skills planner takes over an unfinished request
+    voice_splitter: str = "json"  # voice mode: "json" (E2B json_schema split) or "grammar" (slot-form GBNF splitter)
     cua_family: str = ""  # mage | fara | scalecua | holo (prompt and action format)
     cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs
     cua_max_side: int = 1280  # screenshot max_side requested from tiny-grounder

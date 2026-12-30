@@ -937,3 +937,150 @@ def test_press_never_sends_a_keyless_key_on_windows(monkeypatch) -> None:
 def test_same_file_is_the_name_with_or_without_its_extension() -> None:
     assert vs.same_file("taxes.txt", "taxes") and vs.same_file("Taxes", "taxes") and vs.same_file("budget.txt", "budget.txt")
     assert not vs.same_file("taxes 2026", "taxes") and not vs.same_file("taxes 2026.txt", "taxes")
+
+
+# ------------------------------------------------------------------ the slot-form splitter (split.py)
+
+from grounder_planner.assistant import split as sp  # noqa: E402
+
+
+def test_split_grammar_and_few_shot_are_valid() -> None:
+    g = sp.GRAMMAR
+    for kind in sp.ARGS:
+        assert f"v-{kind.replace('_', '-')} ::=" in g
+    for plat, req, steps in sp.FEW_SHOT:
+        assert sp.validate({"steps": steps}) is None, req
+        sp.to_steps(steps, req, plat)  # every example converts (or is an abstention)
+    assert sum(1 for _, _, steps in sp.FEW_SHOT if not steps) >= 5  # abstention examples
+    msgs = sp.messages("open calculator", "macos")
+    assert msgs[0]["role"] == "system" and msgs[-1]["content"] == "Platform: macos\nRequest: open calculator"
+
+
+def test_split_validate_rejects_missing_keys_and_bad_enums() -> None:
+    assert sp.validate({"steps": [{"type": "open", "args": {"app": "Notes"}}]}) is None
+    assert sp.validate({"steps": [{"type": "new_folder", "args": {"name": "x"}}]})  # place missing
+    assert sp.validate({"steps": [{"type": "setting", "args": {"name": "volume", "on": True, "value": None}}]})
+    assert sp.validate({"steps": [{"type": "open", "args": {"intent": "lottery", "query": "x"}}]})
+    assert sp.validate([]) and sp.validate({"steps": [], "extra": 1})
+
+
+def test_split_web_open_uses_the_url_templates() -> None:
+    steps = sp.to_steps([{"type": "open", "args": {"intent": "weather", "query": "oslo"}}, {"type": "read", "args": {}}],
+                        "is it cold in oslo", "windows")
+    assert [s.type for s in steps] == ["open", "read"]
+    assert steps[0].args["url"].startswith("bing.com/search?q=weather") and steps[0].args["intent"] == "weather"
+    assert "oslo" in steps[0].args["url"] and steps[0].args["strict"] is False
+    play = sp.to_steps([{"type": "open", "args": {"intent": "music", "query": "lofi beats"}},
+                        {"type": "click", "args": {"target": "first result"}}], "put lofi beats on", "macos")
+    assert [s.type for s in play] == ["open", "click"] and play[1].args["first_result"] is True  # one click, not two
+    site = sp.to_steps([{"type": "open", "args": {"intent": "site", "query": "github.com"}}], "take me to github.com", "macos")
+    assert site[0].args["url"] == "github.com"
+    tr = sp.to_steps([{"type": "open", "args": {"intent": "translate", "query": "good night"}}],
+                     "how is good night said in italian", "windows")
+    assert "tl=it" in tr[0].args["url"] and "good+night" in tr[0].args["url"]
+    odd = sp.to_steps([{"type": "open", "args": {"intent": "price", "query": "a used bicycle"}}], "price of a used bicycle", "macos")
+    assert odd[0].args["url"] == "bing.com/search?q=used+bicycle"  # no template takes it: a web search for the query
+    strict = sp.to_steps([{"type": "open", "args": {"intent": "define", "query": "ephemeral"}}], "what's ephemeral", "macos", strict=True)
+    assert strict[0].args["strict"] is True and strict[0].args["intent"] == "define"
+
+
+def test_split_desktop_steps_match_the_compilers_form() -> None:
+    steps = sp.to_steps([{"type": "open", "args": {"app": "text edit"}},
+                         {"type": "new_folder", "args": {"name": "trip", "place": None}},
+                         {"type": "setting", "args": {"name": "bluetooth", "on": False, "value": None}},
+                         {"type": "setting", "args": {"name": "appearance", "on": True, "value": None}},
+                         {"type": "set_value", "args": {"control": "volume", "value": None, "unit": "percent", "delta": -25}},
+                         {"type": "go_to", "args": {"place": "Sound", "tab": None}}],
+                        "open text edit then make a folder trip and bluetooth off and go dark and quieter and sound",
+                        "macos")
+    assert [(s.type, s.args) for s in steps] == [
+        ("open", {"app": "TextEdit"}), ("new_folder", {"name": "trip", "place": None}),
+        ("setting", {"name": "bluetooth", "on": False}),
+        ("toggle", {"setting": "dark mode", "on": True, "appearance": "Dark"}),
+        ("set_value", {"control": "volume", "unit": "percent", "delta": -25}), ("go_to", {"place": "Sound"})]
+    assert all(s.source == "split" for s in steps)
+
+
+def test_split_refuses_invented_text_and_unknown_places() -> None:
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "add_note", "args": {"text": "buy oat milk"}}], "jot something down", "macos")
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "search", "args": {"query": "cheap flights"}}], "look around", "windows")
+    with pytest.raises(sp.SplitRefused):  # the settings index knows no macOS place for this one
+        sp.to_steps([{"type": "setting", "args": {"name": "night light", "on": True, "value": None}}], "night light on", "macos")
+    ok = sp.to_steps([{"type": "add_note", "args": {"text": "Buy oat milk"}}], "note: buy oat-milk", "macos")
+    assert ok[0].args == {"text": "Buy oat milk"}
+
+
+class GrammarProvider(FakeProvider):
+    def chat(self, messages, tools, *, thinking=False, response_format=None, cancel=None, grammar=None):
+        self.seen.append({"grammar": grammar, "response_format": response_format, "messages": messages})
+        return super().chat(messages, tools, thinking=thinking, response_format=None, cancel=cancel)
+
+
+def test_grammar_split_sends_a_raw_grammar_not_response_format() -> None:
+    prov = GrammarProvider([json.dumps({"steps": [{"type": "quit", "args": {"app": "text edit"}}]})])
+    s = make_session(prov)
+    os_name = "windows" if s.platform_key() == "windows" else "macos"
+    steps, why = asyncio.run(s.grammar_split("get rid of text edit"))
+    assert why == "" and [(x.type, x.args) for x in steps] == [("quit", {"app": "TextEdit" if os_name == "macos" else "Text Edit"})]
+    sent = prov.seen[0]
+    assert sent["grammar"] == sp.GRAMMAR and sent["response_format"] is None
+    assert sent["messages"][-1]["content"] == f"Platform: {os_name}\nRequest: get rid of text edit"
+    assert s.model_calls == 1
+
+
+@pytest.mark.parametrize("reply, why", [
+    ({"steps": []}, "abstain"),
+    ({"steps": [{"type": "type", "args": {"text": "never said", "field": None}}]}, "not the request's own words"),
+    ({"steps": [{"type": "open", "args": {}}]}, "invalid"),
+])
+def test_grammar_split_abstains_instead_of_guessing(reply, why) -> None:
+    s = make_session(GrammarProvider([json.dumps(reply)]))
+    steps, got = asyncio.run(s.grammar_split("do the thing"))
+    assert steps == [] and why in got
+
+
+def test_an_abstention_becomes_a_question_not_the_planner(monkeypatch) -> None:
+    s = make_session(GrammarProvider([json.dumps({"steps": []})]))
+    s.goal = "Goal: hmm do the usual"
+    s.settings = vs.VoiceSettings(splitter="grammar", planner_fallback=False)
+    sent: list[dict] = []
+
+    async def snap(*a, **k):
+        return None
+
+    async def send_done(payload, result):
+        sent.append(payload)
+
+    async def planner(*a, **k):
+        raise AssertionError("the planner must not run")
+
+    monkeypatch.setattr(s, "snap", snap)
+    monkeypatch.setattr(s, "_send_done", send_done)
+    monkeypatch.setattr(vs.SkillsSession, "run", planner)
+    monkeypatch.setattr(vs, "compile_request", lambda *a, **k: None)
+    result = asyncio.run(s.run())
+    assert result.outcome == "done" and s.compiled_path == "ask"
+    assert sent and "blocked" in sent[0] and "do the usual" in sent[0]["blocked"]
+    assert result.voice["plan_path"] == "ask" and result.voice["steps"][-1]["path"] == "ask"
+
+
+def test_split_prompt_examples_are_far_from_benchmark_requests() -> None:
+    """The prompt's own examples are not near any benchmark request or goal (word Jaccard < 0.5, as in the pilot)."""
+    texts = [t["request"] for t in json.loads((ROOT / "everyday" / "tasks.json").read_text(encoding="utf-8"))["tasks"]]
+    for f in [ROOT / "demo" / "macapps" / "tasks.json", ROOT / "demo" / "winapps" / "tasks.json",
+              *(ROOT / "demo" / "winapps").glob("heldout_v*.json")]:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        for t in data["tasks"] if isinstance(data, dict) else data:
+            texts += [str(t.get(k)) for k in ("request", "goal", "instruction") if t.get(k)]
+
+    def words(x: str) -> set[str]:
+        return set(re.sub(r"[^\w\s']", " ", x.casefold()).split())
+
+    bench = [words(t) for t in texts]
+    enough = len(texts) > 100
+    near = sum(1 for _, req, _ in sp.FEW_SHOT if any(len(words(req) & b) / max(1, len(words(req) | b)) >= 0.5 for b in bench))
+    del texts, bench  # the messages name no benchmark text, so a failure does not show it to whoever fixes it
+    assert enough
+    assert near == 0, f"{near} prompt example(s) are near a benchmark text"

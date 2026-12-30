@@ -58,6 +58,7 @@ class VoiceSettings:
     strict: bool = False  # --no-address-bar: web intents go through the browser's default search and the site's UI
     learn: bool = False  # learned recipes (assistant/memory.py); always off in benchmark configs
     planner_fallback: bool = True  # hand an unfinished request to the E2B skills planner
+    splitter: str = "json"  # "json": the E2B json_schema split; "grammar": the slot-form splitter under a GBNF grammar (split.py)
     pick_threshold: float = 0.8
 
 
@@ -214,6 +215,50 @@ class VoiceSession(SkillsSession):
         self.trace.write("voice_model", system=system[:400], user=user[:3000], content=turn.content,
                          prefill_ms=u.prefill_ms, decode_ms=u.decode_ms)
         return json.loads(turn.content)
+
+    def _ask_grammar(self, msgs: list[dict[str, str]], grammar: str) -> Any:
+        turn = self.provider.chat(msgs, [], thinking=False, grammar=grammar)
+        self.model_calls += 1
+        assert self.result is not None
+        self.result.turns += 1
+        u = turn.usage
+        self.result.prompt_tokens += u.prompt_tokens
+        self.result.generated_tokens += u.generated_tokens
+        self.result.prefill_ms += u.prefill_ms
+        self.result.decode_ms += u.decode_ms
+        self.trace.write("voice_model", system="split (grammar)", user=msgs[-1]["content"][:3000], content=turn.content,
+                         prefill_ms=u.prefill_ms, decode_ms=u.decode_ms)
+        return json.loads(turn.content)
+
+    async def grammar_split(self, request: str) -> tuple[list[Step], str]:
+        """One constrained call (split.py): (steps, "") or ([], why) when the model abstains, its output is invalid or
+        the split can't be acted on as given. An empty result is an ask, never a guess."""
+        from . import split
+
+        platform = "windows" if self.platform_key() == "windows" else "macos"
+        try:
+            data = await asyncio.to_thread(self._ask_grammar, split.messages(request, platform), split.GRAMMAR)
+        except (ProviderError, ValueError, json.JSONDecodeError) as exc:
+            self.trace.write("voice_split_error", error=str(exc))
+            return [], f"the splitter failed: {exc}"
+        bad = split.validate(data)
+        if bad:
+            self.trace.write("voice_split_invalid", reason=bad, output=data)
+            return [], f"the splitter's output was invalid: {bad}"
+        if not data["steps"]:
+            self.trace.write("voice_split_abstain")
+            return [], "abstain"
+        try:
+            steps = split.to_steps(data["steps"], request, platform, self.settings.strict)
+        except split.SplitRefused as exc:
+            self.trace.write("voice_split_refused", reason=str(exc), output=data)
+            return [], str(exc)
+        self.trace.write("voice_split", slots=data["steps"], steps=[x.record() for x in steps])
+        return steps, ""
+
+    def split_question(self, why: str) -> str:
+        return (f"I don't know how to do \"{self.request}\" with the steps I have. Could you say it as one action at a "
+                "time, or tell me the app to use?")
 
     async def model_split(self, request: str) -> list[Step] | None:
         """One E2B call: the request as an array of typed steps (only when the grammar fails)."""
@@ -1516,6 +1561,19 @@ class VoiceSession(SkillsSession):
                     compiled = (got[1], "memory")
             if compiled is None:
                 compiled = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
+            if compiled is None and self.settings.splitter == "grammar":
+                steps, why = await self.grammar_split(self.request)
+                if not steps:
+                    # the splitter abstains (or its split can't be acted on): ask, never an autonomous planner
+                    self.compiled_path = "ask"
+                    self.ask = self.split_question(why)
+                    self.trace.write("voice_ask", question=self.ask, why=why)
+                    self.reports.append(StepReport({"type": "ask", "args": {"reason": why[:200]}}, path="ask"))
+                    result.handback = self.ask
+                    await self._send_done({"blocked": self.ask}, result)
+                    result.outcome = "done"
+                    return result
+                compiled = (steps, "split")
             if compiled is None:
                 steps = await self.model_split(self.request)
                 compiled = (steps, "split") if steps else None
@@ -1572,7 +1630,8 @@ class VoiceSession(SkillsSession):
     async def hand_over(self, result: SessionResult, why: str) -> SessionResult:
         """The E2B skills planner takes over from the current screen (or the run stops honestly)."""
         self.trace.write("voice_handover", reason=why, planner=self.settings.planner_fallback)
-        self.reports.append(StepReport({"type": "planner", "args": {"reason": why[:200]}}, path="planner"))
+        kind = "planner" if self.settings.planner_fallback else "stop"
+        self.reports.append(StepReport({"type": kind, "args": {"reason": why[:200]}}, path=kind))
         if self.recipe_id and self.memory is not None:
             self.memory.hit(self.recipe_id, False)
         if not self.settings.planner_fallback:
