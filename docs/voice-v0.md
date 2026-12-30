@@ -2,34 +2,84 @@
 
 You say a request. The agent does it on the computer (one of the benchmark VMs), then prints, and can say, what it
 did and whether it checked the result. No cloud model runs at any point: speech is Parakeet TDT (ONNX, ~100 ms per
-clip on the host), the only language model is Gemma 4 E2B (Q4_0, llama.cpp, local), and every action goes through
+clip on the host), the only language model is Gemma 4 E4B (Q4_K_M, llama.cpp, local; E2B in voice-v0), and every action goes through
 tiny-grounder's MCP tools.
 
-## Run it
+## Run it (current setup: voice-v3, Gemma 4 E4B, `planner/configs/voice-v1.toml`)
+
+Everything runs on the host Mac. The only GUI it drives is the VM's (`--target mac-vm` or `--target win-vm`); the
+host microphone is used only for push to talk. One shell for the model server, one for the agent.
 
 ```sh
-cd planner && uv sync --extra speech            # sounddevice + Parakeet ONNX
-# a local E2B server (hold /tmp/tg-llama.lock while it runs)
-grounder-planner serve --config planner/configs/voice-v0.toml
+cd <repo>                                        # this worktree
+(cd planner && uv sync --extra speech)           # once: sounddevice + Parakeet ONNX
 
-grounder-voice --target win-vm                  # push to talk: Enter, speak, Enter
-grounder-voice --target mac-vm --typed          # type requests instead
-grounder-voice --target win-vm --once --typed   # one request, then exit
-grounder-voice --target win-vm --audio a.wav b.wav   # 16 kHz WAV files instead of the microphone
-grounder-voice --say ...                        # also speak the outcome with `say`
-grounder-voice --no-address-bar ...             # strict mode, see below
-grounder-voice --no-learn ...                   # don't read or write learned recipes
+# shell 1: the local E4B server on 127.0.0.1:8091. It takes /tmp/tg-llama.lock and refuses to start if another
+# model server holds it; Ctrl-C stops the server and releases the lock. Ready in ~10 s.
+tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v1.toml
+
+# shell 2: the agent. The VM credentials come from the existing env scripts (MACVM_*, winenv.sh);
+# runs/voice/env.sh (local, not in git) sources them.
+source runs/voice/env.sh
+planner/.venv/bin/grounder-voice --target mac-vm --say       # push to talk: Enter, speak, Enter; Ctrl-C to quit
+planner/.venv/bin/grounder-voice --target win-vm --say       # the same against the Windows VM
+```
+
+Other modes (all take `--target`):
+
+```sh
+grounder-voice --once "make a note that says buy milk"   # one typed request, then exit
+grounder-voice --typed                                   # type requests instead of speaking
+grounder-voice --audio a.wav b.wav                       # 16 kHz mono WAV files instead of the microphone
+grounder-voice --no-learn ...                            # don't read or write learned recipes (on by default)
+grounder-voice --no-address-bar ...                      # strict mode, see below
 grounder-voice recipes list|show ID|delete ID|clear
 ```
 
-`--target win-vm|mac-vm` starts `tools/vm_mcp.py`, a stdio relay that takes the VM's lock, starts tiny-grounder in
-the VM and tunnels it back. It never touches the host's GUI. Each request ends with one line:
-`done-verified`, `done-unverified`, `asked: <question>` or `blocked: <reason>`, plus timings (speech end →
-transcript, → first action, → done) and the path that handled each step. Sessions are logged to
-`~/.grounder-voice/sessions.jsonl` (no audio is kept).
+`--config` defaults to `planner/configs/voice-v1.toml` (rules, then the E4B grammar splitter, no free planner). Each
+request starts `tools/vm_mcp.py`, a stdio relay that takes the VM's lock (`/tmp/tg-macvm.lock` or `/tmp/tg-winvm.lock`)
+for that request only, starts tiny-grounder in the VM and tunnels it back. If another run holds the lock the request
+waits. Each request ends with one line: `done-verified`, `done-unverified`, `asked: <question>` or
+`blocked: <reason>`, plus timings (speech end → transcript, → first action, → done) and the path that handled each
+step. Sessions are logged to `~/.grounder-voice/sessions.jsonl` (no audio is kept).
 
-In the everyday benchmark the agent is `planner:planner/configs/voice-v0.toml` (product mode) or
-`planner:planner/configs/voice-v0-strict.toml` (strict mode); both set `planner.mode = "voice"`.
+Windows, long sessions: the VM's sshd resets new tunnels after several in a row. If requests start failing with a
+connection error, put the multiplexing shim first on PATH (`export PATH=<frozen worktree>/runs/voice/sshwrap:$PATH`,
+local, not in git) or wait a minute.
+
+Stop everything: Ctrl-C in shell 2 (the relay releases the VM lock when it exits), then Ctrl-C in shell 1 (the
+server exits and `/tmp/tg-llama.lock` is removed). Check: `ls -d /tmp/tg-*.lock` lists nothing of yours, and
+`LC_ALL=C pgrep -fl llama-server` is empty. Remove a lock by hand only when no process is running that holds it
+(the `owner` file inside names it).
+
+Checked on Dec 31 with typed requests: Mac "make a note that says buy fresh bread" (done-verified, 0 model calls, first
+action 0.8 s, done 2.4 s); Mac spoken clip "um, open my documents folder" (ASR 84 ms, done-verified, done 4.7 s);
+Windows "what's the weather in Lisbon" (done-verified with the reading, 1 model call, MCP setup 3.2 s, done 9.0 s).
+Each check released its VM lock; the server was stopped and `/tmp/tg-llama.lock` removed afterwards.
+
+### What to expect today
+
+Works well (most dev and benchmark passes):
+- Mac: notes and reminders; open, new folder, rename, move, copy for items in a named folder ("in Downloads");
+  timers, alarms, calendar events (Clock and Calendar); opening apps and common Settings panes.
+- Windows web (Edge): weather, unit and currency conversions, "search X", "open X on <site>", play a video on a
+  named site, new tab, bookmark this page.
+- Windows Settings toggles that exist on the unactivated VM: clipboard history, scroll bars, animations,
+  Do not disturb.
+
+Known to fail or be unreliable:
+- Reading facts off a page on the Mac (prices, tips, weather in Safari): the agent opens the page but often can't
+  read the answer back.
+- Volume and mute on the Mac (the slider doesn't take the value).
+- File requests without a folder ("open the budget file"), and Windows desktop file operations (Explorer shows
+  extensions, names don't match).
+- Windows Personalization settings (disabled: the VM isn't activated), games (chess moves), multi-site
+  comparisons, and anything that needs more than 6 steps or 2 re-plans.
+- macOS autocorrect can change typed note text; the agent then says done-unverified rather than claiming success.
+- A request it can't split into known steps becomes a question (`asked: ...`); rephrasing as one action helps.
+
+In the everyday benchmark the agent is `planner:planner/configs/voice-v1.toml` (product mode); the older
+`voice-v0.toml` / `voice-v0-strict.toml` (E2B) still work and set `planner.mode = "voice"` too.
 
 ## Architecture: the model chooses, it never plans freely
 
@@ -777,6 +827,66 @@ Haiku turns are the records' `turns` field summed over the same tasks. The voice
   removed. The test favorites remain.
 
 **Tests:** planner 816 passed, 2 skipped (the leakage tests included). Root 3416 passed, 81 skipped.
+
+### Post-hoc rerun: Windows web product at 3ef5d7d2 (landing fix found in benchmark traces)
+
+Same harness, same 23 tasks, frozen worktree at 3ef5d7d2; nothing else changed from the v3 run. Counts only.
+
+| Win web product (23) | pass | claimed but failed | median wall | median tool calls | model calls |
+|---|---|---|---|---|---|
+| voice-v3 at feb52d9a | 8 | 2 | 7.0 s | 9 | 37 |
+| **post-hoc at 3ef5d7d2** | **8** | **5** | **5.2 s** | **6** | **30** |
+| Haiku | 14 | 9 | 12.8 s | 8 | 274 turns |
+
+The fix didn't add passes. One task moved from fail to pass and one from pass to fail (a video result click,
+nondeterministic). Three earlier honest failures became claimed-but-failed: with the address unread, a search-engine
+results page now counts as the landing for a named site, because its title doesn't name the site. The fix that follows
+is to refuse a search-engine host when a site was asked, and to read the address from the receipt instead of the title. Not
+done here.
+
+### Latency (v3 + rerun traces, 65 requests; no new runs)
+
+The bench clock starts at the request text, so speech end → transcript is ASR alone: 84 ms today, 53–106 ms in
+the demo clips. Interactive runs also pay per-request MCP setup before planning: 0.8 s on the Mac and 3.2 s on
+Windows (one typed check each).
+
+| from request start | Mac (15) median / p90 | Win web v3 (23) | Win web rerun (23) | all 65 |
+|---|---|---|---|---|
+| plan ready (split done) | 1.94 / 3.51 s | 0.96 / 2.22 s | 0.81 / 2.13 s | 1.04 / 2.39 s |
+| first action | 2.08 / 4.81 s | 0.93 / 2.22 s | 0.82 / 2.13 s | 1.04 / 2.45 s |
+| done | 9.11 / 13.97 s | 6.75 / 20.9 s | 4.95 / 15.88 s | 6.01 / 18.24 s |
+
+Where the time goes (538 s over 65 requests):
+- fixed sleeps and polls between calls: 35%;
+- tiny-grounder act: 23%;
+- E4B split: 13%;
+- snapshot: 11%;
+- re-plans: 8%;
+- app launch (open): 7%;
+- other model calls: 2%;
+- find: 2%;
+- done checks: ~0%.
+
+On Windows web the sleeps and polls are 42–46% of the time, and most of it is idle gaps before snapshot calls in
+navigate, search and click-first-result. E4B splits take a median 0.81 s (decode-bound: ~0.7 s for ~75 characters).
+Re-plans pay ~1.4 s of uncached prefill. Mac requests take a median of 4 snapshots, plus a serial ~1 s first snapshot
+before the split.
+
+Top time sinks and fixes (estimates, not implemented):
+1. **Fixed sleeps and polls** (35%; 42% on Windows web). Poll every 0.25 s and stop as soon as the receipt's title or
+   address changes, instead of fixed 1.2 s and 2.0 s waits. Estimate: −2 to −3 s mean per Windows web request, about
+   −5 s at p90.
+2. **Per-request MCP setup** (interactive only: 0.8 s Mac, 3.2 s Windows). Keep one relay and session open across a
+   grounder-voice session, holding the VM lock while it's open or taking it per request over the live session.
+   Estimate: −0.8 s (Mac) and −3 s (Windows) per request after the first.
+3. **E4B on the critical path** (split 13% + re-plans 8%). Start the split as soon as the transcript lands, in
+   parallel with MCP setup and the first snapshot. Give re-plans a stable, cached prompt prefix and add more rule
+   shapes. Estimate: −0.7 s median before the first action (fully hidden on Windows behind setup), −1.2 s per re-plan.
+
+Next after these: reuse act receipts instead of re-snapshotting on the Mac (−0.5 to −1 s), and prelaunch common
+apps.
+
+`python3 tools/voice_latency.py RUN_DIR...` prints these numbers from planner traces.
 
 ## Known gaps
 

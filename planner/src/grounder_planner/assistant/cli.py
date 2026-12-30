@@ -8,7 +8,7 @@
 Speech in: the host microphone at 16 kHz (sounddevice), Parakeet TDT 0.6B v2 int8 on the CPU (onnx-asr). The
 transcript is cleaned (fillers, "X, actually Y"), compiled into steps and executed on the target through
 tiny-grounder (assistant/session.py). The result is printed, and spoken with macOS ``say`` when --say is given.
-No cloud model is called at any point: E2B runs in the local llama-server (``grounder-planner serve``).
+No cloud model is called at any point: E4B runs in the local llama-server (``tools/voice_serve.sh``).
 
 Targets are the benchmark VMs only during development (tools/vm_mcp.py relays to tiny-grounder in the VM, under the
 VM lock); ``--server-command`` points at any other tiny-grounder MCP command.
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target", choices=("mac-vm", "win-vm"), default="win-vm")
     p.add_argument("--server-command", default="", help="any other tiny-grounder MCP command (instead of --target)")
     p.add_argument("--platform", default="desktop", help="with --server-command: desktop | windows | web")
-    p.add_argument("--config", default=str(PLANNER_DIR / "configs" / "voice-v0.toml"))
+    p.add_argument("--config", default=str(PLANNER_DIR / "configs" / "voice-v1.toml"))
     p.add_argument("--desktop-model", default="", help="planner config for desktop fallback (default: the --config model)")
     p.add_argument("--web-model", default="", help="web fallback model config, e.g. cua-fara4b or cua-fara9b (optional)")
     p.add_argument("--no-address-bar", action="store_true", help="strict: no typed addresses; use search and site UI")
