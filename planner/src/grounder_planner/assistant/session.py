@@ -145,6 +145,44 @@ CONSENT_TITLE = re.compile(r"(?i)^(?:before you continue|πριν συνεχίσ
                            r"antes de (?:continuar|ir)|prima di continuare|voordat je verdergaat)")
 
 
+def shows_heading(receipt: Receipt | None, heading: str) -> bool:
+    """A page heading is shown: an element whose label is exactly the heading (or ends a breadcrumb "A > heading")."""
+    want = " ".join(heading.casefold().split())
+
+    def labels(node: Any) -> list[str]:
+        if isinstance(node, dict):
+            out = [str(node[k]) for k in ("label", "text", "name") if isinstance(node.get(k), str)]
+            for v in node.values():
+                out += labels(v)
+            return out
+        if isinstance(node, list):
+            return [x for v in node for x in labels(v)]
+        return []
+
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    for lab in labels(data):
+        lab = " ".join(lab.casefold().split())
+        if lab == want or lab.endswith("> " + want) or lab.endswith("\u203a " + want):
+            return True
+    return False
+
+
+def find_ref(receipt: Receipt | None, label: str, role: str | None = None, exact: bool = True) -> str | None:
+    """The first element whose label is ``label`` (or contains it, ``exact=False``), of a role containing ``role``."""
+    if receipt is None:
+        return None
+    want = label.casefold()
+    for e in elements_of(receipt):
+        lab = (elem_label(e) or "").casefold()
+        if (lab == want if exact else want in lab) and (role is None or role in str(e.get("role") or "")):
+            return str(e["ref"])
+    return None
+
+
+def label_of(receipt: Receipt | None, ref: str) -> str:
+    return next((elem_label(e) or "" for e in elements_of(receipt) if e.get("ref") == ref), "") if receipt else ""
+
+
 def tree_title(receipt: Receipt | None) -> str:
     """The title of the window the receipt's tree was walked from (the window list's titles can be newer)."""
     data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
@@ -389,6 +427,8 @@ class VoiceSession(SkillsSession):
         self.plan_source = ""  # rules | e4b | rules-fallback | memory
         self.replans = 0
         self.nav_landed = ""  # a web navigation step landed on a page whose title shows the query's words
+        self.change_done: list[str] = []  # verified timer/alarm/calendar_event/new_tab/bookmark steps
+        self.failed_steps: list[dict[str, Any]] = []  # steps that did not settle in this request (re-plans never repeat one)
 
     # ------------------------------------------------------------------ model calls (choose only)
 
@@ -502,9 +542,13 @@ class VoiceSession(SkillsSession):
             return [], str(exc)
         done_records = [st.record()["args"] | {"type": st.type} for st, _ in done]
         steps = [st for st in steps if st.args | {"type": st.type} not in done_records]  # never redo a done step
-        if steps and steps[0].type == failed.type and steps[0].args == failed.args:
-            self.trace.write("voice_replan_same", step=failed.record())
-            return [], "the re-plan repeats the failed step"
+        self.failed_steps.append(failed.record())
+        tried = [(f["type"], f["args"]) for f in self.failed_steps]
+        again = next((st for st in steps if (st.type, st.args) in tried), None)
+        if again is not None:
+            # a step that already failed here fails the same way on the same screen: stop instead of looping
+            self.trace.write("voice_replan_same", step=again.record())
+            return [], "the re-plan repeats a step that already failed"
         unsafe = next((why for st in steps if (why := unsafe_recovery(st, self.request))), "")
         if unsafe:
             self.trace.write("voice_replan_unsafe", reason=unsafe, steps=[x.record() for x in steps])
@@ -522,6 +566,12 @@ class VoiceSession(SkillsSession):
     PLAY_INTENTS = ("video", "music")
 
     def _unmet(self, intents: list[Any], facts: Any) -> list[str]:  # type: ignore[override]
+        if self.change_done:
+            # a clock/calendar/browser step read its own result back (a running timer's Pause button, the saved
+            # alarm row, the event's "Starts on" text, the new tab): that verified step is the requested change.
+            # The finish only runs after every planned step verified
+            self.trace.write("step_change_as_change", evidence=self.change_done)
+            return []
         if not intents and self.nav_landed and not _is_question(self.request):
             # a navigation request has no goal-derived change: the verified landing on a page that shows the
             # query's words is that change
@@ -1467,10 +1517,16 @@ class VoiceSession(SkillsSession):
         if place is None:
             rep.error = f"no {os_key} place is known for {step.args['name']!r}"
             return
-        res = await self.skill("open_app", {"app": "Settings" if os_key == "windows" else "System Settings", "window": None})
-        if not res.ok:
-            self.settle(rep, res, "skill")
-            return
+        if os_key == "windows" and place.get("uri"):
+            # Windows Settings pages open directly by their ms-settings: URI; the page heading shows it opened
+            if not await self.settings_page(place["uri"], place.get("heading") or place["pane"][-1], rep):
+                return
+            place = {**place, "pane": []}
+        else:
+            res = await self.skill("open_app", {"app": "Settings" if os_key == "windows" else "System Settings", "window": None})
+            if not res.ok:
+                self.settle(rep, res, "skill")
+                return
         for label in place["pane"]:
             if await self.landed(label, tries=1):
                 continue
@@ -1492,16 +1548,39 @@ class VoiceSession(SkillsSession):
             # switch (see docs/voice-v0.md, "System Settings controls on macOS 26")
             rep.error += " (the pane's controls are not in the accessibility tree)"
 
+    async def settings_page(self, uri: str, heading: str, rep: StepReport) -> bool:
+        """Open a Windows Settings page by its ms-settings: URI and see its heading (the window title stays
+        "Settings"). False with rep.error when the page did not show."""
+        rep.path = "skill"
+        try:
+            await self.call("open", {"destination": {"document": uri}}, skill="voice")
+        except MacroStop as exc:
+            rep.error = f"could not open {uri}: {exc}"
+            return False
+        for attempt in range(4):
+            if attempt:
+                await asyncio.sleep(1.0)
+            r = await self.snap()
+            if shows_heading(r, heading):
+                self.trace.write("voice_settings_page", uri=uri, heading=heading)
+                return True
+            try:
+                got = await self.call("find", {"text": heading, "k": 5}, skill="voice")
+            except MacroStop:
+                got = None
+            if got is not None and got.ok and shows_heading(got, heading):
+                self.trace.write("voice_settings_page", uri=uri, heading=heading, via="find")
+                return True
+        rep.error = f"the {heading!r} settings page did not open ({uri})"
+        return False
+
     async def appearance(self, step: Step, rep: StepReport) -> None:
         mode = step.args.get("appearance") or ("Dark" if step.args.get("on", True) else "Light")
         if self.platform_key() == "windows":
-            for name, args in (("open_app", {"app": "Settings", "window": None}), ("click", {"target": "Personalization"}),
-                               ("click", {"target": "Colors"})):
-                res = await self.skill_settled(name, args)
-                if not res.ok:
-                    self.settle(rep, res, "skill")
-                    return
-            res = await self.skill_settled("select_option", {"target": "Choose your mode", "value": mode})
+            place = SETTINGS["appearance"]["windows"]
+            if not await self.settings_page(place["uri"], place["heading"], rep):
+                return
+            res = await self.skill_settled("select_option", {"target": place["control"], "value": mode})
         else:
             res = await self.skill("open_app", {"app": "System Settings", "window": None})
             if res.ok:
@@ -1519,7 +1598,9 @@ class VoiceSession(SkillsSession):
         value = step.args.get("value")
         if control in ("volume", "sound", "output volume") and value is not None:
             if self.platform_key() == "windows":
-                path = (("open_app", {"app": "Settings", "window": None}), ("click", {"target": "Sound"}))
+                if not await self.settings_page("ms-settings:sound", "Sound", rep):
+                    return
+                path = ()
                 target = "Volume"
             else:
                 path = (("open_app", {"app": "System Settings", "window": None}), ("click", {"target": "Sound"}))
@@ -1570,6 +1651,258 @@ class VoiceSession(SkillsSession):
         else:
             rep.error = "the tab is still in front"
         del before
+
+    # ------------------------------------------------------------------ clock, calendar, browser tabs
+
+    def done_change(self, rep: StepReport, name: str, args: dict[str, Any], evidence: str) -> None:
+        rep.ok = rep.verified = True
+        rep.evidence = evidence[:300]
+        self.change_done.append(f"{name}: {evidence[:120]}")
+        self.mark_verified(name, args, evidence)
+
+    async def open_named(self, app: str, rep: StepReport) -> Receipt | None:
+        res = await self.skill("open_app", {"app": app, "window": None})
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return None
+        self.current_app = app
+        return await self.snap(budget=3000)
+
+    async def open_tab(self, r: Receipt | None, name: str) -> Receipt | None:
+        """A Clock view (World Clock / Alarms / Stopwatch / Timers) by its tab: a click, then a fresh tree."""
+        tab = find_ref(r, name, "radio") or find_ref(r, name)
+        if tab:
+            await self.act({"op": "click", "ref": tab})
+            await asyncio.sleep(0.5)
+        return await self.snap(budget=3000)
+
+    async def do_timer(self, step: Step, rep: StepReport) -> None:
+        want = {u: int(step.args.get(u) or 0) for u in ("hours", "minutes", "seconds")}
+        rep.path = "rule"
+        if not any(want.values()):
+            rep.error = "a timer with no duration"
+            return
+        if self.platform_key() == "windows":
+            await self.windows_timer(step, rep, want)
+            return
+        r = await self.open_named("Clock", rep)
+        if r is None:
+            return
+        r = await self.open_tab(r, "Timers")
+        if not find_ref(r, "minutes", "slider", exact=False):
+            add = find_ref(r, "Add", "button")  # a timer already runs: a new one is added beside it
+            if add:
+                await self.act({"op": "click", "ref": add})
+                await asyncio.sleep(0.5)
+                r = await self.snap(budget=3000)
+        for unit, value in want.items():
+            # the sliders adjust by a key amount (at most 50 per call, no wrap); the first call after opening
+            # sometimes doesn't take, so the label is read back until it shows the value
+            for _ in range(5):
+                ref = find_ref(r, unit, "slider", exact=False)
+                if not ref:
+                    rep.error = f"no {unit} slider in Clock's Timers view"
+                    return
+                got = re.match(r"\d+", label_of(r, ref))
+                cur = int(got.group()) if got else 0
+                if cur == value:
+                    break
+                await self.act({"op": "adjust", "ref": ref, "amount": max(-50, min(50, value - cur))})
+                r = await self.snap(budget=3000)
+            else:
+                rep.error = f"the {unit} slider did not reach {value}"
+                return
+        if step.args.get("label"):
+            box = find_ref(r, "Timer", "textbox")
+            if box:
+                await self.act({"op": "type", "ref": box, "text": step.args["label"], "replace": True})
+        start = find_ref(r, "Start", "button")
+        if not start:
+            rep.error = "no Start button in Clock's Timers view"
+            return
+        await self.act({"op": "click", "ref": start})
+        for _ in range(3):
+            await asyncio.sleep(1.0)
+            r = await self.snap(budget=3000)
+            if find_ref(r, "Pause", "button"):
+                spoken = ", ".join(f"{v} {u}" for u, v in want.items() if v)
+                self.done_change(rep, "timer", {k: str(v) for k, v in want.items()}, f"timer for {spoken} runs (Pause shown)")
+                return
+        rep.error = "the timer did not start (no Pause button)"
+
+    TIMER_PRESET = re.compile(r"(?:(\d+)\s*hours?\s*)?(\d+)\s*minutes?\s*(\d+)\s*seconds?", re.I)
+
+    async def windows_timer(self, step: Step, rep: StepReport, want: dict[str, int]) -> None:
+        """Windows Clock: its time pickers can't be set from the tree, so a preset timer of the same length is
+        started; with none, ask."""
+        try:
+            await self.call("open", {"destination": {"document": "ms-clock:"}}, skill="voice")
+        except MacroStop as exc:
+            rep.error = f"could not open Clock: {exc}"
+            return
+        r = await self.snap(budget=6000)
+        r = await self.open_tab(r, "Timer") if find_ref(r, "Timer") else r
+        total = want["hours"] * 3600 + want["minutes"] * 60 + want["seconds"]
+        presets = [e for e in elements_of(r) if elem_label(e).startswith("Edit timer")] if r is not None else []
+        starts = [e["ref"] for e in elements_of(r) if elem_label(e) == "Start"] if r is not None else []
+        for i, e in enumerate(presets):
+            m = self.TIMER_PRESET.search(elem_label(e))
+            if not m or int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) != total:
+                continue
+            if i >= len(starts):
+                break
+            await self.act({"op": "click", "ref": starts[i]})
+            await asyncio.sleep(1.0)
+            r = await self.snap(budget=6000)
+            now = next((elem_label(x) for x in elements_of(r) if elem_label(x).startswith("Edit timer")
+                        and self.TIMER_PRESET.search(elem_label(x)) and elem_label(x).split(",")[1:2] == elem_label(e).split(",")[1:2]), "") if r else ""
+            if now and "not started" not in now.casefold():
+                self.done_change(rep, "timer", {k: str(v) for k, v in want.items()}, f"Clock timer {now[:80]!r}")
+                return
+            rep.error = "the Clock timer did not start"
+            return
+        rep.error = "Windows Clock has no timer of that length to start (its time pickers can't be set)"
+        self.ask = (f"Windows Clock has no {self.spoken(want)} timer I can start. Should I start one of its "
+                    "existing timers instead?")
+
+    @staticmethod
+    def spoken(want: dict[str, int]) -> str:
+        return " ".join(f"{v} {u[:-1] if v == 1 else u}" for u, v in want.items() if v)
+
+    async def do_alarm(self, step: Step, rep: StepReport) -> None:
+        rep.path = "rule"
+        hh, mm = (int(x) for x in str(step.args["time"]).split(":"))
+        if self.platform_key() == "windows":
+            rep.error = "alarms are only set on macOS here"
+            self.ask = f"I can't set alarms on Windows yet. Should I open the Clock app so you can set {hh:02d}:{mm:02d}?"
+            return
+        r = await self.open_named("Clock", rep)
+        if r is None:
+            return
+        r = await self.open_tab(r, "Alarms")
+        add = find_ref(r, "Add an alarm", "button") or find_ref(r, "Add", "button")
+        if not add:
+            rep.error = "no Add an alarm button in Clock"
+            return
+        await self.act({"op": "click", "ref": add})
+        await asyncio.sleep(0.8)
+        r = await self.snap(budget=3000)
+        field_ref = find_ref(r, "2000-01-01", "textbox", exact=False) or next(
+            (e["ref"] for e in elements_of(r) if re.match(r"\d{4}-\d\d-\d\d", elem_label(e)) and "text" in str(e.get("role"))), None) if r else None
+        if not field_ref:
+            rep.error = "the alarm sheet has no time field"
+            return
+        # the sheet's time field takes the whole date-time (24 h); AM/PM follows from it
+        acts: list[dict[str, Any]] = [{"op": "type", "ref": field_ref, "text": f"2000-01-01 {hh:02d}:{mm:02d}:00", "replace": True}]
+        label_box = find_ref(r, "Alarm", "textbox")
+        if step.args.get("label") and label_box:
+            acts.append({"op": "type", "ref": label_box, "text": step.args["label"], "replace": True})
+        await self.act(*acts)
+        r = await self.snap(budget=3000)
+        save = find_ref(r, "Save", "button")
+        if not save:
+            rep.error = "the alarm sheet has no Save button"
+            return
+        await self.act({"op": "click", "ref": save})
+        h12, half = (hh % 12 or 12), ("AM" if hh < 12 else "PM")
+        shown = re.compile(rf"^{h12}:{mm:02d}\s*{half}\b", re.I)
+        for _ in range(3):
+            await asyncio.sleep(0.8)
+            r = await self.snap(budget=3000)
+            row = next((elem_label(e) for e in elements_of(r) if shown.match(elem_label(e))), "") if r else ""
+            if row and (not step.args.get("label") or step.args["label"].casefold() in row.casefold()):
+                self.done_change(rep, "alarm", {"time": f"{hh:02d}:{mm:02d}"}, f"alarm row {row!r}")
+                return
+        rep.error = f"no {h12}:{mm:02d}{half} alarm in the list after Save"
+
+    async def do_calendar_event(self, step: Step, rep: StepReport) -> None:
+        rep.path = "rule"
+        title, when = str(step.args["title"]), str(step.args["when"])
+        if self.platform_key() == "windows":
+            rep.error = "no calendar app on this Windows machine (Outlook needs an account)"
+            self.ask = "There's no calendar app set up on this PC, so I can't add the event. Should I do something else?"
+            return
+        r = await self.open_named("Calendar", rep)
+        if r is None:
+            return
+        quick = find_ref(r, "New Quick Event", "textbox")
+        if not quick:
+            add = find_ref(r, "Add Event", "button")
+            if not add:
+                rep.error = "no Add Event button in Calendar"
+                return
+            r = await self.act({"op": "click", "ref": add})
+            quick = find_ref(r, "New Quick Event", "textbox") or find_ref(await self.snap(budget=3000), "New Quick Event", "textbox")
+        if not quick:
+            rep.error = "Calendar's quick event field did not open"
+            return
+        # the quick event field reads natural language ("lunch with priya next tuesday at noon")
+        await self.act({"op": "type", "ref": quick, "text": f"{title} {when}", "submit": True})
+        for _ in range(3):
+            await asyncio.sleep(1.0)
+            try:
+                got = await self.call("find", {"text": title, "k": 5}, skill="voice")
+            except MacroStop:
+                got = None
+            text = got.text if got is not None and got.ok else ""
+            m = re.search(re.escape(title) + r"[^\n]*?Starts on [^\n]*", text, re.I)
+            if m:
+                await self.press("ESCAPE")  # the new event's edit popover stays open
+                self.done_change(rep, "calendar_event", {"title": title, "when": when}, m.group(0))
+                return
+        rep.error = f"no {title!r} event shown after the quick event"
+
+    async def tab_titles(self) -> tuple[str, int]:
+        r = await self.snap()
+        return self.front_title(), len([w for w in window_list(r) if is_browser_title(str(w.get("title") or ""))])
+
+    NEW_TAB_TITLE = re.compile(r"\b(new tab|start page|favorites|untitled)\b", re.I)
+
+    async def do_new_tab(self, step: Step, rep: StepReport) -> None:
+        rep.path = "rule"
+        if not await self.to_browser():
+            rep.error = "no browser window to open a tab in"
+            return
+        before, _ = await self.tab_titles()
+        await self.press("CTRL+T" if self.platform_key() == "windows" else "CMD+T")
+        for _ in range(3):
+            await asyncio.sleep(0.8)
+            after, _ = await self.tab_titles()
+            if self.NEW_TAB_TITLE.search(after) and (after != before or not self.NEW_TAB_TITLE.search(before)):
+                self.done_change(rep, "new_tab", {}, f"front tab was {before!r}, now {after!r}")
+                return
+        rep.error = f"no new tab in front (front window {after!r})"
+
+    BOOKMARK_DONE = re.compile(r"\b(favorite added|added to favorites|bookmark added|favorite edited)\b", re.I)
+
+    async def do_bookmark(self, step: Step, rep: StepReport) -> None:
+        """The browser's add-bookmark shortcut, then its own confirm (Safari's Add sheet, Edge's Done flyout)."""
+        rep.path = "rule"
+        if not await self.to_browser():
+            rep.error = "no browser window to bookmark"
+            return
+        page = self.front_title()
+        if not page or self.NEW_TAB_TITLE.search(page):
+            rep.error = "no page to bookmark in front"
+            return
+        windows = self.platform_key() == "windows"
+        await self.press("CTRL+D" if windows else "CMD+D")
+        for _ in range(3):
+            await asyncio.sleep(0.8)
+            r = await self.snap()
+            said = self.BOOKMARK_DONE.search(" ".join(elem_label(e) for e in elements_of(r))) if r else None
+            confirm = find_ref(r, "Done", "button") if windows else find_ref(r, "Add", "button")
+            if confirm:
+                await self.act({"op": "click", "ref": confirm})
+                await asyncio.sleep(0.5)
+                r = await self.snap()
+                if find_ref(r, "Done" if windows else "Add", "button") is None:
+                    self.done_change(rep, "bookmark", {"page": page},
+                                     f"{said.group(0) if said else 'bookmark dialog'} for {page!r} confirmed")
+                    return
+                rep.error = "the bookmark dialog did not close"
+                return
+        rep.error = "the bookmark dialog did not show"
 
     async def do_confirm(self, step: Step, rep: StepReport) -> None:
         res = await self.skill("shortcut", {"keys": "RETURN", "times": None})
@@ -1763,6 +2096,8 @@ class VoiceSession(SkillsSession):
 
     async def do_find_file(self, step: Step, rep: StepReport) -> None:
         """The file browser's own search: the name typed into its search field, then the matching result selected."""
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
         name = step.args["name"]
         res = await self.front_file_browser()
         if not res.ok:
@@ -1815,6 +2150,8 @@ class VoiceSession(SkillsSession):
 
     async def do_open_item(self, step: Step, rep: StepReport) -> None:
         """Select the file in the file browser (searching when it isn't listed), open it, and see its window."""
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
         item = step.args["item"]
         res = await self.front_file_browser()
         if res.ok:

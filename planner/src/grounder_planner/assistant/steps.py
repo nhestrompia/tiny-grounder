@@ -21,7 +21,8 @@ from typing import Any
 
 STEP_TYPES = ("setting", "quit", "open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
               "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab",
-              "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file")
+              "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file",
+              "timer", "alarm", "calendar_event", "new_tab", "bookmark")
 
 # the user folders a spoken request names ("my documents", "the desktop"), by their listed name
 USER_FOLDERS = {"desktop": "Desktop", "documents": "Documents", "my documents": "Documents", "downloads": "Downloads",
@@ -689,7 +690,8 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
                  rf"(?:called|named)\s+(?P<n>.+)$", t) \
         or re.match(rf"^(?:find|locate|look for|search for|where is|where's|wheres)\s+(?:the\s+|my\s+)?(?P<n>[\w '&.-]+?)\s+{FILE_NOUN}$", t)
     if m:
-        return [Step("find_file", {"name": _orig(c, m.group("n"))}, c)]
+        name, where = split_location(m.group("n"))
+        return [Step("find_file", {"name": _orig(c, name), **({"from": where} if where else {})}, c)]
 
     # open a file: "open the file called poem", "open budget.txt in textedit", "open my report in notepad"
     m = re.match(rf"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?{FILE_NOUN}\s+(?:called|named)\s+(?P<n>.+?)"
@@ -700,11 +702,15 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
     if m:
         app = app_name(m.group("a"), platform) if m.group("a") else None
         if m.group("a") and not app:
-            return None
+            # "open the cover letter in my downloads": the "in" names where the item is, not an app
+            name, where = split_location(f"{m.group('n')} in {m.group('a')}")
+            if not where:
+                return None
+            return [Step("open_item", {"item": _orig(c, name), "from": where, "app": None}, c)]
         if app in ("Finder", "File Explorer", "System Settings", "Settings") or app_name(m.group("n"), platform) \
                 or re.search(r"\bsettings$", m.group("a") or ""):
             return None
-        return [Step("open_item", {"item": _item(c, m.group("n")), "app": app}, c)]
+        return [Step("open_item", {**_with_location(c, m.group("n")), "app": app}, c)]
 
     # rename: "rename X to Y", "change the name of X to Y", "call X Y instead"
     m = re.match(r"^(?:rename|re-name)\s+(?P<x>.+?)\s+(?:to|as|into)\s+(?P<y>.+)$", t) \

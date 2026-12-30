@@ -554,13 +554,52 @@ def _setting_session(monkeypatch, os_key, results, landed_labels=()):
     return s, calls
 
 
-def test_setting_step_opens_settings_goes_down_the_pane_path_then_sets_the_control(monkeypatch) -> None:
-    s, calls = _setting_session(monkeypatch, "windows", {}, landed_labels=("Personalization",))
+def _windows_page(monkeypatch, s, calls, heading_after=0):
+    """The Windows Settings window: open by URI is a call; its heading shows after ``heading_after`` snapshots."""
+    seen = {"n": 0}
+
+    async def fake_call(name, args, skill=""):
+        calls.append((name, args))
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def fake_snap(**_):
+        seen["n"] += 1
+        heading = "Taskbar" if seen["n"] > heading_after else "Home"
+        data = {"surface": {"title": "Settings"}, "other_controls": [{"ref": "u1", "role": "text", "label": heading}]}
+        s._last_receipt = SimpleNamespace(data=data, payload=data, surface="uia-1", text="", ok=True)
+        return s._last_receipt
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(s, "call", fake_call)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
+
+
+def test_a_windows_setting_opens_its_page_by_uri_and_sees_the_heading(monkeypatch) -> None:
+    s, calls = _setting_session(monkeypatch, "windows", {})
+    _windows_page(monkeypatch, s, calls, heading_after=1)
     rep = vs.StepReport(vs.Step("setting", {"name": "dock hiding", "on": True}).record())
     asyncio.run(s.do_setting(vs.Step("setting", {"name": "dock hiding", "on": True}), rep))
-    assert calls == [("open_app", {"app": "Settings", "window": None}), ("go_to", "Taskbar"),
-                     ("toggle", {"target": "Automatically hide the taskbar", "checked": True})]
-    assert rep.ok and rep.verified
+    assert calls[0] == ("open", {"destination": {"document": "ms-settings:taskbar"}})
+    assert calls[-1] == ("toggle", {"target": "Automatically hide the taskbar", "checked": True})
+    assert not any(c[0] in ("open_app", "go_to") for c in calls) and rep.ok and rep.verified
+
+
+def test_a_windows_settings_page_that_never_shows_its_heading_stops(monkeypatch) -> None:
+    s, calls = _setting_session(monkeypatch, "windows", {})
+    _windows_page(monkeypatch, s, calls, heading_after=99)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_setting(vs.Step("setting", {"name": "dock hiding", "on": True}), rep))
+    assert not rep.ok and "did not open" in rep.error and not any(c[0] == "toggle" for c in calls)
+
+
+def test_every_windows_setting_names_its_page_and_heading() -> None:
+    for name, entry in vs.SETTINGS.items():
+        w = entry.get("windows")
+        if w:
+            assert w["uri"].startswith("ms-settings:") and w["heading"], name
 
 
 def test_setting_step_kinds_and_the_macos_gap(monkeypatch) -> None:
@@ -1360,3 +1399,266 @@ def test_web_dev_requests_are_far_from_benchmark_requests() -> None:
     del texts, bench
     assert len(dev) == 10
     assert near == 0, f"{near} web dev request(s) are near a benchmark text"
+
+
+# ------------------------------------------------------------------ voice-v3: locations, new step types
+
+class FakeUI:
+    """A scripted app: ``elements()`` is the tree a snapshot returns; acts and keys change ``self.state``."""
+
+    def __init__(self, elements, on_act=None, on_key=None, title="App"):
+        self.elements, self.on_act, self.on_key, self.title = elements, on_act, on_key, title
+        self.acts: list = []
+        self.keys: list = []
+        self.calls: list = []
+
+    def receipt(self):
+        data = {"surface": {"title": self.title}, "other_controls": [dict(e) for e in self.elements()]}
+        return SimpleNamespace(data=data, payload=data, surface="ax-1", text="", ok=True)
+
+    def install(self, monkeypatch, s, find_text=lambda q: ""):
+        async def snap(**_):
+            s._last_receipt = self.receipt()
+            return s._last_receipt
+
+        async def act(*steps):
+            for st in steps:
+                self.acts.append(st)
+                if self.on_act:
+                    self.on_act(st)
+            return await snap()
+
+        async def press(chord, row=None):
+            self.keys.append(chord)
+            if self.on_key:
+                self.on_key(chord)
+            return True
+
+        async def call(name, args, skill=""):
+            self.calls.append((name, args))
+            return SimpleNamespace(ok=True, text=find_text(args.get("text", "")) if name == "find" else "", data={}, payload={})
+
+        async def skill(name, args, **kw):
+            self.calls.append((name, args))
+            return SimpleNamespace(ok=True, verified=True, evidence="ok", error="")
+
+        async def no_sleep(_):
+            return None
+
+        async def yes():
+            return True
+
+        for k, v in dict(snap=snap, act=act, press=press, call=call, skill=skill, to_browser=yes).items():
+            monkeypatch.setattr(s, k, v)
+        monkeypatch.setattr(s, "front_title", lambda: self.title)
+        monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
+
+
+def _mac(os_key="macos"):
+    s = make_session()
+    s.platform_key = lambda: os_key
+    s.result = vs.SessionResult(outcome="running")
+    return s
+
+
+def test_split_location_slot_becomes_the_from_folder() -> None:
+    conv = sp.to_steps([{"type": "open_item", "args": {"item": "cover letter", "location": "my downloads", "app": None}}], "x", "macos")
+    assert (conv[0].type, conv[0].args) == ("open_item", {"item": "cover letter", "from": "Downloads", "app": None})
+    conv = sp.to_steps([{"type": "move", "args": {"item": "old invoices", "location": "the desktop", "destination": "Pictures"}}], "x", "macos")
+    assert conv[0].args == {"item": "old invoices", "from": "Desktop", "destination": "Pictures"}
+    conv = sp.to_steps([{"type": "find_file", "args": {"name": "budget", "location": None}}], "x", "macos")
+    assert "from" not in conv[0].args and "location" not in conv[0].args
+    assert sp.slot_of(vs.Step("move", {"item": "a", "from": "Desktop", "destination": "Pictures"}))["args"]["location"] == "Desktop"
+    assert sp.location_of("in my documents folder") == "Documents" and sp.location_of("~/work/old") == "~/work/old"
+
+
+def test_rules_keep_where_an_item_to_open_or_find_is() -> None:
+    got = compile_request("open the cover letter in my downloads", "macos")[0]
+    assert got[0].type == "open_item" and got[0].args.get("from") == "Downloads"
+
+
+def test_new_step_types_convert_and_refuse_made_up_slots() -> None:
+    assert sp.to_steps([{"type": "timer", "args": {"hours": None, "minutes": 25, "seconds": None, "label": None}}],
+                       "set a timer for twenty five minutes", "macos")[0].args == {"minutes": 25}
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "timer", "args": {"hours": None, "minutes": None, "seconds": None, "label": None}}], "x", "macos")
+    assert sp.to_steps([{"type": "alarm", "args": {"time": "6:30", "label": None}}], "x", "macos")[0].args == {"time": "06:30"}
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "alarm", "args": {"time": "half six", "label": None}}], "x", "macos")
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "calendar_event", "args": {"title": "dentist", "when": "friday"}}], "lunch on monday", "macos")
+    assert [x.type for x in sp.to_steps([{"type": "new_tab", "args": {}}, {"type": "bookmark", "args": {}}], "x", "windows")] == ["new_tab", "bookmark"]
+    for t in ("timer", "alarm", "calendar_event", "new_tab", "bookmark"):
+        assert t in vs.STEP_TYPES and hasattr(vs.VoiceSession, f"do_{t}")
+
+
+def test_a_mac_timer_sets_the_sliders_starts_and_sees_pause(monkeypatch) -> None:
+    st = {"hours": 0, "minutes": 5, "seconds": 0, "running": False, "flaky": True}
+
+    def elements():
+        es = [{"ref": f"s{u}", "role": "slider", "label": f"{st[u]} {u}"} for u in ("hours", "minutes", "seconds")]
+        es += [{"ref": "tab", "role": "radio", "label": "Timers"}, {"ref": "lab", "role": "textbox", "label": "Timer"}]
+        es.append({"ref": "p", "role": "button", "label": "Pause"} if st["running"] else {"ref": "go", "role": "button", "label": "Start"})
+        return es
+
+    def on_act(a):
+        if a["op"] == "adjust":
+            if st.pop("flaky", False):
+                return  # the first adjust after opening doesn't take
+            unit = a["ref"][1:]
+            st[unit] = max(0, min(59, st[unit] + a["amount"]))
+        if a["op"] == "click" and a["ref"] == "go":
+            st["running"] = True
+
+    s = _mac()
+    ui = FakeUI(elements, on_act)
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_timer(vs.Step("timer", {"minutes": 25, "label": "pasta"}), rep))
+    assert rep.ok and rep.verified and st["minutes"] == 25 and st["hours"] == 0
+    assert all(abs(a.get("amount", 0)) <= 50 for a in ui.acts)
+    assert {"op": "type", "ref": "lab", "text": "pasta", "replace": True} in ui.acts
+    assert s.change_done and s._unmet([], None) == []
+
+
+def test_a_timer_that_never_shows_pause_is_not_done(monkeypatch) -> None:
+    def elements():
+        return [{"ref": "sm", "role": "slider", "label": "3 minutes"}, {"ref": "sh", "role": "slider", "label": "0 hours"},
+                {"ref": "ss", "role": "slider", "label": "0 seconds"}, {"ref": "go", "role": "button", "label": "Start"}]
+    s = _mac()
+    FakeUI(elements).install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_timer(vs.Step("timer", {"minutes": 3}), rep))
+    assert not rep.ok and "did not start" in rep.error and not s.change_done
+
+
+def test_a_windows_timer_starts_a_preset_of_the_same_length_or_asks(monkeypatch) -> None:
+    st = {"run": False}
+
+    def elements():
+        state = "Running" if st["run"] else "Not Started"
+        return [{"ref": "t1", "role": "text", "label": "Edit timer, 1 min, Not Started, 1 minutes 0 seconds"},
+                {"ref": "b1", "role": "button", "label": "Start"},
+                {"ref": "t3", "role": "text", "label": f"Edit timer, 3 min, {state}, 3 minutes 0 seconds"},
+                {"ref": "b3", "role": "button", "label": "Start"}]
+
+    s = _mac("windows")
+    ui = FakeUI(elements, lambda a: st.update(run=a.get("ref") == "b3" or st["run"]))
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_timer(vs.Step("timer", {"minutes": 3}), rep))
+    assert ("open", {"destination": {"document": "ms-clock:"}}) in ui.calls and rep.verified and st["run"]
+    s = _mac("windows")
+    FakeUI(elements).install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_timer(vs.Step("timer", {"minutes": 7}), rep))
+    assert not rep.ok and s.ask and "7 minutes" in s.ask
+
+
+def test_a_mac_alarm_fills_the_sheet_and_reads_the_row_back(monkeypatch) -> None:
+    st = {"sheet": False, "saved": False}
+
+    def elements():
+        es = [{"ref": "tab", "role": "radio", "label": "Alarms"}, {"ref": "add", "role": "button", "label": "Add an alarm"}]
+        if st["sheet"]:
+            es += [{"ref": "t", "role": "textbox", "label": "2000-01-01 12:23:42"}, {"ref": "l", "role": "textbox", "label": "Alarm"},
+                   {"ref": "sv", "role": "button", "label": "Save"}]
+        if st["saved"]:
+            es.append({"ref": "row", "role": "button", "label": "6:30AM, wake, On"})
+        return es
+
+    def on_act(a):
+        if a.get("ref") == "add":
+            st["sheet"] = True
+        if a.get("ref") == "sv":
+            st.update(sheet=False, saved=True)
+
+    s = _mac()
+    ui = FakeUI(elements, on_act)
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_alarm(vs.Step("alarm", {"time": "06:30", "label": "wake"}), rep))
+    assert {"op": "type", "ref": "t", "text": "2000-01-01 06:30:00", "replace": True} in ui.acts
+    assert rep.ok and rep.verified and "6:30AM" in rep.evidence
+    rep = vs.StepReport({})
+    s = _mac()
+    st.update(sheet=False, saved=False)
+    FakeUI(elements, lambda a: st.update(sheet=True) if a.get("ref") == "add" else None).install(monkeypatch, s)
+    asyncio.run(s.do_alarm(vs.Step("alarm", {"time": "18:05"}), rep))
+    assert not rep.ok and "6:05PM" in rep.error
+
+
+def test_calendar_quick_event_needs_the_starts_on_readback_and_windows_asks(monkeypatch) -> None:
+    def elements():
+        return [{"ref": "q", "role": "textbox", "label": "New Quick Event"}]
+    s = _mac()
+    ui = FakeUI(elements)
+    ui.install(monkeypatch, s, find_text=lambda q: "lunch with priya. Starts on 5 January 2027 at 12:00 PM and ends at 1:00 PM.")
+    rep = vs.StepReport({})
+    asyncio.run(s.do_calendar_event(vs.Step("calendar_event", {"title": "lunch with priya", "when": "next tuesday at noon"}), rep))
+    assert {"op": "type", "ref": "q", "text": "lunch with priya next tuesday at noon", "submit": True} in ui.acts
+    assert rep.verified and ui.keys == ["ESCAPE"]
+    s = _mac()
+    FakeUI(elements).install(monkeypatch, s, find_text=lambda q: "lunch with priya")
+    rep = vs.StepReport({})
+    asyncio.run(s.do_calendar_event(vs.Step("calendar_event", {"title": "lunch with priya", "when": "tuesday"}), rep))
+    assert not rep.ok
+    s = _mac("windows")
+    rep = vs.StepReport({})
+    asyncio.run(s.do_calendar_event(vs.Step("calendar_event", {"title": "x", "when": "y"}), rep))
+    assert not rep.ok and s.ask
+
+
+def test_new_tab_and_bookmark_verify_their_own_result(monkeypatch) -> None:
+    s = _mac("windows")
+    ui = FakeUI(lambda: [], title="Weather - Bing")
+    ui.on_key = lambda k: setattr(ui, "title", "New tab")
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_new_tab(vs.Step("new_tab", {}), rep))
+    assert ui.keys == ["CTRL+T"] and rep.verified
+    s = _mac("windows")
+    ui = FakeUI(lambda: [], title="Weather - Bing")
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_new_tab(vs.Step("new_tab", {}), rep))
+    assert not rep.ok
+
+    st = {"flyout": False}
+    s = _mac("windows")
+    ui = FakeUI(lambda: [{"ref": "d", "role": "button", "label": "Done"}, {"ref": "x", "role": "text", "label": "Favorite added"}] if st["flyout"] else [],
+                on_act=lambda a: st.update(flyout=False), on_key=lambda k: st.update(flyout=True), title="Weather - Bing")
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_bookmark(vs.Step("bookmark", {}), rep))
+    assert ui.keys == ["CTRL+D"] and rep.verified and "Favorite added" in rep.evidence
+    s = _mac()
+    ui = FakeUI(lambda: [], title="Start Page")
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_bookmark(vs.Step("bookmark", {}), rep))
+    assert not rep.ok and not ui.keys
+
+
+def test_the_search_button_click_types_only_into_a_search_input() -> None:
+    from grounder_planner.skills import common
+
+    class Ctx:
+        async def resolve(self, label, kind):
+            if kind == "field":
+                raise common.SkillStop("no field")
+            return {"ref": "b"}
+
+        async def act(self, *steps):
+            data = {"other_controls": [{"ref": "c", "role": "combobox", "label": "more toolbar items"}]}
+            return SimpleNamespace(data=data, payload=data, text="", ok=True)
+
+    assert asyncio.run(common.search_field(Ctx())) is None
+
+    class Ctx2(Ctx):
+        async def act(self, *steps):
+            data = {"other_controls": [{"ref": "c", "role": "combobox", "label": "more toolbar items"},
+                                       {"ref": "f", "role": "textfield", "label": "Search"}]}
+            return SimpleNamespace(data=data, payload=data, text="", ok=True)
+
+    assert asyncio.run(common.search_field(Ctx2()))["ref"] == "f"

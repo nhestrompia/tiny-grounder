@@ -50,21 +50,26 @@ ARGS: dict[str, dict[str, Any]] = {
     "confirm": {},
     "save": {},
     "save_as": {"path": S},
-    "rename": {"item": S, "new_name": S},
+    "rename": {"item": S, "new_name": S, "location": NS},
     "replace": {"find": S, "text": S},
     "append": {"text": S},
-    "copy": {"item": S, "destination": S},
-    "move": {"item": S, "destination": S},
+    "copy": {"item": S, "destination": S, "location": NS},
+    "move": {"item": S, "destination": S, "location": NS},
     "menu": {"path": {"type": "array", "items": S, "minItems": 1, "maxItems": 4}},
     "close_tab": {"tab": NS},
     "open_folder": {"folder": {"type": "string", "enum": USER_FOLDERS}},
-    "open_item": {"item": S, "app": NS},
-    "find_file": {"name": S},
+    "open_item": {"item": S, "app": NS, "location": NS},
+    "find_file": {"name": S, "location": NS},
     "new_folder": {"name": S, "place": {"type": ["string", "null"], "enum": USER_FOLDERS + [None]}},
-    "duplicate": {"item": S},
+    "duplicate": {"item": S, "location": NS},
     "add_note": {"text": S},
     "add_reminder": {"text": S},
     "new_text_file": {"name": S, "place": {"type": ["string", "null"], "enum": USER_FOLDERS + [None]}, "text": S},
+    "timer": {"hours": NN, "minutes": NN, "seconds": NN, "label": NS},
+    "alarm": {"time": S, "label": NS},
+    "calendar_event": {"title": S, "when": S},
+    "new_tab": {},
+    "bookmark": {},
 }
 MAX_STEPS = 6
 
@@ -126,17 +131,22 @@ Step types and args:
   A question (weather, convert, define, translate asked as "how do you say ...", price) is followed by {"type":"read","args":{}}. "play X" is followed by {"type":"click","args":{"target":"first result"}}.
 - quit {app}: quit/close an app.
 - open_folder {folder}: one of Desktop, Documents, Downloads, Pictures, Music, Movies, Videos, Home.
-- open_item {item, app}: open a named file or document; app is the app named for it, else null.
-- find_file {name}: find/locate a file by name.
+- open_item {item, app, location}: open a named file or document; app is the app named for it, else null.
+- find_file {name, location}: find/locate a file by name.
 - new_folder {name, place}: place is a user folder above or null.
-- rename {item, new_name}; move {item, destination}; copy {item, destination}; duplicate {item} (a copy in place).
+- rename {item, new_name, location}; move {item, destination, location}; copy {item, destination, location}; duplicate {item, location} (a copy in place).
   Item names drop "the"/"my" and a trailing "file"/"folder"; a user folder destination uses its listed name ("Documents").
+  location is where the item is now, when said ("the scan in my downloads" -> item "scan", location "Downloads"): a user folder's listed name or the path said; else null. It is never part of the item.
 - add_note {text}; add_reminder {text}: text is the words to save, exactly as said.
 - new_text_file {name, place, text}.
 - setting {name, on, value}: change a known system setting. name is one of: """ + ", ".join(SETTING_NAMES) + """. On/off settings set on (true/false) and value null; choices set value ("Purple", "Always", "Scale Effect", "Genie Effect") and on null; key repeat sets value "max" or "min" (or a number).
 - toggle {setting: "dark mode", on}: dark mode on (true) or light mode (false).
 - open {app: settings app} then go_to {place, tab: null}: just show a settings pane ("show me the sound settings").
 - set_value {control, value, unit, delta}: volume or brightness; "30 percent" -> value 30, unit "percent"; mute -> value 0, unit "percent"; up/down -> value null, unit "percent", delta 25 or -25.
+- timer {hours, minutes, seconds, label}: start a countdown; numbers as said ("an hour and a half" -> hours 1, minutes 30), unused ones null; label only when named.
+- alarm {time, label}: time as 24-hour "HH:MM" ("7 tomorrow morning" -> "07:00", "half past nine at night" -> "21:30").
+- calendar_event {title, when}: title is the event's name as said; when is the day and time words as said ("friday at 3pm").
+- new_tab {}: open a new browser tab. bookmark {}: bookmark (add to favorites) the page in front. close_tab {tab}: close a tab (tab names it, else null for the front one).
 - type {text, field}: type the said words into the front app (field null unless named). search {query}: search in the current app.
 - go_to {place, tab}, click {target}, select {control, option}, key {keys}, read {}, confirm {}, save {}, save_as {path}, replace {find, text}, append {text}, menu {path}, close_tab {tab}.
 Text and names come only from the request's own words; never invent them. Several actions become several steps in order."""
@@ -152,7 +162,18 @@ FEW_SHOT: list[tuple[str, str, list[dict[str, Any]]]] = [
     ("windows", "open paint and type hello", [{"type": "open", "args": {"app": "Paint"}},
                                               {"type": "type", "args": {"text": "hello", "field": None}}]),
     ("macos", "remind me to water the ferns", [{"type": "add_reminder", "args": {"text": "water the ferns"}}]),
-    ("windows", "rename the budget file to budget old", [{"type": "rename", "args": {"item": "budget", "new_name": "budget old"}}]),
+    ("macos", "could you count down twenty five minutes for the pasta",
+     [{"type": "timer", "args": {"hours": None, "minutes": 25, "seconds": None, "label": None}}]),
+    ("macos", "get me up at half past six", [{"type": "alarm", "args": {"time": "06:30", "label": None}}]),
+    ("macos", "put lunch with priya on my calendar next tuesday at noon",
+     [{"type": "calendar_event", "args": {"title": "lunch with priya", "when": "next tuesday at noon"}}]),
+    ("windows", "give me a fresh browser tab", [{"type": "new_tab", "args": {}}]),
+    ("windows", "save this page to my favorites", [{"type": "bookmark", "args": {}}]),
+    ("windows", "rename the budget file to budget old", [{"type": "rename", "args": {"item": "budget", "new_name": "budget old", "location": None}}]),
+    ("macos", "open the cover letter that's in my downloads",
+     [{"type": "open_item", "args": {"item": "cover letter", "app": None, "location": "Downloads"}}]),
+    ("windows", "shift the old invoices from the desktop into pictures",
+     [{"type": "move", "args": {"item": "old invoices", "destination": "Pictures", "location": "Desktop"}}]),
     # abstentions: not a capability, unclear, an account or a purchase, or destructive -> ask the user
     ("macos", "order me a pizza", []),
     ("windows", "fix my printer for me", []),
@@ -215,6 +236,18 @@ def validate(obj: Any) -> str | None:
 
 class SplitRefused(ValueError):
     """The split can't be executed as given (invented text, an unknown setting place): ask instead."""
+
+
+def location_of(spoken: Any) -> str:
+    """A said location as the executor's folder: a user folder's listed name ("my downloads" -> Downloads), else the
+    path as said; "" for none."""
+    if not isinstance(spoken, str) or not spoken.strip():
+        return ""
+    x = re.sub(r"^(?:in|on|from|inside|under)\s+", "", spoken.strip(), flags=re.I)
+    x = re.sub(r"^(?:the|my)\s+", "", x, flags=re.I)
+    x = re.sub(r"\s+folder$", "", x, flags=re.I)
+    named = next((f for f in USER_FOLDERS if f.casefold() == x.casefold()), "")
+    return named or x
 
 
 def _words(text: str) -> str:
@@ -324,16 +357,44 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
             out.append(Step("set_value", {k: v for k, v in a.items() if v is not None}, source="split"))
         elif kind == "read":
             out.append(Step("read", {"question": request}, source="split"))
-        elif kind in ("rename", "move", "copy", "duplicate"):
-            item, where = split_location(a["item"])
-            args = {k: v for k, v in a.items() if v is not None}
-            args["item"] = strip_article(item)
+        elif kind in ("rename", "move", "copy", "duplicate", "open_item", "find_file"):
+            key = "name" if kind == "find_file" else "item"
+            item, where = split_location(a[key])
+            args = {k: v for k, v in a.items() if v is not None and k != "location"}
+            if kind == "open_item":
+                args.setdefault("app", None)  # null app is meaningful (the compiler's form)
+            args[key] = strip_article(item)
+            where = location_of(a.get("location")) or where
             if where:
                 args["from"] = where
             out.append(Step(kind, args, source="split"))
+        elif kind == "timer":
+            args = {k: a[k] for k in ("hours", "minutes", "seconds") if a.get(k)}
+            if not args:
+                raise SplitRefused("a timer with no duration")
+            if a.get("label"):
+                if not _own_words(a["label"], request):
+                    raise SplitRefused(f"timer label {a['label']!r} is not the request's own words")
+                args["label"] = a["label"]
+            out.append(Step("timer", args, source="split"))
+        elif kind == "alarm":
+            m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(a.get("time") or "").strip())
+            if not m:
+                raise SplitRefused(f"alarm time {a.get('time')!r} is not HH:MM")
+            args = {"time": f"{int(m.group(1)):02d}:{m.group(2)}"}
+            if a.get("label") and _own_words(a["label"], request):
+                args["label"] = a["label"]
+            out.append(Step("alarm", args, source="split"))
+        elif kind == "calendar_event":
+            for key in ("title", "when"):
+                if not _own_words(a.get(key) or "", request):
+                    raise SplitRefused(f"calendar {key} {a.get(key)!r} is not the request's own words")
+            out.append(Step("calendar_event", {"title": a["title"], "when": a["when"]}, source="split"))
+        elif kind in ("new_tab", "bookmark"):
+            out.append(Step(kind, {}, source="split"))
         elif kind == "close_tab":
             out.append(Step("close_tab", {"tab": a.get("tab") or ""}, source="split"))
-        elif kind in ("new_folder", "new_text_file", "open_item", "type"):
+        elif kind in ("new_folder", "new_text_file", "type"):
             out.append(Step(kind, dict(a), source="split"))  # null place/app/field is meaningful (the compiler's form)
         else:
             out.append(Step(kind, {k: v for k, v in a.items() if v is not None}, source="split"))
@@ -428,13 +489,13 @@ RECOVERY_SHOTS: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [
       "front": "Settings", "labels": ["Home", "System", "Bluetooth & devices", "Network & internet", "Personalization"]},
      [_st("go_to", place="Bluetooth & devices", tab=None), _st("toggle", setting="Bluetooth", on=True)]),
     ({"platform": "macos", "request": "change the name of the gig poster to gig poster old",
-      "done": [], "failed": _st("rename", item="gig poster", new_name="gig poster old"),
+      "done": [], "failed": _st("rename", item="gig poster", new_name="gig poster old", location=None),
       "reason": "not_found: nothing here matches 'gig poster'",
       "front": "Recents", "labels": ["Recents", "Applications", "Desktop", "Documents", "Downloads", "Search"]},
-     [_st("open_folder", folder="Desktop"), _st("rename", item="gig poster", new_name="gig poster old")]),
+     [_st("open_folder", folder="Desktop"), _st("rename", item="gig poster", new_name="gig poster old", location=None)]),
     ({"platform": "macos", "request": "open the recipe for lemon tart in notes",
       "done": [(_st("open", app="Notes"), "ok; front window 'Notes'")],
-      "failed": _st("open_item", item="recipe for lemon tart", app="Notes"),
+      "failed": _st("open_item", item="recipe for lemon tart", app="Notes", location=None),
       "reason": "not_found: nothing here matches 'recipe for lemon tart'",
       "front": "Notes", "labels": ["New Note", "Shopping", "Gym plan", "Search"]},
      []),
@@ -458,7 +519,12 @@ def slot_of(step: Step) -> dict[str, Any]:
     spec = ARGS.get(kind)
     if spec is None:
         return _st(kind)
-    return {"type": kind, "args": {k: a.get(k) for k in spec}}
+    args = {k: a.get(k) for k in spec}
+    if "location" in spec:
+        args["location"] = a.get("from")
+    if kind == "find_file":
+        args["name"] = a.get("name")
+    return {"type": kind, "args": args}
 
 
 __all__ = ["FAST_SHAPES", "complete_web", "is_question", "RECOVERY", "recovery_messages", "shape", "slot_of", "ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]
