@@ -165,7 +165,20 @@ skills planner's goal-derived postcondition (`skills/intents.py`), with the spok
 (quit an app, open a named item, answer from a named item, spoken settings). The skills planner's own intents are
 unchanged, and a test checks that.
 
-WINDOWS_WEB_PLACEHOLDER
+### Windows web (product and strict), Windows desktop dev, Windows half of the spoken demo: pending
+
+These runs are pending. The Windows VM has been on hold since before this round: an admin PowerShell window is open
+there, and the agent never types or closes on a desktop where a terminal may hold focus. When the window is closed,
+the planned order is:
+
+1. web product, frozen at that commit;
+2. strict, frozen at that commit;
+3. the Windows settings-step check;
+4. the 20 Windows dev requests;
+5. the Windows half of the spoken demo.
+
+This section will then hold per-task tables, with false successes and median times, next to Haiku's 14/23, 4 false
+successes and 12.8 s.
 
 ### Post-hoc (after the done-rule, learning and candidate fixes): Mac dev split, frozen commit 59f0
 
