@@ -13,10 +13,11 @@ answers when the model is loaded. Local only: it binds 127.0.0.1.
 first image token, which is the system prompt plus tools and identical at every step. A request with the same prefix
 restores that snapshot and prefills only the image and the text after it. mlx-vlm's own automatic prefix caching
 cannot do this: it only reuses a prefix when the rest of the prompt is text. The positions stay exact because the
-full prompt's multimodal RoPE positions are computed as usual and sliced at the cache offset. Decoding is greedy.
+full prompt's multimodal RoPE positions are computed up front and sliced at the cache offset; mlx-vlm's own
+generate_step then runs the vision encoder, the rest of the prefill and the greedy decode. Temperature 0 only.
 
 `think_budget` in the request caps a `<think>` block at that many tokens and then closes it (Mage), through
-mlx-vlm's thinking budget, or the same rule in the cached path.
+mlx-vlm's thinking budget. (Mage is not a Qwen3.5 model, so the cached path never needs it.)
 """
 
 from __future__ import annotations
@@ -120,14 +121,17 @@ class Engine:
         }
 
     def _cached(self, prompt: str, images: list[Any], max_tokens: int, think: Any) -> Any:
-        """Greedy generation that restores the cached text prefix and prefills only the rest (Qwen3.5 family)."""
+        """Restore the cached text prefix, then let mlx-vlm's generate_step run the vision encoder, the prefill of the
+        rest and the greedy decode on top of it (Qwen3.5 family; Mage, the think-budget user, is not in it)."""
         from types import SimpleNamespace
 
         import mlx.core as mx
         from mlx.utils import tree_map
+        from mlx_vlm.generate.ar import generate_step
         from mlx_vlm.models.cache import make_prompt_cache
         from mlx_vlm.utils import prepare_inputs, should_add_special_tokens
 
+        del think
         m, lm = self.model, self.model.language_model
         tok = getattr(self.processor, "tokenizer", self.processor)
         inputs = prepare_inputs(self.processor, images=images, prompts=prompt,
@@ -136,8 +140,8 @@ class Engine:
         ids = inputs["input_ids"]
         extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "pixel_values", "attention_mask")}
         t0 = time.perf_counter()
-        feats = m.get_input_embeddings(ids, inputs.get("pixel_values"), mask=inputs.get("attention_mask"), **extra)
-        emb, pos, deltas = feats.inputs_embeds, feats.position_ids, feats.rope_deltas
+        # Positions of the full prompt (text and image grid), so the cached prefix and the suffix line up exactly.
+        pos, deltas = lm.get_rope_index(ids, extra.get("image_grid_thw"), extra.get("video_grid_thw"), None)
         id_list = ids[0].tolist()
         cut = first_media(id_list, self.media)
         cache = make_prompt_cache(lm)
@@ -148,62 +152,35 @@ class Engine:
                     c.prefix_cache_restore(tree_map(lambda x: mx.array(x) if isinstance(x, mx.array) else x, snap))
                 self.hits += 1
             else:
-                lm(ids[:, :cut], inputs_embeds=emb[:, :cut], cache=cache, position_ids=pos, rope_deltas=deltas)
+                prefix = ids[:, :cut]
+                lm(prefix, inputs_embeds=lm.model.embed_tokens(prefix), cache=cache, position_ids=pos,
+                   rope_deltas=deltas, logits_to_keep=1)
                 snaps = [c.prefix_cache_snapshot() for c in cache]
                 snaps = tree_map(lambda x: mx.array(x) if isinstance(x, mx.array) else x, snaps)
                 mx.eval(snaps)
                 self.snapshot = (id_list[:cut], snaps)
                 self.misses += 1
             start = cut
-        out = lm(ids[:, start:], inputs_embeds=emb[:, start:], cache=cache, position_ids=pos, rope_deltas=deltas)
-        logits = out.logits[:, -1, :]
-        mx.eval(logits)
-        t1 = time.perf_counter()
         stop = {t for t in (tok.eos_token_id, tok.convert_tokens_to_ids("<|im_end|>"),
                             tok.convert_tokens_to_ids("<|endoftext|>")) if isinstance(t, int) and t >= 0}
-        open_id, close_id = tok.convert_tokens_to_ids("<think>"), tok.convert_tokens_to_ids("</think>")
-        n, delta = ids.shape[1], int(deltas.reshape(-1)[0].item()) if deltas is not None else 0
         gen: list[int] = []
-        thinking, think_n = (open_id in id_list[-3:]), 0
         finish = "length"
-
-        def step(token: Any, index: int) -> Any:
-            """Queue the logits after `token` (sequence position n + index) without waiting for them."""
-            p = mx.full((3, 1, 1), n + index + delta, dtype=mx.int32)
-            nxt_logits = lm(token.reshape(1, 1), cache=cache, position_ids=p).logits[:, -1, :]
-            y = mx.argmax(nxt_logits, axis=-1)
-            mx.async_eval(y)
-            return y
-
-        y = mx.argmax(logits, axis=-1)
-        mx.async_eval(y)
-        for i in range(max_tokens):
-            last = i + 1 >= max_tokens
-            if think is not None and thinking and think_n >= int(think):
-                nxt = close_id  # budget spent: close the think block (known before reading y)
-                y_next = None if last else step(mx.array([close_id]), i)
-            else:
-                y_next = None if last else step(y, i)  # queue the next token before reading this one
-                nxt = int(y.item())
-            if nxt in stop:
+        t1 = None
+        steps = generate_step(ids[:, start:], m, inputs.get("pixel_values"), None, max_tokens=max_tokens,
+                              temperature=0.0, prompt_cache=cache, position_ids=pos, rope_deltas=deltas, **extra)
+        for token, _ in steps:
+            if t1 is None:
+                t1 = time.perf_counter()  # the first token arrives when the prefill is done
+            if int(token) in stop:
                 finish = "stop"
                 break
-            gen.append(nxt)
-            if nxt == open_id:
-                thinking, think_n = True, 0
-            elif nxt == close_id:
-                thinking = False
-            elif thinking:
-                think_n += 1
-            if y_next is None:
-                break
-            y = y_next
+            gen.append(int(token))
         t2 = time.perf_counter()
-        prefill_tokens = n - start
+        t1 = t1 or t2
         return SimpleNamespace(
-            text=tok.decode(gen, skip_special_tokens=False), finish_reason=finish, prompt_tokens=n,
-            generation_tokens=len(gen), prompt_tps=prefill_tokens / max(t1 - t0, 1e-6),
-            generation_tps=len(gen) / max(t2 - t1, 1e-6), peak_memory=mx.get_peak_memory() / 1e9,
+            text=tok.decode(gen, skip_special_tokens=False), finish_reason=finish, prompt_tokens=len(id_list),
+            generation_tokens=len(gen), prompt_tps=(len(id_list) - start) / max(t1 - t0, 1e-6),
+            generation_tps=max(len(gen) - 1, 0) / max(t2 - t1, 1e-6), peak_memory=mx.get_peak_memory() / 1e9,
             cached_prefix_tokens=start)
 
 
