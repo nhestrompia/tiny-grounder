@@ -242,6 +242,73 @@ def title_shows_query(title: str, args: dict[str, Any]) -> bool:
     return hits >= max(1, (len(words) + 1) // 2)
 
 
+INTENT_WORDS = ("youtube", "wikipedia", "news", "map", "maps", "music", "video", "videos")
+INPUT_ROLE = re.compile(r"(?i)text|search|combo|edit")
+PRICE = re.compile(r"\d{1,3}(?:[,.\s]\d{3})+(?:\.\d+)?|\d+\.\d{2,}")
+
+
+def site_stem(site: str) -> str:
+    """The site's own name in an address or a spoken site: "en.wikipedia.org/wiki/x" -> "wikipedia",
+    "google.com/maps/..." -> "google", "yahoo finance" -> "yahoofinance"."""
+    host = re.sub(r"^[a-z]+://", "", str(site or "").casefold().strip()).split("/")[0]
+    parts = [p for p in host.split(".") if p]
+    if len(parts) >= 2:
+        return parts[-3] if len(parts) >= 3 and parts[-2] in ("co", "com") and len(parts[-1]) == 2 else parts[-2]
+    return host.replace(" ", "")
+
+
+def page_words(receipt: Receipt | None) -> str:
+    """The page's own words for a landing check: main text without what an input holds (a search box holds the
+    query on any page)."""
+    if receipt is None:
+        return ""
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    keep = {k: v for k, v in data.items() if k not in ("navigation", "windows", "surface", "breadcrumb", "budget",
+                                                         "omitted", "continuation")}
+    out: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if INPUT_ROLE.search(str(node.get("role") or "")) and node.get("role") != "text":
+                return
+            for key in ("label", "name", "text"):
+                v = node.get(key)
+                if isinstance(v, str) and not BROWSER_CHROME.search(v):
+                    out.append(v)
+            for k, v in node.items():
+                if k not in ("label", "name", "text", "value"):
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(keep)
+    return " \n".join(out).casefold()
+
+
+def landing_problem(title: str, text: str, address: str, args: dict[str, Any], followed: bool = False) -> str:
+    """Why a landed web page does not show what was asked ("" = it does). The query's content words (the site's
+    own name never counts) must show in the title or the page's own text, on the asked site; a chart must show a
+    price. ``followed``: a result link was followed from the results page, so one content word is enough."""
+    t, text, where = title.casefold(), (text or "").casefold(), (address or "").casefold()
+    site = site_stem(args.get("address") or "")
+    site_words = set(query_words(str(args.get("site") or ""))) | ({site} if site else set())
+    words = [w for w in query_words(args.get("site_query") or args.get("query") or "")
+             if w not in INTENT_WORDS and w not in site_words and site_stem(w) not in site_words]
+    if site and site not in t.replace(" ", "") and site not in where:
+        return f"the page is not on {site!r} (title {title!r})"
+    if not words:
+        return "" if (site or title_shows_query(title, args)) else f"the page title {title!r} does not show the query"
+    shown = [w for w in words if w in t or re.search(rf"(?<![\w]){re.escape(w)}", text)]
+    in_title = [w for w in words if w in t]
+    enough = shown if followed else (len(in_title) >= max(1, (len(words) + 1) // 2) or len(shown) == len(words))
+    if not enough:
+        return f"the page does not show enough of {words} (title {title!r})"
+    if args.get("intent") == "chart" and not PRICE.search(t + " " + text):
+        return f"the chart page shows no price (title {title!r})"
+    return ""
+
+
 BROWSER_CHROME = re.compile(r"(?i)\b(?:favorites?|bookmarks?|profile|sign in|tab search|search tabs|extensions?|"
                             r"downloads|history|reading mode|collections|copilot)\b")
 RESULT_SKIP = re.compile(r"(?i)\b(?:sign in|privacy|terms of|cookies?|sponsored|ads?|learn more|install|feedback|"
@@ -1304,14 +1371,22 @@ class VoiceSession(SkillsSession):
         low = title.casefold()
         where = str(getattr(self, "last_address", "") or "")
         hit = [e for e in expect if e and e in low]
-        if title and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
+        problem = ""
+        if title and step.args.get("intent") in self.NAV_INTENTS:
+            problem = landing_problem(title, page_words(self._last_receipt), where, step.args)
+            self.last_nav_args = dict(step.args)
+        if problem and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
+            # the browser opened something, but not a page that shows the request: never a verified open
+            rep.ok, rep.verified = True, False
+            rep.error = problem
+            self.trace.write("voice_landing_refused", why=problem, title=title)
+        elif title and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
             rep.ok = rep.verified = True
             rep.evidence = f"front window title is now {title!r}" + (f"; the address bar shows {where[:120]!r}" if where else "")
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
             self.last_expect = expect
             self.last_intent = str(step.args.get("intent") or "")
-            if step.args.get("intent") in self.NAV_INTENTS and step.args.get("intent") not in self.PLAY_INTENTS \
-                    and title_shows_query(title, step.args):
+            if step.args.get("intent") in self.NAV_INTENTS and step.args.get("intent") not in self.PLAY_INTENTS:
                 self.nav_landed = rep.evidence
         else:
             rep.ok = bool(title)
@@ -1364,7 +1439,13 @@ class VoiceSession(SkillsSession):
             rep.ok = rep.verified = True
             rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}"
             self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
-            if not _is_question(self.request):
+            nav = getattr(self, "last_nav_args", None)
+            problem = landing_problem(title, page_words(self._last_receipt), str(getattr(self, "last_address", "") or ""),
+                                      {**nav, "address": ""}, followed=True) if nav else ""
+            if problem:
+                # the followed result is the step's change, not proof the request is shown: no landing for the finish
+                self.trace.write("voice_landing_refused", why=problem, title=title)
+            elif not _is_question(self.request):
                 self.nav_landed = rep.evidence
         else:
             rep.error = "clicking the first result changed nothing"

@@ -1662,3 +1662,26 @@ def test_the_search_button_click_types_only_into_a_search_input() -> None:
             return SimpleNamespace(data=data, payload=data, text="", ok=True)
 
     assert asyncio.run(common.search_field(Ctx2()))["ref"] == "f"
+
+
+def test_a_web_landing_needs_the_querys_words_on_the_asked_site() -> None:
+    L = vs.landing_problem
+    shop = {"site": "shopsite", "site_query": "wireless headphones", "query": "wireless headphones shopsite",
+            "intent": "search", "address": "shopsite.com/s?q=wireless+headphones"}
+    assert L("Electronics, Cars, Fashion | ShopSite", "", "", shop)  # the site's front page is not the search
+    assert L("wireless headphones | ShopSite", "", "", shop) == ""
+    assert L("ShopSite", "results for wireless headphones", "", shop) == ""  # every word in the page's own text
+    assert L("wireless headphones - Other", "", "other.com/x", shop)  # not the asked site
+    chart = {"site": "exch", "site_query": "BTC", "query": "bitcoin price", "intent": "chart", "address": "exch.com/trade/BTC"}
+    assert L("BTC | Exch", "buy crypto", "", chart) and L("BTC | Exch", "61,204.55 BTC", "", chart) == ""
+    assert L("Reddit - Dive in", "", "", {"site": "reddit", "site_query": "", "query": "reddit", "intent": "site",
+                                           "address": "reddit.com"}) == ""
+    assert vs.site_stem("en.wikipedia.org/wiki/x") == "wikipedia" and vs.site_stem("news.google.com/q") == "google"
+    assert vs.site_stem("bbc.co.uk") == "bbc"
+
+
+def test_a_search_box_holding_the_query_is_not_the_page_showing_it() -> None:
+    data = {"other_controls": [{"ref": "s", "role": "searchbox", "label": "wireless headphones"},
+                               {"ref": "h", "role": "text", "label": "Today's deals"}]}
+    words = vs.page_words(SimpleNamespace(data=data))
+    assert "deals" in words and "headphones" not in words
