@@ -437,7 +437,7 @@ def test_to_browser_on_macos_fails_when_the_browser_will_not_open(monkeypatch) -
     assert asyncio.run(s.to_browser()) is False
 
 
-def test_navigate_drops_an_inline_completion_and_reads_the_address_field(monkeypatch) -> None:
+def test_navigate_drops_an_inline_completion_and_needs_a_real_title(monkeypatch) -> None:
     s = make_session()
     s.platform_key = lambda: "macos"
     field_ = {"ref": "ax-safari:r1:ax43", "label": "smart search field", "role": "textbox", "value": ""}
@@ -474,6 +474,11 @@ def test_navigate_drops_an_inline_completion_and_reads_the_address_field(monkeyp
     keys = [a["chord"] for batch in acts for a in batch if a.get("op") == "key"]
     assert typed[0]["text"] == "youtube.com" and not typed[0].get("submit")  # never a scheme: the benches refuse it
     assert keys == ["BACKSPACE", "RETURN"]
+    # the address field alone is not a landed page: it holds the typed address while the page loads or never paints
+    assert not rep.verified and "Start Page" in rep.error
+    landed["surface"] = {"title": "YouTube"}
+    rep = vs.StepReport(step.record())
+    asyncio.run(s.open_address(step, rep))
     assert rep.ok and rep.verified and "youtube.com" in rep.evidence
 
 

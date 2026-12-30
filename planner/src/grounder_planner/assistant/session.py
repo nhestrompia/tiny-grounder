@@ -149,6 +149,7 @@ def extract_answer(kind: str, text: str, step: Step) -> str:
 
 
 URLISH = re.compile(r"(?i)(?!https?://)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#]\S*)?")
+PLACEHOLDER_TITLE = re.compile(r"(?i)^(?:new tab|start page|untitled|favorites|loading)\b")
 ADDRESS_LABEL = re.compile(r"(?i)^(?:address and search bar|address bar|search or enter (?:an )?address|"
                            r"smart search field|search or enter website name)$")
 
@@ -838,9 +839,8 @@ class VoiceSession(SkillsSession):
             await self.snap()
             title = self.front_title()
             # the address field shows where the browser is; a desktop window title can lag the page
+            # traced, never proof: the field shows a typed address while the page is still loading (or never paints)
             self.last_address = address_value(self._last_receipt) or address_value(receipt) or self.last_address
-            if expect and self.last_address and any(e.casefold() in self.last_address.casefold() for e in expect):
-                break
             if typed and title.casefold().startswith(typed):
                 continue  # the browser shows the typed address as the title until the page has loaded
             if title and title != before and not title.startswith(("New tab", "Untitled", "Loading")):
@@ -895,8 +895,8 @@ class VoiceSession(SkillsSession):
                 title = self.front_title()
         low = title.casefold()
         where = str(getattr(self, "last_address", "") or "")
-        hit = [e for e in expect if e and (e in low or e in where.casefold())]
-        if title and (hit if expect else True) and (not low.startswith("new tab") or where):
+        hit = [e for e in expect if e and e in low]
+        if title and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
             rep.ok = rep.verified = True
             rep.evidence = f"front window title is now {title!r}" + (f"; the address bar shows {where[:120]!r}" if where else "")
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
