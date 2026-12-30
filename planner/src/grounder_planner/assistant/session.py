@@ -123,6 +123,15 @@ class VoiceSession(SkillsSession):
         self.compiled_path = ""
         self.answer: str = ""
         self.browsing = False  # a web step ran: refreshes go to the browser window
+        if self.memory is None and self.settings.learn:
+            import os
+            from pathlib import Path
+
+            from .memory import RecipeStore
+
+            home = Path(os.environ.get("GROUNDER_VOICE_HOME", Path.home() / ".grounder-voice"))
+            self.memory = RecipeStore(home / "recipes.jsonl")
+        self.recipe_id = ""
 
     # ------------------------------------------------------------------ model calls (choose only)
 
@@ -277,6 +286,12 @@ class VoiceSession(SkillsSession):
                 return await self.refresh(1500)
         return receipt
 
+    def signature(self) -> str:
+        """The app and window context of a step, for step memory: the front window title's app part."""
+        title = self.front_title()
+        parts = [p.strip() for p in title.split(" - ") if p.strip()]
+        return parts[-1] if parts else title
+
     def front_title(self) -> str:
         if self.browsing:
             w = self.browser_window()
@@ -323,17 +338,30 @@ class VoiceSession(SkillsSession):
                               kind: str = "any") -> SkillResult:
         """Run a skill on the step's own words; when its element is not found or ambiguous, let the model pick one of
         the on-screen candidates and run the skill again on that label."""
+        want = str(args.get(label_key) or "")
+        sig = self.signature()
+        if self.memory is not None and self.settings.learn:
+            hit = self.memory.lookup_step(sig, step.type, want)
+            label = ((hit or {}).get("control") or {}).get("label")
+            if hit and label and norm_label(label) != norm_label(want):
+                res = await self.skill(name, {**args, label_key: label})
+                self.memory.hit(hit["id"], bool(res.ok and res.verified))
+                if res.ok and res.verified:
+                    self.settle(rep, res, "memory")
+                    return res
         res = await self.skill(name, args)
         if res.ok and res.verified:
             self.settle(rep, res, "rule" if name in ("click", "toggle", "select_option", "type_into") else "skill")
             return res
         if not res.ok and (res.error.startswith(("not_found", "ambiguous")) or "not found" in res.error):
-            want = str(args.get(label_key) or "")
             cands = await self.candidates(want)
             pick = await self.model_pick(step, want, cands)
             if pick:
                 res = await self.skill(name, {**args, label_key: pick})
                 self.settle(rep, res, "model_pick")
+                if res.ok and res.verified and self.memory is not None and self.settings.learn:
+                    ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
+                    self.memory.remember_step(sig, step.type, want, {"label": pick, "role": ctl.get("role")}, "model_pick")
                 return res
         self.settle(rep, res, "skill" if name not in ("click", "toggle") else "rule")
         return res
@@ -696,7 +724,14 @@ class VoiceSession(SkillsSession):
         try:
             await self.snap()
             result.auto_calls += 1
-            compiled = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
+            compiled = None
+            if self.memory is not None and self.settings.learn:
+                got = self.memory.lookup_request(self.request)
+                if got is not None:
+                    self.recipe_id = got[0]["id"]
+                    compiled = (got[1], "memory")
+            if compiled is None:
+                compiled = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
             if compiled is None:
                 steps = await self.model_split(self.request)
                 compiled = (steps, "split") if steps else None
@@ -716,7 +751,9 @@ class VoiceSession(SkillsSession):
             status = await self._finish(payload, result)
             if status == "done":
                 result.outcome = "done"
+                self.learn(steps, True)
                 return result
+            self.learn(steps, False)
             return await self.hand_over(result, "the finish rule refused: " + "; ".join(self.rejected))
         finally:
             result = self.result or result
@@ -725,10 +762,23 @@ class VoiceSession(SkillsSession):
                             "steps": [asdict(r) for r in self.reports]}  # type: ignore[attr-defined]
             self.trace.write("voice_end", **result.voice)  # type: ignore[attr-defined]
 
+    def learn(self, steps: list[Step], verified: bool) -> None:
+        """Request memory: a done-verified plan that needed the model (a split or a pick) is kept as a recipe; a recipe
+        that was reused is promoted or demoted by how its steps ended."""
+        if self.memory is None or not self.settings.learn:
+            return
+        if self.recipe_id:
+            self.memory.hit(self.recipe_id, verified)
+        elif verified and (self.compiled_path == "split" or self.model_calls > 0):
+            self.memory.remember_request(self.request, steps)
+            self.memory.candidate_skills(self.memory.path.parent / "learned")
+
     async def hand_over(self, result: SessionResult, why: str) -> SessionResult:
         """The E2B skills planner takes over from the current screen (or the run stops honestly)."""
         self.trace.write("voice_handover", reason=why, planner=self.settings.planner_fallback)
         self.reports.append(StepReport({"type": "planner", "args": {"reason": why[:200]}}, path="planner"))
+        if self.recipe_id and self.memory is not None:
+            self.memory.hit(self.recipe_id, False)
         if not self.settings.planner_fallback:
             await self._send_done({"blocked": why[:300]}, result)
             result.outcome = "done"

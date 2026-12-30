@@ -1,0 +1,344 @@
+"""voice-v0: transcript cleanup, the step grammar, URL intents, routing, model-pick schemas, executor rules and the
+benchmark leakage guard. Every phrasing here is a generic voice-assistant request, never a benchmark task."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from grounder_planner.assistant.cleanup import clean
+from grounder_planner.assistant.steps import compile_request, split_clauses, web_intent
+from grounder_planner.assistant import session as vs
+from grounder_planner.config import load_config
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = ROOT / "planner" / "src" / "grounder_planner" / "assistant"
+
+
+# ------------------------------------------------------------------ cleanup
+
+@pytest.mark.parametrize("spoken,want", [
+    ("um can you open Safari, actually Notes please", "open Notes"),
+    ("turn the volume up to uh like 30 percent", "turn the volume up to 30 percent"),
+    ("Hey, could you search for cats, actually play some jazz", "play some jazz"),
+    ("what is the weather in Paris, sorry, in London", "what is the weather in London"),
+    ("open open notes", "open notes"),
+    ("Okay so I want you to set a timer for 12 minutes thanks", "set a timer for 12 minutes"),
+    ("go to youtube, I mean reddit", "go to reddit"),
+    ("Open Notes and add eggs, no, milk", "open Notes and add milk"),
+])
+def test_cleanup(spoken: str, want: str) -> None:
+    assert clean(spoken) == want
+
+
+# ------------------------------------------------------------------ splitter and grammar
+
+def test_split_only_where_a_new_clause_starts() -> None:
+    assert split_clauses("open notes and add milk to my shopping list") == ["open notes", "add milk to my shopping list"]
+    assert split_clauses("add milk and eggs to the grocery list") == ["add milk and eggs to the grocery list"]
+    assert split_clauses("open textedit, then type hello and save it") == ["open textedit", "type hello", "save it"]
+
+
+def labels(text: str, platform: str = "macos", strict: bool = False) -> tuple[list[tuple[str, dict]], str]:
+    got = compile_request(text, platform, strict)
+    assert got is not None, text
+    steps, path = got
+    return [(s.type, s.args) for s in steps], path
+
+
+def test_open_app_and_append() -> None:
+    steps, path = labels("open notes and add milk to my shopping list")
+    assert path == "grammar"
+    assert steps == [("open", {"app": "Notes"}), ("go_to", {"place": "shopping list"}), ("append", {"text": "milk"})]
+
+
+def test_typed_text_comes_from_the_request() -> None:
+    steps, _ = labels("open notepad and type Dear Sam, see you Friday", "windows")
+    assert steps[0] == ("open", {"app": "Notepad"})
+    assert steps[1][0] == "type" and steps[1][1]["text"].startswith("Dear Sam")
+
+
+@pytest.mark.parametrize("text,kind,args", [
+    ("switch on dark mode", "toggle", {"setting": "dark mode", "on": True}),
+    ("switch to light mode", "toggle", {"setting": "dark mode", "on": False}),
+    ("disable bluetooth", "toggle", {"setting": "bluetooth", "on": False}),
+    ("set the brightness to 40 percent", "set_value", {"control": "brightness", "value": 40}),
+    ("silence the computer", "set_value", {"control": "volume", "value": 0}),
+    ("rename notes.txt to ideas.txt", "rename", {"item": "notes.txt", "new_name": "ideas.txt"}),
+    ("close the github tab", "close_tab", {"tab": "github"}),
+    ("save it", "save", {}),
+])
+def test_clause_types(text: str, kind: str, args: dict) -> None:
+    steps, _ = labels(text)
+    assert steps[0][0] == kind
+    for k, v in args.items():
+        assert steps[0][1][k] == v
+
+
+def test_unknown_request_falls_to_the_model() -> None:
+    assert compile_request("the thing from yesterday", "macos") is None
+
+
+# ------------------------------------------------------------------ URL intents
+
+@pytest.mark.parametrize("text,kind,address_part", [
+    ("what's the weather in Lisbon", "weather", "weather+lisbon"),
+    ("convert 50 euros to dollars", "convert", "50+EUR+to+USD"),
+    ("translate thank you to German", "translate", "tl=de"),
+    ("define ubiquitous", "define", "dictionary/ubiquitous"),
+    ("directions to the train station", "directions", "maps/dir"),
+    ("play some classical music", "music", "youtube.com/results?search_query=classical+music"),
+    ("pull up the ethereum chart on coinbase", "chart", "coinbase.com/price/ethereum"),
+    ("show the solana chart on binance", "chart", "binance.com/en/trade/SOL_USDT"),
+    ("nvidia stock price", "price", "finance.yahoo.com/quote/NVDA"),
+    ("search reddit for mechanical keyboards", "search", "reddit.com/search/?q=mechanical+keyboards"),
+    ("go to github", "site", "github.com"),
+    ("look up the eiffel tower on wikipedia", "wiki", "wikipedia.org"),
+])
+def test_web_intents(text: str, kind: str, address_part: str) -> None:
+    wi = web_intent(text)
+    assert wi is not None and wi.kind == kind
+    assert address_part in wi.address
+    assert not wi.address.startswith(("http://", "https://"))  # typed like a person types it
+
+
+def test_strict_mode_keeps_the_plan_but_marks_it() -> None:
+    steps, path = labels("search amazon for usb cables", "windows", strict=True)
+    assert path == "url" and steps[0][1]["strict"] is True and steps[0][1]["site_query"] == "usb cables"
+
+
+def test_a_question_reads_its_answer() -> None:
+    steps, _ = labels("what's the weather in Oslo")
+    assert [s[0] for s in steps] == ["open", "read"]
+    steps, _ = labels("show me the weather")
+    assert [s[0] for s in steps] == ["open"]  # a display request: showing it is the result
+
+
+def test_local_media_is_not_a_web_intent() -> None:
+    assert web_intent("play the song file in my downloads") is None
+
+
+# ------------------------------------------------------------------ answers
+
+def test_extract_answer_copies_from_the_screen() -> None:
+    step = SimpleNamespace(args={})
+    assert vs.extract_answer("temperature", "Now 14 °C Partly cloudy", step) == "14°C"
+    assert vs.extract_answer("price", "Price $0.1234 +2%", step) == "$0.1234"
+    assert vs.extract_answer("amount", "1 Euro =\n100 Euro = 108.42 US Dollar", step) == "108.42"
+    assert vs.extract_answer("temperature", "no numbers here", step) == ""
+
+
+def test_titles() -> None:
+    receipt = SimpleNamespace(data={"windows": [{"title": "Taskbar"}, {"title": "News - Microsoft​ Edge", "active": True}]})
+    assert vs.clean_title(vs.active_title(receipt)) == "News - Microsoft Edge"
+    assert vs.is_browser_title("x - Profile 1 - Microsoft​ Edge")
+    assert not vs.is_browser_title("Notepad")
+
+
+# ------------------------------------------------------------------ the executor's rules (fake tiny-grounder)
+
+class FakeProvider:
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = replies
+        self.seen: list[dict] = []
+
+    def chat(self, messages, tools, *, thinking=False, response_format=None, cancel=None):
+        self.seen.append(response_format or {})
+        content = self.replies.pop(0)
+        usage = SimpleNamespace(prompt_tokens=10, cached_tokens=0, prefill_tokens=10, generated_tokens=3, prefill_ms=5.0,
+                                decode_ms=5.0, cache_hit_rate=0.0)
+        return SimpleNamespace(content=content, usage=usage, raw_message={})
+
+    def describe(self):
+        return {"name": "fake"}
+
+
+def make_session(provider: Any = None) -> vs.VoiceSession:
+    from grounder_planner.session import Limits, Trace
+
+    client = SimpleNamespace(tools={"snapshot": None, "act": None, "find": None, "open": None, "done": None},
+                             instructions="", server_info={})
+    s = vs.VoiceSession(client, provider or FakeProvider([]), "Goal: x", "windows", Limits(), Trace(None))
+    s.result = vs.SessionResult(outcome="running")
+    s.request = "x"
+    return s
+
+
+def test_model_pick_is_an_enum_of_candidates() -> None:
+    prov = FakeProvider([json.dumps({"pick": "Appearance"})])
+    s = make_session(prov)
+    cands = [{"ref": "a", "label": "Appearance"}, {"ref": "b", "label": "Sound"}, {"ref": "c", "label": "Appearance"}]
+    pick = asyncio.run(s.model_pick(vs.Step("go_to", {"place": "look and feel"}), "look and feel", cands))
+    assert pick == "Appearance"
+    schema = prov.seen[0]["json_schema"]["schema"]
+    assert schema["properties"]["pick"]["enum"] == ["Appearance", "Sound", "none"]  # deduplicated, plus none
+    assert s.model_calls == 1
+
+
+def test_model_pick_none_means_no_guess() -> None:
+    s = make_session(FakeProvider([json.dumps({"pick": "none"})]))
+    assert asyncio.run(s.model_pick(vs.Step("click", {"target": "zz"}), "zz", [{"ref": "a", "label": "OK"}])) is None
+
+
+def test_split_refuses_invented_text() -> None:
+    reply = json.dumps({"steps": [{"type": "type", "target": "", "text": "something the user never said"}]})
+    s = make_session(FakeProvider([reply]))
+    assert asyncio.run(s.model_split("jot it down")) is None
+
+
+def test_split_maps_types() -> None:
+    reply = json.dumps({"steps": [{"type": "open", "target": "Notes", "text": ""}, {"type": "type", "target": "", "text": "buy bread"}]})
+    s = make_session(FakeProvider([reply]))
+    steps = asyncio.run(s.model_split("in notes jot down buy bread"))
+    assert [(x.type, x.args) for x in steps] == [("open", {"app": "Notes"}), ("type", {"text": "buy bread", "field": None})]
+
+
+class Res(SimpleNamespace):
+    pass
+
+
+def test_resolve_or_pick_runs_the_skill_again_on_the_pick(monkeypatch) -> None:
+    s = make_session(FakeProvider([json.dumps({"pick": "Personalization"})]))
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_skill(name, args):
+        calls.append((name, args))
+        if args["target"] == "look and feel":
+            return Res(ok=False, verified=None, error="not_found: no element 'look and feel'", evidence="")
+        return Res(ok=True, verified=True, error="", evidence="clicked")
+
+    async def fake_candidates(want):
+        return [{"ref": "1", "label": "Personalization"}, {"ref": "2", "label": "System"}]
+
+    monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "candidates", fake_candidates)
+    rep = vs.StepReport({})
+    asyncio.run(s.resolve_or_pick(rep, vs.Step("click", {"target": "look and feel"}), "click", {"target": "look and feel"}, "target"))
+    assert calls[-1] == ("click", {"target": "Personalization"})
+    assert rep.path == "model_pick" and rep.verified
+
+
+def test_ambiguous_without_a_pick_stops_the_step(monkeypatch) -> None:
+    s = make_session(FakeProvider([json.dumps({"pick": "none"})]))
+
+    async def fake_skill(name, args):
+        return Res(ok=False, verified=None, error="ambiguous: 2 elements match 'Save'", evidence="")
+
+    async def fake_candidates(want):
+        return [{"ref": "1", "label": "Save"}, {"ref": "2", "label": "Save draft"}]
+
+    monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "candidates", fake_candidates)
+    rep = vs.StepReport({})
+    asyncio.run(s.resolve_or_pick(rep, vs.Step("click", {"target": "Save"}), "click", {"target": "Save"}, "target"))
+    assert not rep.ok and not rep.verified and "ambiguous" in rep.error
+
+
+def test_an_unverified_step_is_never_done(monkeypatch) -> None:
+    """A step that changed nothing hands the request over (the planner, or an honest blocked done)."""
+    s = make_session()
+    s.settings.planner_fallback = False
+    sent: list[dict] = []
+
+    async def fake_snap(**_):
+        return None
+
+    async def fake_run_step(step):
+        return vs.StepReport(step.record(), ok=True, verified=False, path="rule", error="no visible change")
+
+    async def fake_done(payload, result):
+        sent.append(payload)
+        return "done"
+
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(s, "run_step", fake_run_step)
+    monkeypatch.setattr(s, "_send_done", fake_done)
+    s.goal = "Goal: turn on bluetooth"
+    asyncio.run(s.run())
+    assert sent and "blocked" in sent[0]
+
+
+def test_toggle_reads_state_first() -> None:
+    """The toggle skill the executor uses reads the switch before it clicks (no click when already in state)."""
+    src = (ROOT / "planner/src/grounder_planner/skills/library/toggle.py").read_text()
+    assert "checked" in src
+
+
+# ------------------------------------------------------------------ configs and benchmark integrity
+
+def test_bench_configs_disable_learning() -> None:
+    for name in ("voice-v0", "voice-v0-strict"):
+        cfg = load_config(ROOT / "planner" / "configs" / f"{name}.toml")
+        assert cfg.planner.mode == "voice"
+        assert cfg.planner.voice_learn is False
+    assert load_config(ROOT / "planner/configs/voice-v0-strict.toml").planner.voice_strict is True
+
+
+def test_no_benchmark_leakage_in_intent_code() -> None:
+    """The intent grammar is written from general knowledge: no everyday task id or request phrasing in it."""
+    tasks = json.loads((ROOT / "everyday" / "tasks.json").read_text(encoding="utf-8"))["tasks"]
+    source = "\n".join(p.read_text(encoding="utf-8").casefold() for p in PKG.glob("*.py"))
+    tests = Path(__file__).read_text(encoding="utf-8").casefold()
+    flat_source = " ".join(re.sub(r"[^\w\s']", " ", source).split())
+    flat_tests = " ".join(re.sub(r"[^\w\s']", " ", tests).split())
+    # the messages name no task, so a failure does not show the held-out phrasing to whoever fixes it
+    hits = [i for i, t in enumerate(tasks) if t["id"].casefold() in source
+            or " ".join(re.sub(r"[^\w\s']", " ", t["request"].casefold()).split()) in flat_source]
+    assert not hits, f"{len(hits)} benchmark task id(s) or phrasing(s) appear in the assistant package"
+    hits = [i for i, t in enumerate(tasks) if " ".join(re.sub(r"[^\w\s']", " ", t["request"].casefold()).split()) in flat_tests]
+    assert not hits, f"{len(hits)} benchmark phrasing(s) appear in these tests"
+
+
+# ------------------------------------------------------------------ learned recipes
+
+def test_request_recipe_keeps_slots_not_values(tmp_path) -> None:
+    from grounder_planner.assistant.memory import RecipeStore
+
+    store = RecipeStore(tmp_path / "r.jsonl")
+    steps = [vs.Step("open", {"app": "Notes"}), vs.Step("go_to", {"place": "groceries"}), vs.Step("append", {"text": "Oat Milk"})]
+    ident = store.remember_request("in notes put Oat Milk on groceries", steps)
+    raw = (tmp_path / "r.jsonl").read_text()
+    assert ident and "oat milk" not in raw.casefold() and "{text" in raw
+    got = store.lookup_request("in notes put Rye Bread on weekend list")
+    assert got is not None
+    _, plan = got
+    assert [(s.type, s.args) for s in plan] == [("open", {"app": "Notes"}), ("go_to", {"place": "weekend list"}),
+                                              ("append", {"text": "Rye Bread"})]
+
+
+def test_recipe_demoted_then_deleted(tmp_path) -> None:
+    from grounder_planner.assistant.memory import RecipeStore
+
+    store = RecipeStore(tmp_path / "r.jsonl")
+    store.remember_step("Settings", "click", "look and feel", {"label": "Personalization", "role": "listitem"}, "model_pick")
+    e = store.lookup_step("Settings", "click", "look and feel")
+    assert e["control"]["label"] == "Personalization"
+    store.hit(e["id"], True)
+    assert store.get(e["id"])["confidence"] > 0.6
+    store.hit(e["id"], False)
+    store.hit(e["id"], False)
+    assert store.get(e["id"]) is None
+
+
+def test_secure_fields_never_stored(tmp_path) -> None:
+    from grounder_planner.assistant.memory import RecipeStore
+
+    store = RecipeStore(tmp_path / "r.jsonl")
+    store.remember_step("Login", "type", "password field", {"label": "Password"}, "model_pick")
+    assert store.all() == []
+
+
+def test_candidate_skill_after_three_requests(tmp_path) -> None:
+    from grounder_planner.assistant.memory import RecipeStore
+
+    store = RecipeStore(tmp_path / "r.jsonl")
+    for app, place in (("Notes", "ideas"), ("Stickies", "todo"), ("TextEdit", "draft")):
+        store.remember_request(f"open {app.lower()} go to {place} and save", [vs.Step("open", {"app": app}),
+                                                                           vs.Step("go_to", {"place": place}), vs.Step("save", {})])
+    written = store.candidate_skills(tmp_path / "learned")
+    assert len(written) == 1 and "review" in written[0].read_text()

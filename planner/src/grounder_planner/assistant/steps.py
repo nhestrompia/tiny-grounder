@@ -258,7 +258,7 @@ def web_intent(text: str) -> WebIntent | None:
     m = re.search(rf"\b(?P<s>{stock})\s+(?:stock|shares|share price|stock price|chart)\b|\bstock (?:price )?(?:of|for)\s+(?P<s2>{stock})\b", t)
     if m:
         sym = STOCKS[m.group("s") or m.group("s2")]
-        question = bool(re.search(r"\b(?:what|how much|at|trading at|worth)\b", t))
+        question = bool(re.search(r"\b(?:what|how much|at|trading at|worth|price)\b", t))
         addr = f"tradingview.com/symbols/{sym}/" if site == "tradingview.com" else f"finance.yahoo.com/quote/{sym}/"
         return WebIntent("chart" if not question else "price", addr, f"{sym} stock", site="yahoo finance", site_query=sym,
                          expect=(sym,), answer="price" if question else "")
@@ -368,6 +368,14 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
     c = clause.strip()
     t = norm(c)
 
+    # appearance: "switch to dark mode", "use light mode"
+    m = re.match(r"^(?:switch|change|set)\s+(?:to|it to)\s+(?P<x>dark|light)\s+(?:mode|theme|appearance)$", t) \
+        or re.match(r"^(?:use|go)\s+(?P<x>dark|light)\s+(?:mode|theme)$", t) \
+        or re.match(r"^make (?:it|everything|the screen|the computer)\s+(?P<x>dark|light)$", t)
+    if m:
+        on = m.group("x") == "dark"
+        return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
+
     # open / launch an app (or a site inside a desktop request)
     m = re.match(r"^(?:open|launch|start|bring up|fire up|run|switch to|go to|bring)\s+(?:up\s+)?(?P<x>.+?)$", t)
     if m:
@@ -429,12 +437,6 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         if re.fullmatch(r"dark mode|dark theme|night mode", x):
             return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
         return [Step("toggle", {"setting": x, "on": on}, c)]
-    m = re.match(r"^(?:switch|change|set)\s+(?:to|it to)\s+(?P<x>dark|light)\s+(?:mode|theme|appearance)$", t) \
-        or re.match(r"^(?:use|go)\s+(?P<x>dark|light)\s+(?:mode|theme)$", t) \
-        or re.match(r"^make (?:it|everything|the screen|the computer)\s+(?P<x>dark|light)$", t)
-    if m:
-        on = m.group("x") == "dark"
-        return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
     if re.match(r"^(?:mute|silence)(?: the)?(?: sound| volume| audio| computer)?$", t):
         return [Step("set_value", {"control": "volume", "value": 0, "unit": "percent"}, c)]
 
@@ -488,7 +490,17 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
 
 
 def _orig(clause: str, lowered: str) -> str:
-    """The original-case words of ``lowered`` inside ``clause`` (the grammar matched on normalised text)."""
+    """The original words (case and punctuation kept) that ``lowered`` came from: the grammar matched on normalised
+    text, but typed text must be exactly what was said."""
+    want = norm(lowered).split()
+    if not want:
+        return lowered
+    toks = [(m.start(), m.end(), norm(m.group(0))) for m in re.finditer(r"\S+", clause)]
+    toks = [(a, b, t) for a, b, t in toks if t]
+    words = [t for _, _, t in toks]
+    for i in range(len(words) - len(want) + 1):
+        if words[i:i + len(want)] == want:
+            return clause[toks[i][0]:toks[i + len(want) - 1][1]].strip(" ,;")
     i = clause.casefold().find(lowered)
     return clause[i:i + len(lowered)] if i >= 0 else lowered
 

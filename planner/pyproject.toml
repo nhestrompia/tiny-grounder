@@ -17,6 +17,8 @@ speech = [
     "onnx-asr[hub]>=0.13",
     "onnxruntime>=1.20",
     "psutil>=5.9",
+    # grounder-voice push-to-talk: the host microphone at 16 kHz
+    "sounddevice>=0.4.6",
 ]
 # Cascade mode: the verifier and router encoders, exported to ONNX and run on the CPU.
 cascade = [
@@ -33,6 +35,7 @@ speech-reference = [
 
 [project.scripts]
 grounder-planner = "grounder_planner.cli:main"
+grounder-voice = "grounder_planner.assistant.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
