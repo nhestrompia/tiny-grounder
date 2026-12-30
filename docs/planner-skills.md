@@ -350,8 +350,25 @@ diagnosed. Web fixtures are dev.
   supports. The planner does not check that an answer covers every part the question names. That check is not
   built in this PR.
 
-**v3** (all 36 Mac, 42 Windows and 24 web fixture tasks) runs on planner code 1e49b035. It was queued behind the
-host llama lock, which another branch held for an offline eval.
+**v3** (all 36 Mac, 42 Windows and 24 web fixture tasks) ran on 3a622c1e (planner code 1e49b035) on Dec 28,
+09:20–10:05. At 09:45:17 the local llama-server stopped answering: every model call after that got "Connection
+refused", and the server log shows no error. No other session started a server then, so the cause is unknown.
+Those runs never made a decision and are **INVALID** (infra): 23 of 42 Windows runs and 6 of 36 Mac runs.
+notes-copy-stickies-dup, which started at 09:44:34, left no result. The scoring now marks a model_error session
+INVALID.
+
+| set | v3 valid | v3 pass | false success | vs before |
+|---|---|---|---|---|
+| Windows dev | 19/30 | 9/19 | 0 | the same 9 tasks d2 passed of those 19; every lost d2 pass is an INVALID run |
+| Windows validation | 0/12 | — | — | all INVALID: not measured |
+| Mac dev | 29/30 | 1/29 | 0 | d2 2/27. calculator-add, calendar-event-location and textedit-open-read had valid setups this time (INVALID in d2) and failed. textedit-nondefault-font (a checker pass with outcome blocked in d2) stalled in a select_option loop, with no guard refusal |
+| Mac validation | 0/6 | — | — | all INVALID: not measured |
+| web fixtures | 24/24 | 14/24 | 1 | v2 12/24, 0 false. booking-stop-1/2 pass again through the consent guard and the select_option hint. fx-ticket-followup-1 is the open known instability: the follow-up's answer gave the date and not the assignee |
+
+No Windows or Mac run had an ssh, scp or setup error. The new guards (consent, the select_option hint, the
+prepend and set checks, the question rule) fired in no v3 run except booking-stop-1/2, which they turned into
+passes. The Windows validation false successes (prepend, set) are unmeasured until validation is rerun on a live
+server.
 
 **Earlier numbers that relied on the QUESTION bug:** 4 of 37 completed->answered conversions were on goals
 that ask nothing. E2B Mac g3 finder-search-select passed only through it (unverified text changes were still
