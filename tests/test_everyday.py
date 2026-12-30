@@ -181,3 +181,68 @@ def test_a_key_absent_at_baseline_is_restored_by_removing_values(monkeypatch, tm
     assert vm_win.restore_baseline() == ["CursorSize"]
     assert any("Remove-ItemProperty" in s and "CursorSize" in s for s in removed)
     assert list(tmp_path.glob("*.absent"))  # the pre-write backup of an absent key is a marker, not an export
+
+
+# ------------------------------------------------------------------ infra failures are never agent FAILs
+
+def _fake_runner(monkeypatch, tmp_path, outcomes):
+    import contextlib
+    from everyday import bench
+    monkeypatch.setattr(bench, "VMLock", lambda *a, **k: contextlib.nullcontext())
+    calls = {"deploy": 0, "run": 0}
+
+    class Host:
+        def deploy(self):
+            calls["deploy"] += 1
+            outcome = outcomes[min(calls["deploy"], len(outcomes)) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+
+    def run_attempt(agent, task, host, out):
+        calls["run"] += 1
+        record = dict(outcomes[min(calls["deploy"], len(outcomes)) - 1])
+        path = bench.record_path(out, agent, task["id"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record))
+        return record
+    monkeypatch.setattr(bench, "run_attempt", run_attempt)
+    task = {"id": "ev-win-x", "platform": "windows", "surface": "desktop", "request": "do x"}
+    return bench, Host(), task, calls
+
+
+def test_transport_error_on_deploy_is_retried_then_scored(monkeypatch, tmp_path):
+    ok = {"task_id": "ev-win-x", "success": False, "valid": True, "checker_message": "no window matched"}
+    bench, host, task, calls = _fake_runner(monkeypatch, tmp_path, [RuntimeError("scp: Connection closed"), ok])
+    waits = []
+    rec = bench.attempt_with_backoff("planner:skills-e2b", task, host, tmp_path, tmp_path / "l", sleep=waits.append)
+    assert rec["valid"] and calls == {"deploy": 2, "run": 1} and waits == [bench.TASK_BACKOFF]
+
+
+def test_transport_error_every_try_writes_an_invalid_infra_record(monkeypatch, tmp_path):
+    bench, host, task, calls = _fake_runner(monkeypatch, tmp_path, [RuntimeError("scp: Connection closed")])
+    waits = []
+    rec = bench.attempt_with_backoff("planner:skills-e2b", task, host, tmp_path, tmp_path / "l", tries=3,
+                                     sleep=waits.append)
+    assert rec["valid"] is False and rec["success"] is False and rec["invalid_reason"].startswith("infra:")
+    assert waits == [bench.TASK_BACKOFF, bench.TASK_BACKOFF * 2] and calls["run"] == 0
+    saved = json.loads(bench.record_path(tmp_path, "planner:skills-e2b", "ev-win-x").read_text())
+    assert saved["invalid_reason"].startswith(bench.RERUN_REASONS)
+
+
+def test_a_failed_attempt_that_hit_a_transport_error_is_invalid_not_fail(monkeypatch, tmp_path):
+    hit = {"task_id": "ev-win-x", "success": False, "valid": True, "agent_error": "ssh: connect to host 1.2.3.4 port 22"}
+    bench, host, task, _ = _fake_runner(monkeypatch, tmp_path, [hit])
+    rec = bench.attempt_with_backoff("planner:skills-e2b", task, host, tmp_path, tmp_path / "l", sleep=lambda s: None)
+    assert rec["valid"] is False and rec["invalid_reason"] == "infra: ssh: connect to host"
+
+
+def test_a_passing_attempt_stays_a_pass_even_with_a_retried_transport_blip(monkeypatch, tmp_path):
+    good = {"task_id": "ev-win-x", "success": True, "valid": True, "agent_error": "Broken pipe"}
+    bench, host, task, _ = _fake_runner(monkeypatch, tmp_path, [good])
+    rec = bench.attempt_with_backoff("planner:skills-e2b", task, host, tmp_path, tmp_path / "l", sleep=lambda s: None)
+    assert rec["success"] and rec["valid"]
+
+
+def test_report_counts_infra_records_as_invalid_not_fail():
+    from everyday.report import outcome
+    assert outcome({"success": False, "valid": False, "invalid_reason": "infra: scp: Connection closed"}) == "invalid"

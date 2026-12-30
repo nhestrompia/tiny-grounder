@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import shlex
 import sys
@@ -257,6 +258,80 @@ def spent(roots: list[Path]) -> float:
     return total
 
 
+# ------------------------------------------------------------------ infrastructure failures
+
+RERUN_REASONS = ("reset/setup failed", "infra:")
+# ssh/scp transport failures seen from the Windows VM's sshd; a record that shows one is not an agent result
+INFRA_PATTERNS = re.compile(r"scp: Connection closed|Connection closed by \S+ port|Connection reset by peer|"
+                            r"kex_exchange_identification|ssh: connect to host|Connection timed out during banner|"
+                            r"client_loop: send disconnect|Broken pipe|no helper JSON")
+TASK_TRIES = 4
+TASK_BACKOFF = 60  # seconds, doubled per attempt, waited with the VM lock released
+
+
+def infra_error(record: dict, out: Path) -> str:
+    """The first transport failure in a record or its server log ("" if none)."""
+    texts = [json.dumps(record, ensure_ascii=False)]
+    server_log = Path(str(record.get("server_log") or ""))
+    if server_log.name and not server_log.is_absolute():
+        server_log = out / "logs" / server_log.name
+    if server_log.name and server_log.is_file():
+        texts.append(server_log.read_text(encoding="utf-8", errors="replace"))
+    for text in texts:
+        found = INFRA_PATTERNS.search(text)
+        if found:
+            return found.group(0)
+    return ""
+
+
+def mark_invalid(path: Path, record: dict, reason: str) -> dict:
+    record = {**record, "valid": False, "success": False, "invalid_reason": reason}
+    path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+    return record
+
+
+def attempt_with_backoff(agent_spec: str, task: dict, host: Any, out: Path, log: Path,
+                         tries: int = TASK_TRIES, backoff: float = TASK_BACKOFF, sleep=time.sleep) -> dict | None:
+    """One scored attempt per task. A transport failure before the agent starts (deploy, setup) is retried with
+    backoff; after the last try, or when the failure hit a finished attempt, the record is INVALID with an
+    "infra:" reason, never an agent FAIL, and a rerun of the runner tries the task again."""
+    path = record_path(out, agent_spec, task["id"])
+    reason = ""
+    for attempt in range(tries):
+        record = None
+        try:
+            with VMLock(plat(task), task["id"], log):
+                host.deploy()
+                record = run_attempt(agent_spec, task, host, out)
+        except Exception as exc:  # deploy or harness error before a record exists
+            reason = f"infra: {type(exc).__name__}: {str(exc)[:160]}"
+            print(f"   transport/harness error (try {attempt + 1}/{tries}): {reason}", flush=True)
+        if record is not None:
+            found = infra_error(record, out) if not record.get("success") else ""
+            if found:
+                # the agent ran against a broken transport: not an agent result
+                return mark_invalid(path, record, f"infra: {found}")
+            if str(record.get("invalid_reason", "")).startswith("reset/setup failed") and attempt < tries - 1:
+                reason = str(record["invalid_reason"])
+                aside = out.parent / "superseded"
+                aside.mkdir(parents=True, exist_ok=True)
+                for f in path.parent.glob(path.name.replace("__0.json", "__0*")):
+                    f.replace(aside / f.name)
+            else:
+                return record
+        if attempt < tries - 1:
+            wait = backoff * 2 ** attempt
+            print(f"   retrying in {wait:.0f}s", flush=True)
+            sleep(wait)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stub = {"task_id": task["id"], "agent": agent_spec, "config": "tiny-grounder", "goal": task["request"],
+                "success": False, "check_ok": False, "done_called": False, "tool_calls": 0, "wall_seconds": 0,
+                "cost_usd": 0.0}
+        return mark_invalid(path, stub, reason or "infra: no record")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)
              and (not args.surface or t["surface"] == args.surface)]
@@ -270,9 +345,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         existing = record_path(out, args.agent, task["id"])
         if existing.exists():
             rec = json.loads(existing.read_text(encoding="utf-8"))
-            if rec.get("valid", True) or not str(rec.get("invalid_reason", "")).startswith("reset/setup failed"):
+            if rec.get("valid", True) or not str(rec.get("invalid_reason", "")).startswith(RERUN_REASONS):
                 continue
-            # the VM transport failed before the agent started: not a scored run, so set it aside and run again
+            # the VM transport failed (before or during the attempt): not a scored run, so set it aside and run again
             aside = out_root / "superseded"
             aside.mkdir(parents=True, exist_ok=True)
             for f in existing.parent.glob(existing.name.replace("__0.json", "__0*")):
@@ -286,13 +361,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"== budget stop: ${used:.3f} spent, ${args.budget} budget (reserve ${args.reserve})", flush=True)
                 return 0
         print(f"== {datetime.now():%H:%M:%S} [{i}/{len(tasks)}] {task['id']}: {task['request']}", flush=True)
-        with VMLock(args.platform, task["id"], log):
-            host.deploy()
-            try:
-                record = run_attempt(args.agent, task, host, out)
-            except Exception as exc:  # harness error: record nothing so a rerun retries the task
-                print(f"   harness error: {type(exc).__name__}: {exc}", flush=True)
-                record = None
+        record = attempt_with_backoff(args.agent, task, host, out, log)
         if record is not None:
             state = "PASS" if record.get("success") else ("INVALID" if not record.get("valid", True) else "FAIL")
             print(f"   {state} wall={record.get('wall_seconds')}s calls={record.get('tool_calls')} "

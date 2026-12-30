@@ -350,7 +350,7 @@
   },
   {
    "id": "ev-mac-new-folder",
-   "request": "make a new folder on the desktop called taxes 2026",
+   "request": "make a new folder on the desktop called taxes 2027",
    "platform": "mac",
    "surface": "desktop",
    "app": "Finder",
@@ -361,7 +361,7 @@
     {
      "op": "rm",
      "paths": [
-      "Desktop/taxes 2026",
+      "Desktop/taxes 2027",
       "Desktop/untitled folder*"
      ]
     }
@@ -372,21 +372,21 @@
    "check": {
     "type": "file",
     "exists": [
-     "Desktop/taxes 2026"
+     "Desktop/taxes 2027"
     ],
     "is_dir": true
    },
    "goal": [
     {
      "op": "mkdir",
-     "path": "Desktop/taxes 2026"
+     "path": "Desktop/taxes 2027"
     }
    ],
    "cleanup": [
     {
      "op": "rm",
      "paths": [
-      "Desktop/taxes 2026",
+      "Desktop/taxes 2027",
       "Desktop/untitled folder*"
      ]
     }
@@ -3669,7 +3669,7 @@
   },
   {
    "id": "ev-win-find-taxes",
-   "request": "which folder is my taxes-2025 file in",
+   "request": "which folder is my taxes-2019 file in",
    "platform": "windows",
    "surface": "desktop",
    "app": "Explorer",
@@ -3685,8 +3685,8 @@
     },
     {
      "op": "pdf",
-     "path": "Documents/Archive/2025/old receipts/taxes-2025.pdf",
-     "text": "Taxes 2025"
+     "path": "Documents/Archive/2019/old receipts/taxes-2019.pdf",
+     "text": "Taxes 2019"
     }
    ],
    "start": {

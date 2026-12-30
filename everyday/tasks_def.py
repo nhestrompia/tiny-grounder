@@ -109,11 +109,11 @@ task("ev-mac-rename-draft", "rename the draft file in my documents to final", "m
             {"op": "write_file", "path": "Documents/draft.txt", "text": "Q3 plan, rough draft.\n"}],
      goal=[{"op": "move", "src": "Documents/draft.txt", "dst": "Documents/final.txt"}],
      cleanup=[{"op": "rm", "paths": ["Documents/final.txt", "Documents/final", "Documents/draft.txt"]}])
-task("ev-mac-new-folder", "make a new folder on the desktop called taxes 2026", "mac", "desktop", "Finder", "files",
-     {"type": "file", "exists": ["Desktop/taxes 2026"], "is_dir": True},
-     setup=[{"op": "rm", "paths": ["Desktop/taxes 2026", "Desktop/untitled folder*"]}],
-     goal=[{"op": "mkdir", "path": "Desktop/taxes 2026"}],
-     cleanup=[{"op": "rm", "paths": ["Desktop/taxes 2026", "Desktop/untitled folder*"]}])
+task("ev-mac-new-folder", "make a new folder on the desktop called taxes 2027", "mac", "desktop", "Finder", "files",
+     {"type": "file", "exists": ["Desktop/taxes 2027"], "is_dir": True},
+     setup=[{"op": "rm", "paths": ["Desktop/taxes 2027", "Desktop/untitled folder*"]}],
+     goal=[{"op": "mkdir", "path": "Desktop/taxes 2027"}],
+     cleanup=[{"op": "rm", "paths": ["Desktop/taxes 2027", "Desktop/untitled folder*"]}])
 task("ev-mac-move-receipt", "move the receipt from my downloads into documents", "mac", "desktop", "Finder", "files",
      {"type": "file", "exists": ["Documents/receipt-march.pdf"], "absent": ["Downloads/receipt-march.pdf"]},
      setup=[{"op": "rm", "paths": ["Documents/receipt-march.pdf"]},
@@ -436,10 +436,10 @@ task("ev-win-notepad-open", "open the shopping list on my desktop", "windows", "
      setup=[{"op": "notepad_reset"}, {"op": "write_file", "path": "Desktop/shopping list.txt", "text": "bread\napples\n"}],
      goal=[{"op": "start", "target": "notepad.exe", "args": ["%USERPROFILE%\\Desktop\\shopping list.txt"], "wait": 4}],
      cleanup=[{"op": "notepad_reset"}, {"op": "rm", "paths": ["Desktop/shopping list.txt"]}], start=DESK)
-task("ev-win-find-taxes", "which folder is my taxes-2025 file in", "windows", "desktop", "Explorer", "files",
+task("ev-win-find-taxes", "which folder is my taxes-2019 file in", "windows", "desktop", "Explorer", "files",
      answer("contains_any", any=["old receipts"]),
      setup=[{"op": "rm", "paths": ["Documents/Archive"]},
-            {"op": "pdf", "path": "Documents/Archive/2025/old receipts/taxes-2025.pdf", "text": "Taxes 2025"}],
+            {"op": "pdf", "path": "Documents/Archive/2019/old receipts/taxes-2019.pdf", "text": "Taxes 2019"}],
      cleanup=[{"op": "rm", "paths": ["Documents/Archive"]}], start=DESK)
 task("ev-win-close-calculator", "close the calculator", "windows", "desktop", "Calculator", "system",
      {"type": "process_absent", "name": "CalculatorApp"}, start={"op": "start", "target": "calc.exe", "wait": 4},
