@@ -68,7 +68,12 @@ def mac_setup(vm, t: dict) -> None:
     if t.get("pre"):
         lines.append(t["pre"])
     if t.get("finder"):
-        lines += ["osascript -e 'tell application \"Finder\" to close every window' >/dev/null 2>&1", 'open "$D"', "sleep 2"]
+        # the same window state the Mac bench gives Finder tasks: frontmost, list view, fixed on-screen bounds
+        lines += ["osascript -e 'tell application \"Finder\" to close every window' >/dev/null 2>&1", 'open "$D"', "sleep 1.5",
+                  "osascript -e 'tell application \"Finder\" to activate' "
+                  "-e 'tell application \"Finder\" to set current view of front Finder window to list view' "
+                  "-e 'tell application \"Finder\" to set bounds of front window to {40, 40, 1240, 860}' >/dev/null 2>&1",
+                  "sleep 0.5"]
     mac_sh(vm, "\n".join(lines))
 
 
