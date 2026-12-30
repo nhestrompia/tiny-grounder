@@ -586,26 +586,33 @@ class VoiceSession(SkillsSession):
         return out
 
     async def scroll_more(self, seen: set[str]) -> list[dict[str, Any]]:
-        """A virtualized list or sidebar shows only its visible rows: scroll it and read again, until no new label
-        appears (bounded: the list's own scroll range, at most 6 pages)."""
+        """A virtualized list or sidebar shows only its visible rows, and it reopens where it was left: scroll it down,
+        then up, reading again each page, until the list stops moving (its own scroll range; at most 6 pages down and
+        12 up)."""
         r = self._last_receipt
         side = next((e for e in elements_of(r) if norm_label(elem_label(e)) in ("sidebar", "source list") and e.get("ref")),
                     None) if r is not None else None
         if side is None:
             return []
         new: list[dict[str, Any]] = []
-        for _ in range(6):
-            got = await self.act({"op": "scroll", "ref": side["ref"], "direction": "down", "pages": 1})
-            if got is None or not got.ok:
-                break
-            snap = await self.snap(budget=6000)
-            fresh = [e for e in elements_of(snap) if elem_label(e).strip() and norm_label(elem_label(e)) not in seen]
-            if not fresh:
-                break
-            seen.update(norm_label(elem_label(e)) for e in fresh)
-            new += fresh
-            side = next((e for e in elements_of(snap) if norm_label(elem_label(e)) in ("sidebar", "source list")
-                         and e.get("ref")), side)
+        for direction in ("down", "up"):
+            prev: set[str] = set()
+            for _ in range(6 if direction == "down" else 12):
+                got = await self.act({"op": "scroll", "ref": side["ref"], "direction": direction, "pages": 1})
+                if got is None or not got.ok:
+                    break
+                snap = await self.snap(budget=6000)
+                if snap is None:
+                    break
+                labels = {norm_label(elem_label(e)) for e in elements_of(snap) if elem_label(e).strip()}
+                fresh = [e for e in elements_of(snap) if elem_label(e).strip() and norm_label(elem_label(e)) not in seen]
+                side = next((e for e in elements_of(snap) if norm_label(elem_label(e)) in ("sidebar", "source list")
+                             and e.get("ref")), side)
+                if labels == prev:
+                    break  # the list did not move: that end of its scroll range
+                prev = labels
+                seen.update(norm_label(elem_label(e)) for e in fresh)
+                new += fresh
         self.trace.write("voice_scroll_list", new=len(new))
         return new
 

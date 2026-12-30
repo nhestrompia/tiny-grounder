@@ -547,8 +547,10 @@ def test_skills_planner_intents_are_unchanged_by_the_spoken_shapes() -> None:
 def test_scroll_more_pages_a_virtualized_sidebar_until_nothing_new(monkeypatch) -> None:
     s = make_session()
     side = {"ref": "ax-s:r1:n1", "label": "Sidebar", "role": "outline"}
-    pages = [[side, {"ref": "ax-s:r2:n2", "label": "Wi-Fi"}, {"ref": "ax-s:r2:n9", "label": "Users & Groups"}],
-             [side, {"ref": "ax-s:r3:n9", "label": "Users & Groups"}]]
+    low = [side, {"ref": "ax-s:r3:n9", "label": "Users & Groups"}]
+    top = [side, {"ref": "ax-s:r5:n1", "label": "Bluetooth"}, {"ref": "ax-s:r5:n2", "label": "Wi-Fi"}]
+    # down: one new page, then the list stops; up: back past the seen rows to the top, where it stops again
+    pages = [low, low, [side, {"ref": "ax-s:r4:n2", "label": "Wi-Fi"}], top, top]
     s._last_receipt = SimpleNamespace(payload={"elements": [side, {"ref": "ax-s:r1:n2", "label": "Wi-Fi"}]})
     acts: list = []
 
@@ -562,8 +564,9 @@ def test_scroll_more_pages_a_virtualized_sidebar_until_nothing_new(monkeypatch) 
     monkeypatch.setattr(s, "act", fake_act)
     monkeypatch.setattr(s, "snap", fake_snap)
     new = asyncio.run(s.scroll_more({"sidebar", "wi-fi"}))
-    assert [e["label"] for e in new] == ["Users & Groups"]
-    assert len(acts) == 2 and all(a["op"] == "scroll" and a["ref"] == side["ref"] for a in acts)
+    assert [e["label"] for e in new] == ["Users & Groups", "Bluetooth"]
+    assert [a["direction"] for a in acts] == ["down", "down", "up", "up", "up"]
+    assert all(a["op"] == "scroll" and a["ref"] == side["ref"] for a in acts)
 
 
 def test_a_reply_to_the_question_picks_a_label() -> None:
