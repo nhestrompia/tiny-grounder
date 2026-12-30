@@ -406,3 +406,29 @@ def test_to_browser_opens_the_browser_surface_before_keyless_keys(monkeypatch) -
     assert asyncio.run(s.to_browser())
     assert opened == [("open", {"destination": "uia-1"})]
     assert asyncio.run(s.to_browser()) and len(opened) == 1  # once per session
+
+
+def test_same_place_is_exact_after_normalising() -> None:
+    assert vs.same_place("Desktop & Dock", "desktop and dock") and vs.same_place("Wi‐Fi", "wifi")
+    assert vs.same_place("Displays", "display") and vs.same_place("Keyboard", "keyboard settings")
+    assert not vs.same_place("Lock Screen", "screen") and not vs.same_place("Slightly dim the display on battery", "battery")
+    assert not vs.is_place_candidate({"role": "other", "label": "Sidebar"})
+
+
+def test_go_to_never_acts_on_a_partial_match(monkeypatch) -> None:
+    s = make_session(FakeProvider([json.dumps({"pick": "Energy"})]))
+    clicks: list = []
+
+    async def fake_candidates(want):
+        return [{"ref": "1", "role": "other", "label": "Lock Screen"}, {"ref": "2", "role": "other", "label": "Energy"},
+                {"ref": "3", "role": "other", "label": "Sidebar"}]
+
+    async def fake_skill(name, args):
+        clicks.append(args["target"])
+        return Res(ok=True, verified=True, error="", evidence="clicked")
+
+    monkeypatch.setattr(s, "candidates", fake_candidates)
+    monkeypatch.setattr(s, "skill", fake_skill)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_go_to(vs.Step("go_to", {"place": "battery"}), rep))
+    assert clicks == ["Energy"] and rep.path == "model_pick" and rep.verified

@@ -76,6 +76,29 @@ def active_title(receipt: Receipt | None) -> str:
     return str(surf.get("title") or post.get("title") or data.get("title") or "")
 
 
+CONTAINER_LABELS = {"sidebar", "toolbar", "content", "window", "search", "main", "navigation", "scroll area", "group"}
+
+
+def is_place_candidate(e: dict[str, Any]) -> bool:
+    """A control a place can be: not a container (the Sidebar itself), not a text field."""
+    label = elem_label(e).strip()
+    role = str(e.get("role") or "")
+    return bool(label) and norm_label(label) not in CONTAINER_LABELS and "textbox" not in role and "edit" not in role \
+        and role not in ("group", "scrollarea", "window", "statictext", "text")
+
+
+def _place_key(text: str) -> str:
+    words = re.sub(r"[^a-z0-9 ]+", " ", text.casefold().replace("&", " and ").replace("\u2010", "")).split()
+    words = [w for w in words if w not in ("the", "settings", "setting")]
+    return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words).replace("wi fi", "wifi")
+
+
+def same_place(label: str, place: str) -> bool:
+    """The label names the place: equal after case, plurals, '&'/'and', hyphens and a trailing 'settings'."""
+    a, b = _place_key(label), _place_key(place)
+    return bool(a) and a == b
+
+
 def clean_title(title: str) -> str:
     return title.replace("​", "")
 
@@ -657,11 +680,32 @@ class VoiceSession(SkillsSession):
             res = await self.skill("open_app", {"app": self.browser_app(), "window": place})
             self.settle(rep, res, "rule")
             return
-        res = await self.skill("find_and_select", {"item": place, "search": None})
-        if res.ok and res.verified:
-            self.settle(rep, res, "rule")
+        # a place is a control whose label IS the place (normalised): "screen" is not "Lock Screen" and "battery" is
+        # not a row that mentions battery. An exact label acts by rule; otherwise the model picks among the
+        # on-screen controls (or a learned recipe answers), and nothing is clicked on a partial match
+        if self.memory is not None and self.settings.learn:
+            hit = self.memory.lookup_step(self.signature(), step.type, place)
+            label = ((hit or {}).get("control") or {}).get("label")
+            if hit and label:
+                res = await self.skill("click", {"target": label})
+                self.memory.hit(hit["id"], bool(res.ok and res.verified))
+                if res.ok and res.verified:
+                    self.settle(rep, res, "memory")
+                    return
+        cands = [e for e in await self.candidates(place) if is_place_candidate(e)]
+        exact = list(dict.fromkeys(elem_label(e).strip() for e in cands if same_place(elem_label(e), place)))
+        if len(exact) == 1:
+            await self.resolve_or_pick(rep, step, "click", {"target": exact[0]}, "target")
             return
-        res = await self.resolve_or_pick(rep, step, "click", {"target": place}, "target")
+        pick = await self.model_pick(step, place, cands)
+        if not pick:
+            rep.path, rep.error = "model_pick", f"no control here is {place!r}"
+            return
+        res = await self.skill("click", {"target": pick})
+        self.settle(rep, res, "model_pick")
+        if res.ok and res.verified and self.memory is not None and self.settings.learn:
+            ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
+            self.memory.remember_step(self.signature(), step.type, place, {"label": pick, "role": ctl.get("role")}, "model_pick")
 
     async def do_append(self, step: Step, rep: StepReport) -> None:
         res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": None})
