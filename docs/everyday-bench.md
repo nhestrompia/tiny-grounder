@@ -189,7 +189,7 @@ One attempt per task per agent; Dec 28 to Dec 30, 2026.
 - **Haiku**: native Claude Haiku 5.5 (`claude:claude-haiku-5-5`) with the tiny-grounder MCP tool. **85/100 run**: all
   30 Mac desktop, 25 Windows desktop and 23 Windows web tasks, plus 7 Mac web tasks run while the Mac VM's Safari had
   stopped painting (see the environment notes; those 7 are kept, but read them as environment-degraded). Spend
-  **$0.49** of the $5 budget, $0.0057 per task.
+  **$0.49** of the $5 budget, $0.0058 per task.
 - **E2B**: the skills planner on stock Gemma 4 E2B (`planner:skills-e2b`, `planner/configs/skills-e2b.toml`) with the
   same tool, served locally (no API cost). **48/100 run**: Mac desktop 30/30 and Windows web 18/23. Windows desktop
   (0/25) and the last 5 Windows web tasks were not run: the pass was stopped to free the llama lock and the Windows VM
@@ -240,7 +240,7 @@ per-agent tables below count every record, so Haiku's include the 7 degraded Mac
 #### haiku
 
 - ran 85/100 tasks (0 invalid); **success 59/85 (69%)**; false successes 6; failed on the typed-URL policy 8
-- median wall 16.3 s, median tool calls 12; cost $0.488 total, $0.0057/task
+- median wall 16.9 s, median tool calls 12; cost $0.489 total, $0.0058/task
 
 | platform | tasks | ran | pass | false success |
 |---|---|---|---|---|
@@ -384,7 +384,7 @@ per-agent tables below count every record, so Haiku's include the 7 degraded Mac
 | ev-win-calc-sqrt | what's the square root of 729 | windows desktop | calculation | answer | fail 18s/8c | — |
 | ev-win-newest-download | what's the newest file in my downloads | windows desktop | files | answer | pass 13s/6c | — |
 | ev-win-notepad-jot | jot down dentist thursday at 10 in notepad | windows desktop | productivity | state | pass 7s/4c | — |
-| ev-win-rename-budget | rename the budget file in documents to budget final | windows desktop | files | state | pass 12s/7c | — |
+| ev-win-rename-budget | rename the rent file in documents to rent paid | windows desktop | files | state | pass 22s/8c | — |
 | ev-win-new-folder | make a folder on the desktop called vacation photos | windows desktop | files | state | pass 12s/5c | — |
 | ev-win-move-invoice | move the invoice from downloads into documents | windows desktop | files | state | pass 29s/21c | — |
 | ev-win-calc-divide | what's 1250 divided by 8 | windows desktop | calculation | answer | fail 10s/5c | — |
@@ -489,7 +489,7 @@ per-agent tables below count every record, so Haiku's include the 7 degraded Mac
 | 79 | `ev-win-calc-sqrt` | what's the square root of 729 | windows desktop | Calculator | calculation | answer | answer: number 27 ±0.001 |  |
 | 80 | `ev-win-newest-download` | what's the newest file in my downloads | windows desktop | Explorer | files | answer | answer: answer contains any of 'boarding-pass-dec' | other files written to Downloads during the attempt would be newer |
 | 81 | `ev-win-notepad-jot` | jot down dentist thursday at 10 in notepad | windows desktop | Notepad | productivity | state | uia_text {"window": "Notepad", "regex": "dentist thursday at 10"} |  |
-| 82 | `ev-win-rename-budget` | rename the budget file in documents to budget final | windows desktop | Explorer | files | state | file {"exists": ["Documents/budget final.txt", "Documents/budget-final.txt", "Documents/budget_final.txt", "Documents/budgetfinal.txt", "Documents/budget final", "Documents/budget-final"], "absent": ["Documents/budget.txt"]} |  |
+| 82 | `ev-win-rename-budget` | rename the rent file in documents to rent paid | windows desktop | Explorer | files | state | file {"exists": ["Documents/rent paid.txt", "Documents/rent-paid.txt", "Documents/rent_paid.txt", "Documents/rentpaid.txt", "Documents/rent paid", "Documents/rent-paid"], "absent": ["Documents/rent.txt"]} |  |
 | 83 | `ev-win-new-folder` | make a folder on the desktop called vacation photos | windows desktop | Explorer | files | state | file {"exists": ["Desktop/vacation photos"], "is_dir": true} |  |
 | 84 | `ev-win-move-invoice` | move the invoice from downloads into documents | windows desktop | Explorer | files | state | file {"exists": ["Documents/invoice-1182.pdf"], "absent": ["Downloads/invoice-1182.pdf"]} |  |
 | 85 | `ev-win-calc-divide` | what's 1250 divided by 8 | windows desktop | Calculator | calculation | answer | answer: number 156.25 ±0.001 |  |
