@@ -268,3 +268,42 @@ def test_sql_unknown_column_without_clear_match_lists_schema_and_nearest_columns
     assert recovery["columns"]
     assert recovery["nearest_columns"]
     assert recovery["corrected_call"]["tool"] == "read_rows"
+
+
+def test_blank_control_labels_cannot_match_or_be_suggested_by_word():
+    for label in ("", "  ", "…", "(42)"):
+        page = product_page()
+        page.elements = [Element(4, "button", label, tag="button", node_id="blank")]
+        page.collections = []
+        core, adapter = core_for(page)
+        out = core.act({"op": "waait"})
+        assert not adapter.dispatched
+        error = out["error"]
+        assert error["code"] == "unknown_control"
+        assert not error["recovery"].get("corrected_call")
+        assert not error["recovery"].get("available_controls")
+
+
+def test_empty_control_does_not_make_a_valid_substring_match_ambiguous():
+    page = product_page()
+    page.elements = [
+        Element(4, "button", "", tag="button", node_id="blank"),
+        Element(5, "button", "Checkout", tag="button", node_id="checkout"),
+    ]
+    page.collections = []
+    core, adapter = core_for(page)
+    out = core.act({"op": "check"})
+    assert "error" not in out
+    assert [node for _, node in adapter.dispatched] == ["checkout"]
+
+
+def test_named_control_miss_cannot_fall_back_to_clicking_the_row():
+    page = product_page()
+    page.elements[0].text = ""
+    core, adapter = core_for(page)
+    row = {"op": "click", "row": 1, "collection": "C1"}
+    assert core.act({**row, "label": "Remove"})["error"]["code"] == "unknown_control"
+    assert core.act({"op": "click", "ref": "C1_row_1:Remove"})["error"]["code"] == "unknown_control"
+    assert not adapter.dispatched
+    assert "error" not in core.act(row)
+    assert [node for _, node in adapter.dispatched] == ["n1"]

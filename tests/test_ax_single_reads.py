@@ -183,3 +183,33 @@ def test_mixed_single_read_honors_platform(platform, verb, expected):
     finally:
         pool.shutdown(wait=True)
         core.close()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("verb,code", [("waait", "unknown_control"), (" WAIT_FOR ", "invalid_argument")])
+def test_unrecognized_observation_cannot_click_or_continue(ax, batch, verb, code):
+    _, _, _, calls, server = ax
+    step = {"op": verb, "text": "Done"}
+    args = {"actions": [step, {"op": "key", "chord": "ENTER"}]} if batch else {"action": step}
+    receipt = json.loads(request(server, **args).content[0].text)
+    assert not calls
+    if batch:
+        assert receipt["data"]["stopped_at"] == 0
+        assert len(receipt["data"]["steps"]) == 1
+        error = receipt["data"]["steps"][0]["error"]
+    else:
+        error = receipt["error"]
+    assert error["code"] == code
+    recovery = error["recovery"]
+    assert recovery["dispatched"] is False
+    assert not recovery.get("corrected_call")
+    if code == "unknown_control":
+        assert "snapshot ref" in recovery["action"]
+
+
+def test_unlabeled_button_remains_clickable_by_explicit_ref(ax):
+    _, surface, state, calls, server = ax
+    ref = f"{surface}:r{state.revision}:ax0"
+    result = request(server, action={"op": "click", "ref": ref})
+    assert json.loads(result.content[0].text)["data"]["status"] == "settled"
+    assert [call["action"]["op"] for call in calls] == ["click"]

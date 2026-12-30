@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A misspelled action can no longer match an unlabeled button. Explicit refs still work for those controls.
 - On macOS, standalone waits, screenshots and OCR now use the desktop read path. A wait could previously click an unlabeled control.
 - Desktop clicks can target a unique visible control by exact label, including controls that appear midway through a batch. Ambiguous labels and known incomplete trees require a ref.
 - Explorer checks for new destination paths after paste and source disappearance after moves. Unverified transfers stop dependent batch steps and list the unresolved files.
