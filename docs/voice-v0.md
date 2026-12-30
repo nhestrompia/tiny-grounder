@@ -165,20 +165,50 @@ skills planner's goal-derived postcondition (`skills/intents.py`), with the spok
 (quit an app, open a named item, answer from a named item, spoken settings). The skills planner's own intents are
 unchanged, and a test checks that.
 
-### Windows web (product and strict), Windows desktop dev, Windows half of the spoken demo: pending
+### Windows web (product and strict), Windows settings, Windows half of the spoken demo, frozen commit cf41fde2
 
-These runs are pending. The Windows VM has been on hold since before this round: an admin PowerShell window is open
-there, and the agent never types or closes on a desktop where a terminal may hold focus. When the window is closed,
-the planned order is:
+Run on Dec 30, after the admin PowerShell window was closed. The scope was cut after the web result: the 20 Windows
+dev requests were skipped, because they are post-hoc and would not change the decision. No fixes were made in this
+round.
 
-1. web product, frozen at that commit;
-2. strict, frozen at that commit;
-3. the Windows settings-step check;
-4. the 20 Windows dev requests;
-5. the Windows half of the spoken demo.
+**Windows web, 23 tasks, every record valid** (0 transport resets, 0 dead-server files):
 
-This section will then hold per-task tables, with false successes and median times, next to Haiku's 14/23, 4 false
-successes and 12.8 s.
+| | pass | false successes | median wall | median tool calls | model calls | handled by the compiler (no planner hand-over) | cost |
+|---|---|---|---|---|---|---|---|
+| product | 3/23 (13%) | 5 | 7.1 s | 17 | planner turns median 3 (103 total) + 12 compiler model reads | 7/23 (30%) | $0 |
+| strict | 3/23 (13%) | 6 | 14.1 s | 20 | planner turns median 5 (99 total) + 18 compiler model reads | 7/23 (30%) | $0 |
+| Haiku (same tasks) | 14/23 (61%) | 4 | 12.8 s | 8 | median 9 turns | n/a | $0.097 |
+
+voice-v0 loses clearly on pass rate and on false successes. Product's shorter median wall time comes from failing
+early, not from speed. Root causes, read from the records after the run:
+
+1. **Self-verifying model reads (most of the false successes):** the compiler's `model_read` step accepts its own
+   answer. A page title read back as the answer, or the word "text" for a unit question, counts as verified.
+2. **Tab rules fail to open:** the new-tab and close-tab rules end in `open_failed`.
+3. **Planner hand-overs:** 16/23 tasks go to the E2B planner, which rarely finishes; most of those runs end without
+   `done` or with a `blocked` question.
+
+**Harness item (separate from the agent):** the first pass of each mode lost 13 tasks to "Connection reset by
+192.168.64.2 port 22" while setting up the MCP tunnel (0 calls, 0.4 s). There are two problems here:
+- everyday.bench's `INFRA_PATTERNS` matches "Connection reset by peer" but not "Connection reset by <host> port", so
+  it recorded these as agent results and never retried them;
+- each task's `ssh -N -L` tunnel opened a fresh TCP connection, and the connection limit in front of the guest's sshd
+  resets those after a few tasks. The guest was clean (3 sshd processes, 1 established connection).
+
+The run-local ssh shim now carries the forward over the live ssh master (`-O forward`, held until TERM, then
+`-O cancel`). Each invalid task then got one valid run; the voided records are kept aside.
+
+**Windows settings check (4 registry-checked requests): 0/4, 1 false success.** Edge, left in front by the web bench,
+stayed the front window: the Settings app never took focus.
+- dark appearance: verified itself off an Edge window-title change (false success);
+- clipboard history: compiled to the old toggle rule instead of the settings step, and searched Edge;
+- 24-hour time and scroll bars: the pane wasn't found ("no control here is 'General'").
+
+**Windows half of the spoken demo (5 `say` clips): 1/5.**
+- ASR heard 4/5 correctly. "quit note pad" was heard as "Quick Notepad".
+- Timing: 53–106 ms from speech end to transcript, 2.7–2.9 s from speech end to the first action.
+- The text file request passed. Open Documents, new folder and clipboard history fell through to the planner and
+  didn't finish.
 
 ### Post-hoc (after the done-rule, learning and candidate fixes): Mac dev split, frozen commit 59f0
 
@@ -246,7 +276,7 @@ Problems the passes found in the harness, not the agent:
 - **Decoy folder.** A `~/taxes 2026` folder from Dec 28 predates these runs and was left alone. It is a real-world
   decoy, and an exact-name rule now handles it.
 
-Windows dev: still to run (the Windows VM is on hold).
+Windows dev: skipped in the final round (post-hoc; it would not change the decision).
 
 ### Post-hoc: Mac everyday desktop again, frozen commit 59f0
 
@@ -383,16 +413,30 @@ are also in the held-out set (settings, web lookups, quit), no everyday Mac row 
    - **Executor:** it opens Settings and goes down the pane path. Each place must be shown, by its title or a heading.
      It then sets the control by kind (toggle, choice, select or slider) and reads it back.
    - **What stays the same:** opening a pane stays navigation, and dark mode keeps its measured path.
-   - **Status:** on Windows this is still to be checked live (the VM is on hold). On macOS it is blocked by the AX gap
+   - **Status:** on Windows it was checked live at cf41fde2: 0/4, because Settings never took focus (see the Windows
+     section). On macOS it is blocked by the AX gap
      below.
 
 Live status on the Mac VM:
 
-- **Web requests:** they can't pass on the Mac VM right now. Safari there loads the HTML but never paints the page.
-  After 50 s the tab is titled "banana bread - Search" while the window is blank, the grounder reads its title as
-  "Untitled" or "Start Page", and Safari's quit hung once. The network is fine: curl to bing, wikipedia and youtube
-  gets 200 in 0.2–0.3 s. A WebKit GPU helper from before these runs (pid 53885) is still running; I didn't start it
-  and left it alone.
+- **Web requests, before the VM restart:** Safari loaded the HTML but never painted the page. The tab was titled
+  "banana bread - Search" while the window stayed blank, and the grounder read the title as "Untitled" or "Start
+  Page". The network was fine: curl gets 200 in 0.2–0.3 s.
+- **Web requests, after a full VM restart (Dec 30), frozen commit cf41fde2:** Safari paints again. The 5 u-\* desktop
+  web dev requests scored 3/5 with 1 false success (scored by hand from the recorded titles):
+
+  | request | landed on | result |
+  |---|---|---|
+  | u-wiki | "Eiffel Tower - Wikipedia" | pass |
+  | u-search | "banana bread recipes - Search" | pass |
+  | u-weather | "weather tokyo - Search", answer "Mostly cloudy 6° high is 10" | pass |
+  | u-site | an old video page: Safari's history top hit replaced the typed site | **false success** |
+  | u-map | "Παρίσι - Χάρτες Google" (the VM's Maps locale); not verified, then the planner stalled | fail, not claimed |
+
+  Two agent bugs, both recorded and not fixed:
+  1. On macOS the address step accepts Safari's top hit, so a bare site name can land on a history page. The title
+     check passed because that page's title contained the site's name.
+  2. The verification words for a map are English-only, so a localized Maps title never verifies.
 - **Checking web results:** my u-\* checks can't use Apple events, because an ssh shell may not send them to Safari
   (-1743) and System Events lists no Safari windows. They read the grounder's own view instead.
 
@@ -440,7 +484,8 @@ so ("the pane's controls are not in the accessibility tree").
   lacks working macros for search, rename and move on macOS.
 - **macOS System Settings controls can't be reached** through the grounder on macOS 26: a stale AX tree after a pane
   switch, and no window after a cold open. The repro is above. Mac settings changes fail at the control.
-- **Safari in the Mac VM doesn't paint pages,** so desktop web requests can't pass there for now.
+- **Mac desktop web:** Safari's top hit can replace a typed site name (a false success), and map verification is
+  English-only. Safari not painting pages was a VM state: it was fixed by a full VM restart.
 - **E2B picks the wrong control** when the request's word isn't a label (users → "Sign in…", keyboard → "General").
   It no longer acts on its picks at all: lexical matching acts, and anything else is an ask with E2B's guess as the
   suggestion. Words outside the alias skill cost one question the first time.
@@ -449,5 +494,8 @@ so ("the pane's controls are not in the accessibility tree").
 - **Windows VM transport:** one new ssh connection per command tripped a connection limit below sshd (resets
   during the key exchange). My bench runs use a run-local ssh/scp shim with multiplexing (ControlMaster=auto,
   ControlPersist=600, 0.3 s between new connections). `demo/` and `~/.ssh/config` are untouched.
-- The spoken demo (5 `say`-synthesized clips, not a human voice) still needs the Windows VM; it hasn't run yet.
+- **Windows web:** 3/23 against Haiku's 14/23, with more false successes (5–6 against 4). The causes are listed in the
+  Windows section: self-verifying model reads, tab rules failing to open, and planner hand-overs.
+- **Windows Settings focus:** the settings step acts on whatever window is in front when Settings doesn't come forward.
+- **Harness:** everyday.bench's `INFRA_PATTERNS` misses "Connection reset by <host> port".
 
