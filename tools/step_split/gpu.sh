@@ -17,6 +17,7 @@ PORT=8097
 mkdir -p $R/logs
 
 serve_eval() {  # <gguf> <name> <prompt>
+  while lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; do sleep 1; done  # the previous server has exited
   llama-server -m "$1" --host 127.0.0.1 --port $PORT -c 8192 -ngl 99 --jinja -np 1 > $R/logs/server-$2.log 2>&1 &
   local pid=$!
   trap "kill $pid 2>/dev/null || true" EXIT
@@ -42,10 +43,10 @@ case $1 in
       --outfile $R/gguf/$2-ft-q8_0.gguf 2>&1 | tail -3
     q=$([[ $2 == e4b* ]] && echo Q4_K_M || echo Q4_0)
     llama-quantize --allow-requantize $R/gguf/$2-ft-q8_0.gguf $R/gguf/$2-ft-$q.gguf $q 2>&1 | tail -1
-    rm -rf $R/fused/$2 ;;
+    rm -rf $R/fused/$2 $R/gguf/$2-ft-q8_0.gguf ;;  # the host is short of disk
   ft-eval)
     q=$([[ $2 == e4b* ]] && echo Q4_K_M || echo Q4_0)
-    serve_eval $R/gguf/$2-ft-$q.gguf $2-ft ft ;;
+    serve_eval $R/gguf/$2-ft-$q.gguf $2-ft $([[ $2 == *-conv ]] && echo conv || echo ft) ;;
   wait-flag)  # hold until the offline data step writes its flag file
     until [[ -f $R/data/$2 ]]; do sleep 20; done ;;
 esac

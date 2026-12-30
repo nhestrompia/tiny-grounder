@@ -6,7 +6,8 @@
     planner/.venv/bin/python -m tools.step_split.evaluate sft      # write the chat-format SFT files for train_mlx.py
     planner/.venv/bin/python -m tools.step_split.evaluate table    # the summary table from all result files
 
-A server model answers through llama-server's json_schema response format (the schema in schema.py), temperature 0,
+A server model answers under a GBNF grammar equivalent to the step schema (schema.gbnf; llama-server's json_schema
+path misroutes Gemma 4 output with this build), temperature 0,
 one request at a time so latency is per request. Predictions go to runs/step-split-pilot/results/ (gitignored).
 """
 from __future__ import annotations
@@ -24,7 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "planner" / "src"))
 from tools.step_split.build_data import DATA, OUT, gold_of  # noqa: E402
 from tools.step_split.prompts import CONVENTIONS, FEW_SHOT, FT_SYSTEM  # noqa: E402
-from tools.step_split.schema import compare, dumps, output_schema, validate  # noqa: E402
+from tools.step_split.schema import compare, dumps, gbnf, output_schema, validate  # noqa: E402
+
+GRAMMAR = gbnf()
 
 RES = OUT / "results"
 SETS = ("A", "B", "C", "C_haiku")  # C: Sonnet-written, Opus-labelled wild set; C_haiku: the first, Haiku-written one
@@ -41,6 +44,8 @@ def user_turn(r: dict[str, Any]) -> str:
 def messages(r: dict[str, Any], prompt: str) -> list[dict[str, str]]:
     if prompt == "ft":
         return [{"role": "system", "content": FT_SYSTEM}, {"role": "user", "content": user_turn(r)}]
+    if prompt == "conv":  # fine-tune variant: the step conventions as system prompt, no few-shot turns
+        return [{"role": "system", "content": CONVENTIONS}, {"role": "user", "content": user_turn(r)}]
     msgs = [{"role": "system", "content": CONVENTIONS}]
     for plat, req, steps in FEW_SHOT:
         msgs += [{"role": "user", "content": user_turn({"platform": plat, "request": req})},
@@ -51,7 +56,7 @@ def messages(r: dict[str, Any], prompt: str) -> list[dict[str, str]]:
 def ask(url: str, msgs: list[dict[str, str]], schema: dict[str, Any]) -> tuple[str, float]:
     body = {"messages": msgs, "temperature": 0.0, "top_k": 1, "seed": 0, "max_tokens": 300, "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": {"type": "json_schema", "json_schema": {"name": "steps", "schema": schema}}}
+            "grammar": GRAMMAR}  # schema.gbnf(): the json_schema path misroutes Gemma 4 output (see schema.gbnf)
     req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.perf_counter()
@@ -117,12 +122,13 @@ def metrics(out: list[dict[str, Any]]) -> dict[str, Any]:
             "median_latency_s": round(statistics.median(lat), 3) if lat else None}
 
 
-def write_sft(variant: str = "") -> None:
-    sft = OUT / ("sft-" + variant if variant else "sft")
+def write_sft(variant: str = "", prompt: str = "ft") -> None:
+    """variant: a data/<variant>/ training set; prompt "conv" writes sft-conv (conventions as system prompt)."""
+    sft = OUT / ("sft-" + (variant or prompt) if variant or prompt != "ft" else "sft")
     sft.mkdir(parents=True, exist_ok=True)
     for split in ("train", "valid"):
         src = [json.loads(l) for l in (DATA / variant / f"{split}.jsonl").read_text().splitlines() if l.strip()]
-        lines = [json.dumps({"messages": messages(r, "ft") + [{"role": "assistant", "content": dumps(r["gold"])}]})
+        lines = [json.dumps({"messages": messages(r, prompt) + [{"role": "assistant", "content": dumps(r["gold"])}]})
                  for r in src]
         (sft / f"{split}.jsonl").write_text("\n".join(lines) + "\n")
         print(split, len(lines))
@@ -166,7 +172,7 @@ if __name__ == "__main__":
     ap.add_argument("what", choices=["rules", "server", "sft", "table", "misses"])
     ap.add_argument("--name")
     ap.add_argument("--url", default="http://127.0.0.1:8097")
-    ap.add_argument("--prompt", choices=["zeroshot", "ft"], default="zeroshot")
+    ap.add_argument("--prompt", choices=["zeroshot", "ft", "conv"], default="zeroshot")
     ap.add_argument("--sets", default="A,B,C,C_haiku")
     ap.add_argument("--variant", default="")
     a = ap.parse_args()
@@ -175,7 +181,7 @@ if __name__ == "__main__":
     elif a.what == "server":
         run_server(a.name, a.url, a.prompt, a.sets.split(","))
     elif a.what == "sft":
-        write_sft(a.variant)
+        write_sft(a.variant, a.prompt if a.prompt != "zeroshot" else "ft")
     elif a.what == "misses":
         misses()
     else:

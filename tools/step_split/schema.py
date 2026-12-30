@@ -83,6 +83,51 @@ def output_schema(max_steps: int = 6) -> dict[str, Any]:
         "steps": {"type": "array", "maxItems": max_steps, "items": {"anyOf": [step_variant(k) for k in ARGS]}}}}
 
 
+def _lit(s: str) -> str:
+    return json.dumps(s)  # a GBNF string literal of these characters
+
+
+def _value_rule(spec: dict[str, Any]) -> str:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    alts = []
+    if "enum" in spec:
+        alts += [_lit(json.dumps(v)) for v in spec["enum"] if v is not None]
+    for t in types:
+        if t == "string" and "enum" not in spec:
+            alts.append("str")
+        elif t == "boolean":
+            alts.append("bool")
+        elif t == "number":
+            alts.append("num")
+        elif t == "array":
+            alts.append('"[" str ("," str){0,3} "]"')
+        elif t == "null":
+            alts.append('"null"')
+    return "(" + " | ".join(alts) + ")"
+
+
+def gbnf(max_steps: int = 6) -> str:
+    """The same output as output_schema(), as a llama.cpp GBNF grammar (compact JSON, keys in schema order).
+    llama-server's json_schema/response_format path puts Gemma 4 output in a thought channel and runs to max_tokens
+    with this build, so constrained decoding passes this grammar instead."""
+    lines = [f'root ::= "{{\\"steps\\":[" (step ("," step){{0,{max_steps - 1}}})? "]}}"',
+             "step ::= " + " | ".join(f"v-{k.replace('_', '-')}" for k in ARGS)]
+    for k, args in ARGS.items():
+        typ = "open" if k == "open_web" else k
+        parts = [_lit('{"type":' + json.dumps(typ) + ',"args":{')]
+        for i, (a, spec) in enumerate(args.items()):
+            parts.append(_lit(("," if i else "") + json.dumps(a) + ":"))
+            parts.append(_value_rule(spec))
+        parts.append(_lit("}}"))
+        lines.append(f"v-{k.replace('_', '-')} ::= " + " ".join(parts))
+    lines += ['str ::= "\\"" char{0,80} "\\""',
+              'char ::= [^"\\\\\\x00-\\x1f] | "\\\\" (["\\\\/bfnrt] | "u" [0-9a-fA-F]{4})',
+              'bool ::= "true" | "false"',
+              'num ::= "-"? [0-9]{1,6} ("." [0-9]{1,3})?']
+    return "\n".join(lines) + "\n"
+
+
 # --------------------------------------------------------------------------- compiler steps -> slot form
 
 INTENT_LEAD = {"weather": r"^weather\s+", "directions": r"^directions to\s+", "define": r"^define\s+",
