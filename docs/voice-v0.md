@@ -341,11 +341,93 @@ Three things this demo caught before it came out clean, all fixed:
 
 Earlier, at 59f0, with E2B picks acting, the same kind of demo gave 1 done of 10 per pass and 2 of 9 right picks.
 
+### Fixes after the final row (post-hoc, no everyday rows rerun), commits 8f97ac9e → 70b87912
+
+These were made after the frozen row. Each fix is generic and has unit tests, and none was diagnosed from held-out
+traces. Diagnosis used my own dev requests (`tools/voice_settings_dev.json`, from general knowledge) and the
+skills-gate dev Mac families (`demo/macapps/tasks.json` `systemsettings-*`). Because the fixes touch families that
+are also in the held-out set (settings, web lookups, quit), no everyday Mac row was rerun after them.
+
+1. **App names ignore spacing and case** (388365f8).
+   - Speech writes "text edit". The compiler's app lookup and the done rule's name match now treat it as TextEdit.
+   - The demo's failed quit had in fact quit TextEdit. The done rule refused it on the name, and the planner it handed
+     over to then relaunched the app.
+2. **Web requests from the desktop.** Commits c2c859d6, 3bcb1fd1, 90b73cc4 and ed1e68ed. They fix three things:
+   - **Opening the browser:** on macOS the step now opens Safari by name. It used to try Windows' desktop-shortcut
+     launch and stop with "no browser window".
+   - **Typing the address:** no scheme is typed, because the GUI-only bench proxies refuse `http://` arguments. An
+     inline completion the field shows is dropped before Enter.
+   - **The done rule:** it now knows "look up / search for / on a map / directions to" from the desktop, so the page
+     must show the query.
+   - **Verification:** only a real window title counts, never the address field. The field shows the typed address
+     while a page is still loading, which first gave false successes.
+3. **A settings step** (70b87912).
+   - **Before:** toggle, select and set_value acted on whatever app was in front. In the "before" run of the 7
+     Settings dev requests, every one failed in about 4 s against TextEdit's own controls.
+   - **Compiler:** a change to a known setting now compiles to one `setting` step. The index is
+     `skills/library/settings.json`: about 20 common settings per OS, with spoken phrases, the pane path, the control
+     label and the kind, written from OS knowledge.
+   - **Executor:** it opens Settings and goes down the pane path. Each place must be shown, by its title or a heading.
+     It then sets the control by kind (toggle, choice, select or slider) and reads it back.
+   - **What stays the same:** opening a pane stays navigation, and dark mode keeps its measured path.
+   - **Status:** on Windows this is still to be checked live (the VM is on hold). On macOS it is blocked by the AX gap
+     below.
+
+Live status on the Mac VM:
+
+- **Web requests:** they can't pass on the Mac VM right now. Safari there loads the HTML but never paints the page.
+  After 50 s the tab is titled "banana bread - Search" while the window is blank, the grounder reads its title as
+  "Untitled" or "Start Page", and Safari's quit hung once. The network is fine: curl to bing, wikipedia and youtube
+  gets 200 in 0.2–0.3 s. A WebKit GPU helper from before these runs (pid 53885) is still running; I didn't start it
+  and left it alone.
+- **Checking web results:** my u-\* checks can't use Apple events, because an ssh shell may not send them to Safari
+  (-1743) and System Events lists no Safari windows. They read the grounder's own view instead.
+
+### System Settings controls on macOS 26: repro for the grounder team
+
+Environment:
+
+- **VM:** macOS 26.6.2 (25G83), arm64, the Mac VM at 192.168.65.2.
+- **Server:** tiny-grounder MCP server "ui" 1.30.0, through `tools.vm_mcp mac`.
+- **Probe scripts:** run-local, not committed. They only read: open, snapshot, find, sidebar clicks, screenshot.
+
+1. **The AX tree stays stale after a sidebar pane switch.**
+   - Steps:
+     1. Quit System Settings.
+     2. From the shell, `open -a 'System Settings'` and wait 6 s.
+     3. Call `open {"app": "System Settings"}`, then `snapshot`.
+     4. `act click` the sidebar row "Appearance" (from the snapshot's `navigation`) and wait 3.5 s.
+     5. Call `snapshot {"budget": 5000}`.
+   - What happens:
+     - The breadcrumb is now `["Appearance"]`, and a screenshot shows the Appearance pane (Appearance Auto/Light/Dark,
+       the Color swatches, Show scroll bars).
+     - But `other_controls` still lists General's buttons (About, Software Update, Storage, AirDrop & Continuity, …).
+     - `find "Dark"`, `find "Accent"`, `find "Purple"` and `find "Always"` all return `absent`.
+     - Waiting 4 s more or calling `open` again doesn't change it.
+   - The same happens for Keyboard (`find "Key repeat rate"`), Desktop & Dock (`"Magnification"`,
+     `"Automatically hide and show the Dock"`) and Sound (`"Output volume"`, `"Mute"`).
+   - Contrast: when Settings is launched straight into a pane (the skills-gate bench setup), `find "Dark"` does
+     return the pane's buttons.
+2. **Sidebar `select` doesn't switch the pane.**
+   - Steps: as in 1, but with `act select` on the sidebar row.
+   - What happens: the act returns ok, but the breadcrumb and the pane stay on General. `click` does switch the pane.
+3. **A cold or reopened Settings has no window.**
+   - Steps (cold): quit System Settings, then call `open {"app": "System Settings"}` with no shell launch first.
+   - Steps (reopen): with Settings open, `act key CMD+W`, then `open {"app": "System Settings"}`.
+   - What happens in both cases: `unavailable: pid … has no accessible window`. This repeats for 8 tries over about
+     30 s, and the same answer follows a `CMD+Q` and re-`open`.
+   - A shell `open -a 'System Settings'` gives a window.
+
+Until these are fixed, every macOS settings change through the grounder stops at `not_found`. The step's error says
+so ("the pane's controls are not in the accessibility tree").
+
 ## Known gaps
 
-- **Most desktop requests fall back to the E2B planner** (17/30 in the final Mac row at b87fa310). The step executor lacks working
-  macros for search, rename and move on macOS. System Settings panes load late or are cropped in the AX tree, and
-  on this VM selecting some panes makes System Settings drop its window and relaunch.
+- **Most desktop requests fall back to the E2B planner** (17/30 in the final Mac row at b87fa310). The step executor
+  lacks working macros for search, rename and move on macOS.
+- **macOS System Settings controls can't be reached** through the grounder on macOS 26: a stale AX tree after a pane
+  switch, and no window after a cold open. The repro is above. Mac settings changes fail at the control.
+- **Safari in the Mac VM doesn't paint pages,** so desktop web requests can't pass there for now.
 - **E2B picks the wrong control** when the request's word isn't a label (users → "Sign in…", keyboard → "General").
   It no longer acts on its picks at all: lexical matching acts, and anything else is an ask with E2B's guess as the
   suggestion. Words outside the alias skill cost one question the first time.
