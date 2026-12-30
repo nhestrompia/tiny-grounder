@@ -658,10 +658,133 @@ How to read the table:
 
 **Memory** is unchanged from voice-v1 (E4B 5.8 GB RSS on the host).
 
+## voice-v3: item locations, Windows Settings by URI, clock/calendar/tab steps, stricter web landing (frozen commit feb52d9a)
+
+**What changed (all generic, with unit tests):**
+- **Item locations.** open_item, find_file, rename, move, copy and duplicate take an optional `location` slot (a user
+  folder or a path, "where the item is now"). It is in the schema, the GBNF, the conventions, two new few-shot
+  examples and the slot→executor conversion (`location` → the executor's `from`, which opens that folder first). The
+  rules keep "open the cover letter in my downloads" as open_item from Downloads. Finder's search field: only an input
+  labelled "search" takes the query (the toolbar's "more toolbar items" combo box no longer gets an AX "unsupported"
+  type).
+- **Windows Settings by URI.** Every Windows entry in `skills/library/settings.json` names its `ms-settings:` page and
+  its heading. A setting opens its page directly (`open {"document": "ms-settings:…"}`, what tiny-grounder already
+  offers) and counts as landed only when the page heading shows. A re-plan that repeats a step that already failed in
+  the request is refused.
+- **New step types** in the schema, executor and done rule, written from generic app knowledge and then checked on my
+  own dev requests in the VMs:
+  - `timer`: macOS Clock, Timers view: each slider is selected, then adjusted, in one batch (adjust moves the focused
+    slider), and read back. A running timer shows Pause. Windows Clock (`ms-clock:`): its time pickers can't be set
+    from the tree, so a preset timer of the same length is started, else it asks.
+  - `alarm`: macOS Clock, "Add an alarm" sheet, the 24-hour time typed into its date-time field, and the saved row read
+    back ("4:10AM, …"). Windows: asks.
+  - `calendar_event`: macOS Calendar quick event. The event is saved only when its popover closes, and ESCAPE on the
+    popover discards it, so the popover is closed by Add Event and then the empty quick-event field by ESCAPE. The
+    "<title>. Starts on …" row is read back afterwards. Windows has only Outlook (needs an account), so it abstains.
+  - `new_tab` (MOD+T, the front tab's title reads as a new tab), `bookmark` (MOD+D, then Safari's Add or Edge's Done in
+    its own flyout window), and `close_tab` (already there).
+  - The done rule: a verified clock, calendar or tab step is the requested change. The finish only runs after every
+    planned step verified.
+- **Stricter web landing.** A web open for a navigation intent counts only if the landed page shows the query's
+  content words in its title or its own text (the site's name never counts; a search box holding the query doesn't
+  count), on the asked site, and a chart page must show a price. A result followed from a results page needs one
+  content word. This was written without rereading the crypto-chart or eBay traces.
+- **Dev harness:** read-only checks in the apps' own stores (Clock's `local.sqlite`, `Calendar.sqlitedb`). A
+  `toggle_check` reads a Windows Settings toggle through a read-only tiny-grounder look, for settings with no registry
+  value (do not disturb). A `reset_request` has the agent put back a setting no shell can restore (unmeasured).
+
+**E4B with the location schema** (`tools/voice_split_eval.py` on the pilot sets; the pilot's numbers are E4B
+zero-shot):
+
+| set | exact (voice / pilot) | confident-wrong (voice / pilot) | abstain or invalid (voice) |
+|---|---|---|---|
+| A | 85.3 / 84.0 | 9.8 / 13.8 | 4.9 |
+| C | 92.3 / 93.6 | 7.7 / 6.4 | 0 |
+| C_haiku | 82.9 / 84.1 | 17.1 / 15.9 | 0 |
+
+Only C_haiku has requests that name an item's current folder (other than the destination): the location was right
+2/2. A has 1 invented location.
+
+**Dev check (my own requests; 10 new ones, word-Jaccard < 0.5 against every benchmark text, counts only):**
+- Mac desktop: 23/26, 0 false successes. The 6 new requests (timer, alarm, calendar, and open, move and rename in a
+  named folder) are 6/6. Of the 3 misses, two were VM flakes that passed on rerun (a Finder search whose Search
+  button revealed no field, and TextEdit opening "Untitled"). The third, a nested-folder search, still fails.
+- Mac settings and URL set: 8/12, 0 false successes (v2: 4/7 on the settings part).
+- Windows web: 14 requests (4 new: new tab, bookmark, two settings).
+  - The full round gave 10/14 with 2 false successes, both from my checks: the bookmark page was already a
+    favorite, and the animation toggle was already off from a previous run. The checks were fixed and both pass on
+    rerun.
+  - With the landing fix below: 12/14, 0 false successes.
+  - The v2 weather fix holds: the weather request passes with a temperature.
+  - Two Personalization settings were swapped out of the dev set: this VM's Windows is not activated, which disables
+    those pages.
+- Windows settings dev (4): 2/4 (v2: 0/4). Pages now open by URI.
+- Windows desktop dev (20, first run on this branch): 4/20, 1 false success. File extensions are visible in this VM
+  (`HideFileExt=0`, not set by me), so a rename without the extension raises Explorer's "change the extension?"
+  dialog. Labels repeat across the row and the view ("Desktop", "budget.txt"), which gives ambiguous-target errors.
+  One quit claimed Notepad gone while a Notepad process stayed. Not addressed in this round.
+
+**Everyday runs, post-hoc, frozen at feb52d9a.** The Mac run was stopped early under the stop-early rule after 15
+tasks (9 against Haiku's 14). Windows web ran all 23 tasks, then Windows settings ran its 4.
+
+| set | tasks | voice-v3 pass | Haiku pass, same tasks | voice-v3 claimed-but-failed | Haiku claimed-but-failed | median wall (v3 / Haiku) | median tool calls (v3 / Haiku) | model calls (v3) / Haiku turns | E4B / rules / rules-fallback / ask / stop | recovery used (re-plans) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Mac desktop | 15 of 30 | 9 | 14 | 0 | 1 | 9.4 s / 16.9 s | 12 / 14 | 21 / 226 | 13 / 2 / 0 / 4 / 4 | 3 (4) |
+| Win web, product | 23 | 8 | 14 | 2 | 9 | 7.0 s / 12.8 s | 9 / 8 | 37 / 274 | 19 / 1 / 2 / 5 / 9 | 10 (11) |
+| Win settings (dev) | 4 | 2 | n/a | 0 | n/a | 8.7 s | n/a | 6 | 4 / 0 / 0 / 0 / 2 | 2 (2) |
+
+The E4B / rules / rules-fallback columns count plan sources. The ask and stop columns count how a request ended
+without a done; they overlap the source counts (e.g. Mac: 13 E4B plans, of which 4 asked and 4 stopped).
+
+Haiku turns are the records' `turns` field summed over the same tasks. The voice-v2 table's Haiku-turns column (102,
+161) does not match that field: on v2's task sets the same sum is 211 (Mac, 14 tasks) and 274 (Win web, 23 tasks).
+
+**Against voice-v2 on the same sets:**
+- Mac went from 5/14 to 9/15. The new step types pass on the benchmark: alarm, timer and calendar event. So do
+  rename, move, new folder and dark mode.
+- Win web went from 9/23 to 8/23, with false successes down from 6 to 2.
+- Win settings went from 0/4 to 2/4.
+
+**Root causes (from this run's traces):**
+- **Mac (6 misses):**
+  - 3 Safari reads found no answer in the page text (a tip calculation, London weather, a stock price);
+  - 2 volume steps found no control (the known AX Sound-pane gap);
+  - "open my packing list" names no folder, and the item is not in the front window (there is no search
+    fallback for open_item).
+- **Win web (15 misses):**
+  - **6 are a bug in the new landing rule.** Edge's window title names no site ("x - Search - Profile 1 - Microsoft
+    Edge") and the address wasn't read, so the "on the asked site" check refused real result pages (BBC, cups,
+    MDN, eBay, retrievers, TSLA).
+    - Fixed after the measurement in 3ef5d7d2, unmeasured on the benchmark: the site check applies only when the
+      address is known. That is the commit behind the Win web dev 12/14.
+  - 2 false successes: a picture search claimed on the results page, and a crypto chart page with a price that the
+    checker did not accept.
+  - The rest:
+    - close-tab: Edge launch failed with WinError 2;
+    - the chess move: no executor for a board move;
+    - two reads found no answer;
+    - the first-result click on a music search did nothing;
+    - a translation was opened but not read;
+    - zoom asked.
+- **Win settings (2 misses):**
+  - 24-hour time: the toggle is not on the Date & time page as named;
+  - dark mode: Personalization is disabled because Windows isn't activated in this VM.
+
+**VM state after the round:**
+- Mac: my test alarms, the three running 8-hour timers and my two probe events were removed through Clock and
+  Calendar. The benchmark's own 7:00 AM alarm was left alone.
+- Windows: do not disturb is off and animations are back on (restored by the agent). The seconds value I created was
+  removed. The test favorites remain.
+
+**Tests:** planner 816 passed, 2 skipped (the leakage tests included). Root 3416 passed, 81 skipped.
+
 ## Known gaps
 
 - **voice-v1 (E4B splitter):** the splitter is rarely reached. Most losses are rule mis-parses that run first, and
   executor or done-rule failures after a correct plan (see the voice-v1 section).
+- **voice-v3:** Mac desktop 9/15 against Haiku's 14/15 (Safari reads, volume, open without a folder). Win web 8/23
+  against 14/23, of which 6 were a landing-rule bug fixed after the measurement but not yet re-measured. Windows
+  desktop dev 4/20 (visible file extensions, repeated labels). See the voice-v3 section.
 - **voice-v2 (E4B first, recovery):** Win web is at 9/23 against Haiku's 14/23. Mac desktop is at 5/14 against 13/14:
   E4B's file-step slots, no timer, alarm or calendar steps, Safari reads. Windows Settings category navigation never
   opens a page. See the voice-v2 section.
