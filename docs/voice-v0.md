@@ -624,9 +624,9 @@ tasks (5 against Haiku's 13). Windows web ran all 23 tasks.
 
 | set | tasks | voice-v2 pass | Haiku pass, same tasks | voice-v2 claimed-but-failed | Haiku claimed-but-failed | median wall (v2 / Haiku) | median tool calls (v2 / Haiku) | model calls (v2) / Haiku turns | E4B / rules / rules-fallback / ask / stop | recovery used (re-plans) |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Mac desktop | 14 of 30 | 5 | 13 | 0 | 1 | 7.3 s / 17.3 s | 11.5 / 14 | 22 / 102 | 10 / 2 / 0 / 6 / 5 | 4 (7) |
+| Mac desktop | 14 of 30 | 5 | 13 | 0 | 1 | 7.3 s / 17.3 s | 11.5 / 14 | 22 / 102 | 9 / 2 / 0 / 6 / 5 | 4 (7) |
 | Win web, product | 23 | 9 | 14 | 6 | 9 | 4.6 s / 12.8 s | 6 / 8 | 30 / 161 | 19 / 1 / 1 / 6 / 4 | 2 (3) |
-| Win settings (dev) | 4 | 0 | n/a | 0 | n/a | 12.9 s | n/a | 11 | 4 / 0 / 0 / 1 / 3 | 4 (7) |
+| Win settings (dev) | 4 | 0 | n/a | 0 | n/a | 13.0 s | n/a | 11 | 4 / 0 / 0 / 1 / 3 | 4 (7) |
 
 How to read the table:
 - "Claimed-but-failed" is a task that finished with a completed or answered result and failed the checker. It is
