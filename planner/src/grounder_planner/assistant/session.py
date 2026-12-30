@@ -1069,7 +1069,7 @@ class VoiceSession(SkillsSession):
                                    "target", "control")
 
     async def do_setting(self, step: Step, rep: StepReport) -> None:
-        """A known setting (skills/library/settings.json): open the settings app, go down the setting's pane path (each
+        """A known setting (the settings index in the skill library): open the settings app, go down the setting's pane path (each
         place must be shown: its title or heading), then set its control by kind and read it back."""
         os_key = "windows" if self.platform_key() == "windows" else "macos"
         place = SETTINGS[step.args["name"]].get(os_key)

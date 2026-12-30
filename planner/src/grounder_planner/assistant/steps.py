@@ -473,7 +473,7 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         if app:
             return [Step("quit", {"app": app}, c)]
 
-    # a change to a known system setting (skills/library/settings.json): open the app, the pane, set the control
+    # a change to a known system setting (the settings index in the skill library): open the app, the pane, set the control
     setting = setting_clause(c, t, platform)
     if setting is not None:
         return setting
