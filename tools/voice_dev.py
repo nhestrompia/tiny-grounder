@@ -175,7 +175,32 @@ def win_setup(vm, t: dict) -> None:
         win_gui(vm, t, " ".join(gui))
 
 
+def win_toggle_checked(uri: str, label: str) -> str:
+    """A Windows Settings toggle's state as tiny-grounder reads it (read-only: the page is opened by its URI, the
+    toggle is found, nothing is clicked). For settings whose state is in no registry value the shell can read."""
+    import asyncio
+    sys.path.insert(0, str(REPO / "planner" / "src"))
+    from grounder_planner.client import GrounderClient
+
+    async def look() -> str:
+        cmd = [sys.executable, "-m", "tools.vm_mcp", "win", "--no-lock", "--label", "t3/voice-v0 dev check"]
+        async with GrounderClient(cmd, cwd=str(REPO)) as c:
+            await c.call("open", {"destination": {"document": uri}})
+            await asyncio.sleep(2.0)
+            r = await c.call("find", {"text": label, "k": 10})
+            m = re.search(rf'(?:button|checkbox|toggle)\s+"{re.escape(label)}"\s+\{{[^}}\n]*"checked":\s*(true|false)', r.text or "", re.I)
+            return m.group(1).lower() if m else "unknown"
+    try:
+        return asyncio.run(look())
+    except Exception as e:  # a failed look is a failed check
+        return f"<no state: {e}>"
+
+
 def win_check(vm, t: dict) -> bool:
+    if t.get("toggle_check"):
+        uri, label, want = t["toggle_check"]
+        t["_seen"] = win_toggle_checked(uri, label)
+        return t["_seen"] == want
     if t.get("title_check") or t.get("answer_check"):
         # web dev requests: Edge's window title in the logged-in session (read-only); the answer is checked by the caller
         out = win_gui(vm, t, "Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | "

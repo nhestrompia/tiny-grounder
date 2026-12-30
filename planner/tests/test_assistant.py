@@ -1395,9 +1395,13 @@ def test_web_dev_requests_are_far_from_benchmark_requests() -> None:
 
     bench = [words(t) for t in texts]
     dev = [t["request"] for t in json.loads((ROOT / "tools" / "voice_web_dev.json").read_text(encoding="utf-8"))["tasks"]]
+    assert len(dev) == 14
+    v3 = ("m-timer-1", "m-alarm-1", "m-cal-1", "m-loc-open", "m-loc-move", "m-loc-rename")
+    dev += [t["request"] for t in json.loads((ROOT / "tools" / "voice_dev_tasks.json").read_text(encoding="utf-8"))["tasks"]
+            if t["id"] in v3]
+    assert len(dev) == 20
     near = sum(1 for req in dev if any(len(words(req) & b) / max(1, len(words(req) | b)) >= 0.5 for b in bench))
     del texts, bench
-    assert len(dev) == 10
     assert near == 0, f"{near} web dev request(s) are near a benchmark text"
 
 
@@ -1493,7 +1497,7 @@ def test_new_step_types_convert_and_refuse_made_up_slots() -> None:
 
 
 def test_a_mac_timer_sets_the_sliders_starts_and_sees_pause(monkeypatch) -> None:
-    st = {"hours": 0, "minutes": 5, "seconds": 0, "running": False, "flaky": True}
+    st = {"hours": 0, "minutes": 5, "seconds": 0, "running": False, "flaky": True, "focus": "shours"}
 
     def elements():
         es = [{"ref": f"s{u}", "role": "slider", "label": f"{st[u]} {u}"} for u in ("hours", "minutes", "seconds")]
@@ -1505,8 +1509,10 @@ def test_a_mac_timer_sets_the_sliders_starts_and_sees_pause(monkeypatch) -> None
         if a["op"] == "adjust":
             if st.pop("flaky", False):
                 return  # the first adjust after opening doesn't take
-            unit = a["ref"][1:]
+            unit = st["focus"][1:]  # adjust moves the focused slider
             st[unit] = max(0, min(59, st[unit] + a["amount"]))
+        if a["op"] == "select":
+            st["focus"] = a["ref"]
         if a["op"] == "click" and a["ref"] == "go":
             st["running"] = True
 
@@ -1590,14 +1596,15 @@ def test_a_mac_alarm_fills_the_sheet_and_reads_the_row_back(monkeypatch) -> None
 
 def test_calendar_quick_event_needs_the_starts_on_readback_and_windows_asks(monkeypatch) -> None:
     def elements():
-        return [{"ref": "q", "role": "textbox", "label": "New Quick Event"}]
+        return [{"ref": "q", "role": "textbox", "label": "New Quick Event"}, {"ref": "add", "role": "button", "label": "Add Event"}]
     s = _mac()
     ui = FakeUI(elements)
     ui.install(monkeypatch, s, find_text=lambda q: "lunch with priya. Starts on 5 January 2027 at 12:00 PM and ends at 1:00 PM.")
     rep = vs.StepReport({})
     asyncio.run(s.do_calendar_event(vs.Step("calendar_event", {"title": "lunch with priya", "when": "next tuesday at noon"}), rep))
     assert {"op": "type", "ref": "q", "text": "lunch with priya next tuesday at noon", "submit": True} in ui.acts
-    assert rep.verified and ui.keys == ["ESCAPE"]
+    # the popover is closed by Add Event (which saves the event), never by ESCAPE on it
+    assert rep.verified and ui.acts[-1] == {"op": "click", "ref": "add"} and ui.keys == ["ESCAPE"]
     s = _mac()
     FakeUI(elements).install(monkeypatch, s, find_text=lambda q: "lunch with priya")
     rep = vs.StepReport({})
@@ -1685,3 +1692,20 @@ def test_a_search_box_holding_the_query_is_not_the_page_showing_it() -> None:
                                {"ref": "h", "role": "text", "label": "Today's deals"}]}
     words = vs.page_words(SimpleNamespace(data=data))
     assert "deals" in words and "headphones" not in words
+
+
+def test_a_rename_the_cached_list_still_shows_is_settled_by_a_fresh_tree(monkeypatch) -> None:
+    for found, ok in (([{"type": "control", "text": "receipt scan"}], True), ([{"type": "row", "text": "old scan.txt"}], False)):
+        s = _mac()
+        FakeUI(lambda: []).install(monkeypatch, s)
+
+        async def call(name, args, skill="", found=found):
+            return SimpleNamespace(ok=True, text="", data={"query": "old scan.txt", "matches": found}, payload={})
+        monkeypatch.setattr(s, "call", call)
+
+        async def skill(name, args, **kw):
+            return SimpleNamespace(ok=True, verified=False, evidence="'receipt scan' is listed but 'old scan.txt' is still there", error="")
+        monkeypatch.setattr(s, "skill", skill)
+        rep = vs.StepReport({})
+        asyncio.run(s.do_rename(vs.Step("rename", {"item": "old scan", "new_name": "receipt scan"}), rep))
+        assert rep.verified is ok

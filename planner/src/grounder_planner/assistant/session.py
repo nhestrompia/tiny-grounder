@@ -1773,12 +1773,17 @@ class VoiceSession(SkillsSession):
         if not find_ref(r, "minutes", "slider", exact=False):
             add = find_ref(r, "Add", "button")  # a timer already runs: a new one is added beside it
             if add:
-                await self.act({"op": "click", "ref": add})
+                r = await self.act({"op": "click", "ref": add})
                 await asyncio.sleep(0.5)
                 r = await self.snap(budget=3000)
+                custom = find_ref(r, "Custom Timer", "menuitem", exact=False)  # Add opens a menu: Custom Timer… / Presets
+                if custom:
+                    await self.act({"op": "click", "ref": custom})
+                    await asyncio.sleep(0.5)
+                    r = await self.snap(budget=3000)
         for unit, value in want.items():
-            # the sliders adjust by a key amount (at most 50 per call, no wrap); the first call after opening
-            # sometimes doesn't take, so the label is read back until it shows the value
+            # the sliders adjust by an amount (at most 50 per call, no wrap); the label is read back until it
+            # shows the value
             for _ in range(5):
                 ref = find_ref(r, unit, "slider", exact=False)
                 if not ref:
@@ -1788,7 +1793,8 @@ class VoiceSession(SkillsSession):
                 cur = int(got.group()) if got else 0
                 if cur == value:
                     break
-                await self.act({"op": "adjust", "ref": ref, "amount": max(-50, min(50, value - cur))})
+                # adjust moves whichever slider has the focus: the slider is selected in the same batch
+                await self.act({"op": "select", "ref": ref}, {"op": "adjust", "ref": ref, "amount": max(-50, min(50, value - cur))})
                 r = await self.snap(budget=3000)
             else:
                 rep.error = f"the {unit} slider did not reach {value}"
@@ -1928,10 +1934,30 @@ class VoiceSession(SkillsSession):
             text = got.text if got is not None and got.ok else ""
             m = re.search(re.escape(title) + r"[^\n]*?Starts on [^\n]*", text, re.I)
             if m:
-                await self.press("ESCAPE")  # the new event's edit popover stays open
-                self.done_change(rep, "calendar_event", {"title": title, "when": when}, m.group(0))
-                return
-        rep.error = f"no {title!r} event shown after the quick event"
+                break
+        else:
+            rep.error = f"no {title!r} event shown after the quick event"
+            return
+        # the new event's edit popover stays open and the event is only saved when it closes: ESCAPE there
+        # discards it. Add Event closes (saves) it, then ESCAPE closes the empty quick event field
+        r = await self.snap(budget=3000)
+        add = find_ref(r, "Add Event", "button")
+        if not add:
+            rep.error = "the new event's popover could not be closed to save it (no Add Event button)"
+            return
+        await self.act({"op": "click", "ref": add})
+        await asyncio.sleep(0.8)
+        await self.press("ESCAPE")
+        await asyncio.sleep(0.8)
+        try:
+            got = await self.call("find", {"text": title, "k": 5}, skill="voice")
+        except MacroStop:
+            got = None
+        kept = re.search(re.escape(title) + r"[^\n]*?Starts on [^\n]*", got.text if got is not None and got.ok else "", re.I)
+        if kept:
+            self.done_change(rep, "calendar_event", {"title": title, "when": when}, kept.group(0))
+        else:
+            rep.error = f"the {title!r} event was not kept after its popover closed"
 
     async def tab_titles(self) -> tuple[str, int]:
         r = await self.snap()
@@ -1972,12 +1998,15 @@ class VoiceSession(SkillsSession):
             await asyncio.sleep(0.8)
             r = await self.snap()
             said = self.BOOKMARK_DONE.search(" ".join(elem_label(e) for e in elements_of(r))) if r else None
+            dialog = active_title(r) if r is not None else ""
+            said = said or self.BOOKMARK_DONE.search(dialog)
             confirm = find_ref(r, "Done", "button") if windows else find_ref(r, "Add", "button")
             if confirm:
                 await self.act({"op": "click", "ref": confirm})
                 await asyncio.sleep(0.5)
                 r = await self.snap()
-                if find_ref(r, "Done" if windows else "Add", "button") is None:
+                # closed: the flyout's window is no longer in front (Edge's is its own window), or no confirm button
+                if (dialog and active_title(r) != dialog) or find_ref(r, "Done" if windows else "Add", "button") is None:
                     self.done_change(rep, "bookmark", {"page": page},
                                      f"{said.group(0) if said else 'bookmark dialog'} for {page!r} confirmed")
                     return
@@ -2012,6 +2041,24 @@ class VoiceSession(SkillsSession):
         if step.args.get("from") and not await self.open_from(step, rep):
             return
         await self._skill_step(rep, "rename", {"item": step.args["item"], "new_name": step.args["new_name"]})
+        m = re.match(r"'(.+)' is listed but '(.+)' is still there", rep.evidence or "")
+        if rep.ok and not rep.verified and m:
+            # Finder's file list can keep the old row in its cached collection right after an inline rename: a
+            # fresh tree decides
+            await asyncio.sleep(1.0)
+            await self.snap(budget=3000)
+            try:
+                got = await self.call("find", {"text": m.group(2), "k": 20}, skill="voice")
+            except MacroStop:
+                got = None
+            data = got.data if got is not None and got.ok and isinstance(got.data, dict) else {}
+            matches = data.get("matches") if isinstance(data.get("matches"), list) else None
+            old_left = matches is None or any(str(x.get("text") or "").casefold() == m.group(2).casefold()
+                                              for x in matches if isinstance(x, dict))
+            if not old_left:
+                rep.verified = True
+                rep.evidence = f"a fresh tree lists no {m.group(2)!r} after the rename to {m.group(1)!r}"
+                self.mark_verified("rename", {"item": step.args["item"], "new_name": step.args["new_name"]}, rep.evidence)
 
     async def do_replace(self, step: Step, rep: StepReport) -> None:
         await self._skill_step(rep, "replace_text", {"text": step.args["text"], "find": step.args["find"], "every": None,
