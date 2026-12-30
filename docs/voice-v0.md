@@ -1,0 +1,247 @@
+# voice-v0: a fully local voice computer agent on tiny-grounder
+
+You say a request. The agent does it on the computer (one of the benchmark VMs), then prints, and can say, what it
+did and whether it checked the result. No cloud model runs at any point: speech is Parakeet TDT (ONNX, ~100 ms per
+clip on the host), the only language model is Gemma 4 E2B (Q4_0, llama.cpp, local), and every action goes through
+tiny-grounder's MCP tools.
+
+## Run it
+
+```sh
+cd planner && uv sync --extra speech            # sounddevice + Parakeet ONNX
+# a local E2B server (hold /tmp/tg-llama.lock while it runs)
+grounder-planner serve --config planner/configs/voice-v0.toml
+
+grounder-voice --target win-vm                  # push to talk: Enter, speak, Enter
+grounder-voice --target mac-vm --typed          # type requests instead
+grounder-voice --target win-vm --once --typed   # one request, then exit
+grounder-voice --target win-vm --audio a.wav b.wav   # 16 kHz WAV files instead of the microphone
+grounder-voice --say ...                        # also speak the outcome with `say`
+grounder-voice --no-address-bar ...             # strict mode, see below
+grounder-voice --no-learn ...                   # don't read or write learned recipes
+grounder-voice recipes list|show ID|delete ID|clear
+```
+
+`--target win-vm|mac-vm` starts `tools/vm_mcp.py`, a stdio relay that takes the VM's lock, starts tiny-grounder in
+the VM and tunnels it back. It never touches the host's GUI. Each request ends with one line:
+`done-verified`, `done-unverified`, `asked: <question>` or `blocked: <reason>`, plus timings (speech end →
+transcript, → first action, → done) and the path that handled each step. Sessions are logged to
+`~/.grounder-voice/sessions.jsonl` (no audio is kept).
+
+In the everyday benchmark the agent is `planner:planner/configs/voice-v0.toml` (product mode) or
+`planner:planner/configs/voice-v0-strict.toml` (strict mode); both set `planner.mode = "voice"`.
+
+## Architecture: the model chooses, it never plans freely
+
+```
+speech ─ Parakeet ─ transcript ─ cleanup ─┬─ URL intents (one-step plans, no model)
+                                          ├─ step grammar  ──┐
+                                          └─ E2B split (json_schema, last resort)
+                                                             ▼
+                              step executor on tiny-grounder (rule resolve → skill macro → E2B pick)
+                                                             ▼
+                                finish rule (every step settled on a receipt) → done / hand over
+```
+
+1. **Cleanup** (`assistant/cleanup.py`): fillers, stutters, politeness, and spoken corrections ("open notepad,
+   actually open file explorer" → "open file explorer"; "at 5, sorry, at 6" replaces the prepositional phrase).
+2. **URL intents** (`assistant/steps.py: web_intent`): weather, conversions, translations, definitions, directions,
+   places, prices and charts, music and video, news, encyclopedia lookups, site searches. Each becomes a one-step
+   plan `open(url)` plus `read(...)` for questions or `click(first_result)` for "play". Written from general
+   knowledge of what people ask voice assistants, not from the benchmark (see "Fairness").
+3. **Step grammar**: splits on and/then/commas only before a known verb, maps verbs to step types (`open`, `go_to`,
+   `search`, `click`, `type`, `toggle`, `select`, `set_value`, `read`, `save`, `save_as`, `rename`, `replace`,
+   `copy`, `move`, `menu`, `confirm`, ...). Typed text comes only from the request's own words, with its original case
+   and punctuation.
+4. **Model split**: only when the grammar can't parse the request, one E2B call with a json_schema response returns
+   `[{type, args}]`; a step whose text isn't in the request is refused.
+5. **Executor** (`assistant/session.py: VoiceSession`): candidates come from `find` and receipts, never a screenshot.
+   **Lexical matching picks by default**: a control acts only when its label is the step's word, or a label the alias
+   skill (below) names for that word, and exactly one such label is on screen. Before deciding there is none, a
+   virtualized list (the macOS Settings sidebar shows ~19 of its ~35 rows) is scrolled and re-read, bounded by the
+   list's own scroll range (at most 6 pages). If there is still no match, the agent **asks**. E2B never acts on its
+   pick; it only fills the suggestion in the question ("I can't find 'alerts' here. Did you mean 'Notifications'?").
+   The skills library runs as step-level macros (save/save_as, rename, menu paths, select_option, replace/append
+   text, copy/move file) with their false-success guards. Toggles read the state first and do nothing if it already
+   matches. Every act must show a change in its receipt; `read` must quote the screen.
+6. **Finish rule**: done-verified only when every step settled with a confirming receipt, and the skills planner's
+   goal-derived postcondition still runs (a verified plan only covers the case where the goal's wording maps to no
+   skill kind, e.g. "use light mode"). A step that doesn't settle hands the request to the E2B skills planner with
+   the same guards (`voice_planner_fallback`), and that is logged as path `planner`.
+7. **Learned recipes** (`assistant/memory.py`, `~/.grounder-voice/recipes.jsonl`, never committed): step memory
+   (window signature + step type + normalised target → resolved label/role/ancestors, never refs) and request memory
+   (slotted pattern → step list). Values are slots, not text; secure fields and passwords are never stored. A
+   verified hit raises confidence, a failure lowers it, two failures delete the entry. A pattern seen 3+ times is
+   written to `~/.grounder-voice/learned/` as a candidate skill marked "review: not enabled"; it is never loaded
+   automatically. **Learning is off in every benchmark config** (`voice_learn = false`), and a test enforces it.
+
+Every step logs its path: `url`, `rule`, `alias`, `skill`, `memory`, `confirmed`, `ask`, `planner`. The trace also
+records each alias expansion used (`voice_alias`), each question asked (`voice_ask_pending`), each confirmation and
+whether it was learned or rejected (`voice_ask_confirmed`, `voice_alias_learned`, `voice_alias_rejected`), and list
+scrolls (`voice_scroll_list`). Those pairs are training data for a small local label matcher later.
+
+### Picking a control: lexical first, aliases as data, asks that teach
+
+**Why lexical.** I collected 20 pick cases from the Mac run traces (a spoken word, the candidate labels on screen, the pane the
+request meant) and compared pickers offline (`tools/pick_compare.py`, no VM):
+
+| picker | right | asked (gold was a label) | wrong |
+|---|---|---|---|
+| (a) E2B json_schema pick over all candidates | 3 | 0 | 17 |
+| (b) lexical: exact/normalised label, else ask | 11 | 4 | 5 |
+| tiny-grounder ranker m-s2, top-1 above its null score | 1 | 1 | 18 |
+| tiny-grounder ranker xs-s0, top-1 above its null score | 10 | 0 | 10 |
+| ranker xs-s0 blended with lexical (alpha 8) | 7 | 0 | 13 |
+| (c) m-s2 top-3 + E2B | 8 | 1 | 11 |
+| (c) blend top-3 + E2B | 8 | 1 | 11 |
+| (c) xs-s0 top-3 + E2B | 9 | 1 | 10 |
+
+In 9 of the 20 cases no candidate was right (the gold answer is "none"), so "right" includes correctly refusing.
+
+The trained rankers are web-trained and don't know OS synonyms; E2B is worse than chance among ~35 similar labels. A
+wrong click that verifies is the worst outcome (it looks like success), so lexical with an ask wins.
+
+**Alias skill** (`skills/library/aliases.json`, a data file, not code). It maps spoken words to the labels each OS
+actually shows, per app: on macOS System Settings battery → Battery | Energy, voice assistant → Siri | Apple
+Intelligence & Siri, background → Wallpaper, search → Spotlight, users → Users & Groups, privacy → Privacy & Security;
+on Windows Settings battery → Power & battery, background → Background | Personalization, users → Accounts | Other
+users, and so on. **Where the entries came from:** every entry was written from general knowledge of the section names
+Apple (macOS 15–26 System Settings) and Microsoft (Windows 11 Settings) publish, plus common everyday words for them.
+None was taken from benchmark task text or checkers; the leakage test covers this file too. Lexical matching runs on
+the request's word plus its expansions.
+
+**Learning from asks.** When the user answers the question ("yes", or "no, I meant Sound"), the agent clicks that
+label, then checks the **original request's** goal-derived postcondition on the landed pane. Only when it holds is the
+alias stored in the local recipe store (phrase → label, per app; same confidence and demotion as step memory: a failed
+hit lowers it, two failures delete it). A confirmed click that doesn't satisfy the request stores nothing and says so.
+The next time the phrase comes up, the learned alias acts directly with no model call.
+
+
+### Address bar: product mode and strict mode
+
+Typing a site address (scheme-less, e.g. `duckduckgo.com/?q=...`) into the browser's address bar is a normal
+product feature, and product mode uses it. It is also a shortcut a GUI-only agent doesn't take, so strict mode
+(`--no-address-bar`, `voice-v0-strict.toml`) never types an address: it uses the browser's default search from the
+address bar with the request's words, then the site's own search box. Both modes ran on the everyday web tasks; the
+strict number is the one to compare with native Haiku.
+
+## Fairness: what the benchmark saw and when
+
+- Intents and grammar were written from general knowledge of what people ask voice assistants, without reading
+  `everyday/tasks.json` or its checkers. `test_no_benchmark_leakage_in_intent_code` fails if the assistant package or
+  its tests contain a benchmark task id or an exact task phrasing. It caught two of my own comments during this work.
+- It is not a clean held-out run. An aborted first dev pass (Win web and Mac desktop) showed failures by task, and
+  some generic fixes followed: question requests get a read step, "turn on <media>" plays, the weather answer kind.
+  Later the orchestrator asked me to look at the first failures of each frozen pass before going on. The systematic
+  bugs found that way were fixed and the pass restarted from task 1:
+  - keys sent to the wrong window;
+  - the YouTube consent dialog outside the screen read;
+  - the launch retry;
+  - substring place matches.
+  Each fix is generic, with a unit test, and is listed in the git log.
+- **The Mac everyday number below is the recorded held-out result. Everything run after it is post-hoc** and sits in
+  its own table.
+
+## Results
+
+Typed mode (the request text goes in as if transcribed), on the benchmark VMs, against the existing records of
+native Haiku 5.5 with tiny-grounder (the same harness; no Haiku was run on this branch) and plain E2B (the skills
+planner). Each run reports pass / false successes / median wall seconds on the tasks they share.
+
+### macOS desktop, everyday (30 tasks), frozen commit 61b63770: the held-out number
+
+| agent | pass | false successes | median s |
+|---|---|---|---|
+| **voice-v0** | **1/30 (3%)** | **5** | 9.2 |
+| Haiku 5.5 + tiny-grounder | 26/30 (87%) | 2 | 16.3 |
+| plain E2B skills planner | 0/30 | 0 | 6.3 |
+
+Paths: the step compiler handled 5 of 30 without the E2B planner (1 with no model call at all); 25 fell back to the
+E2B skills planner, which rarely recovers. That ratio is the health metric of this approach, and on the Mac it is
+poor. The 5 false successes came from the old voice finish rule ("every planned step verified") on plans that fell
+short of the request: an app opened but not the named item, a window closed but the app still running, an answer
+read from the front window's title instead of the named item. That rule is gone. Done is now gated on the
+skills planner's goal-derived postcondition (`skills/intents.py`), with the spoken shapes added behind `spoken=True`
+(quit an app, open a named item, answer from a named item, spoken settings). The skills planner's own intents are
+unchanged, and a test checks that.
+
+WINDOWS_WEB_PLACEHOLDER
+
+### Post-hoc (after the done-rule, learning and candidate fixes): Mac dev split, frozen commit 59f0
+
+The skills planner's Mac dev tasks (`demo/macapps/tasks.json`, split `dev` in `configs/planner-splits.json`; 30
+run, 2 with a failed VM setup), one task per Mac lock hold. They are post-hoc: run after the fixes, not held out.
+
+| agent | valid | pass | false successes | median s | handled by the step compiler |
+|---|---|---|---|---|---|
+| voice-v0 (59f0) | 27 | 1 | 0 | 14.0 | 0 of 26 traced (all fell back to the E2B planner) |
+| plain E2B skills planner (v3, from `docs/planner-skills.md`) | 29 | 1 | 0 | — | — |
+
+These goals are written, not spoken ("Open the TextEdit document … and …"), so the voice grammar parses none of them,
+and voice-v0 is the E2B skills planner plus a failed first look. The pass was mainly a regression check of the new
+done rule (no false successes), not a measure of the voice path.
+
+### Post-hoc: Mac everyday desktop again, frozen commit 59f0
+
+The same 30 everyday Mac tasks, rerun after the done-rule and learning fixes. **Post-hoc, not held out:** these tasks
+had already been seen once (as results, never as task text while writing intents). The headline stays the 61b63770 row.
+
+| run | pass | false successes | median s | no model call, no planner | handed to the E2B planner |
+|---|---|---|---|---|---|
+| voice-v0 59f0 (post-hoc) | 1/30 | 2 | 8.0 | 2 | 27 |
+| Haiku (reused, shared tasks) | 26/30 | 2 | 16.3 | — | — |
+
+The 2 false successes were both done-rule gaps, and both were fixed in ceef1c31:
+
+- an open of "my X" landed on another window but passed;
+- a read answered with a window title.
+
+In each case the request's own words, carried in a step's arguments, counted as proof that the item was shown. Since
+ceef1c31 only what a verified step showed counts. A rerun of this table at the final commit is still to do.
+
+### Learning demo: asks that teach (Mac, 10 generic settings requests, two passes, scratch store), commit 428b129f
+
+Ten requests, run twice on the Mac VM with learning on (`GROUNDER_VOICE_HOME` pointing at a scratch store). Five use
+words that are in neither the pane labels nor the alias skill (alerts, sleep, parental controls, hearing, hot corners).
+Five are controls: one matches its label (bluetooth), one uses a seeded alias (battery), and three are rows below the
+fold of the virtualized sidebar (users, privacy, keyboard). After each question in pass 1, a scripted user answers
+"yes" when the suggestion is the pane they mean, otherwise "no, I meant <pane>". The script is run-local and not
+committed.
+
+| pass | requests | asked | landed on the meant pane (window title) | model calls | median s |
+|---|---|---|---|---|---|
+| 1 | 10 | 5 (the 5 unknown words) | 5 controls; after the reply, 5/5 learned | 5 (one suggestion per question) | 1.2 (replies 0.7) |
+| 2 | 10 | 0 | 10/10 | **0** | 0.84 |
+
+E2B's suggestion was the right pane in 1 of 5 questions (parental controls → Screen Time). The other four
+suggestions were "General" or "Menu Bar", so the scripted user had to name the pane. That is the point of
+asking: a wrong guess costs one question, never a wrong action, and the answer is kept.
+
+Three things this demo caught before it came out clean, all fixed:
+
+1. **The sidebar reopens where it was left.** Rows above the visible window (Bluetooth, Energy) were invisible to a
+   downward-only scroll. The list is now scrolled down, then up, until it stops moving.
+2. **Scrolling past the match.** The scroll ran to the end and the row scrolled away before the click. It now stops on
+   the page that shows the row.
+3. **A selected row is not an opened pane.** "Desktop & Dock" was selected while the window stayed on Accessibility,
+   and the alias was learned anyway, because the click's own target counted as evidence. A place now settles only
+   when the front window's title (or a page heading, for Windows Settings) is the label. Navigate postconditions count
+   only what is shown.
+
+Earlier, at 59f0, with E2B picks acting, the same kind of demo gave 1 done of 10 per pass and 2 of 9 right picks.
+
+## Known gaps
+
+- **Most desktop requests fall back to the E2B planner** (25/30 on the Mac). The step executor lacks working
+  macros for search, rename and move on macOS. System Settings panes load late or are cropped in the AX tree, and
+  on this VM selecting some panes makes System Settings drop its window and relaunch.
+- **E2B picks the wrong control** when the request's word isn't a label (users → "Sign in…", keyboard → "General").
+  It no longer acts on its picks at all: lexical matching acts, and anything else is an ask with E2B's guess as the
+  suggestion. Words outside the alias skill cost one question the first time.
+- **Mac volume:** the VM's Sound pane exposes no volume slider in AX.
+- **No Fara fallback:** `--web-model` is accepted but not wired; unresolved web steps go to the E2B planner or ask.
+- **Windows VM transport:** one new ssh connection per command tripped a connection limit below sshd (resets
+  during the key exchange). My bench runs use a run-local ssh/scp shim with multiplexing (ControlMaster=auto,
+  ControlPersist=600, 0.3 s between new connections). `demo/` and `~/.ssh/config` are untouched.
+- The spoken demo (5 `say`-synthesized clips, not a human voice) still needs the Windows VM; it hasn't run yet.
+
