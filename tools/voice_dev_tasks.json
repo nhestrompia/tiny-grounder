@@ -119,7 +119,7 @@
     "b.txt": "y\n"
    },
    "finder": true,
-   "check": "osascript -e 'tell application \"Finder\" to get name of selection' | grep -iq taxes"
+   "check": "osascript -e 'tell application \"Finder\" to get selection' | grep -iqE 'file taxes\\.txt of'"
   },
   {
    "id": "m-search-2",
@@ -131,7 +131,7 @@
     "c.txt": "x\n"
    },
    "finder": true,
-   "check": "osascript -e 'tell application \"Finder\" to get name of selection' | grep -iq lighthouse"
+   "check": "osascript -e 'tell application \"Finder\" to get selection' | grep -iqE 'file lighthouse\\.txt of'"
   },
   {
    "id": "m-open-1",
