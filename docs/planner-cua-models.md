@@ -15,15 +15,19 @@ Offline next-action accuracy on 56 single-step items (macOS 20, Windows 20, web 
 | Mage-VL-Cowork 4B | 4-bit | 2.9G | 3.7 GB (MLX peak 4.3 GB) | 1.1 s | 10.4 | 41 | 11/56 (20%) | 31% | 20% | 10% | 10/56 (18%) | 31% | 5% | 20% |
 | Mage-VL-Cowork 4B | 8-bit | 5.0G | 4.7 GB (MLX peak 6.5 GB) | 2.3 s | 14.5 | 24 | 14/56 (25%) | 38% | 10% | 30% | 14/56 (25%) | 38% | 15% | 25% |
 | Fara1.5-4B | 4-bit | 2.9G | 3.7 GB (MLX peak 4.6 GB) | 1.1 s | 5.0 | 45 | 10/56 (18%) | 25% | 15% | 15% | 13/56 (23%) | 25% | 10% | 35% |
-| Fara1.5-4B | 8-bit | 5.0G | 5.2 GB (MLX peak 6.7 GB) | 2.3 s | 7.0 | 25 | 10/56 (18%) | 38% | 10% | 10% | 11/56 (20%) | 38% | 5% | 20% |
-| Fara1.5-9B | 4-bit | 5.6G | 6.6 GB (MLX peak 7.6 GB) | 1.5 s | 9.5 | 26 | 16/56 (29%) | 38% | 20% | 30% | — | — | — | — |
+| Fara1.5-4B | 8-bit | 4.8G | 5.2 GB (MLX peak 6.7 GB) | 2.3 s | 7.0 | 25 | 10/56 (18%) | 38% | 10% | 10% | 11/56 (20%) | 38% | 5% | 20% |
+| Fara1.5-9B | 4-bit | 5.6G | 5.4 GB (MLX peak 7.6 GB) | 1.8 s | 9.5 | 26 | 16/56 (29%) | 38% | 20% | 30% | 16/56 (29%) | 38% | 15% | 35% |
+| ScaleCUA-Qwen3.5-9B | 4-bit | 5.6G | 6.1 GB (MLX peak 7.5 GB) | 1.5 s | 10.7 | 26 | 16/56 (29%) | 50% | 5% | 35% | 17/56 (30%) | 50% | 15% | 30% |
 
-**Pending (lock yield, 2026-12-28):** Fara1.5-9B 4-bit grounded, Fara1.5-9B 8-bit (native and grounded), and
-ScaleCUA 4-bit (downloaded, still to convert and score). This table is regenerated when they finish.
+Not run: Fara1.5-9B 8-bit (by the plan, only if 9B-4bit grounded beat every model; it did not) and ScaleCUA 8-bit
+(skipped; at 9B and 8-bit it would be well over 10 s/step).
 
-- **No model uses refs.** In grounded mode no model ever answered with a ref (0 of 224 replies). The refs are an
-  add-on none of them was trained on, so the snapshot text only nudges which element they pick: +3 for Fara-4B, −1
-  for Mage-4bit, ±0 at 8-bit.
+- **Models almost never use refs.** In grounded mode only Fara1.5-9B ever answered with a ref, 6 times in 336
+  replies. The refs are an add-on none of them was trained on, so the snapshot text mostly just nudges which element
+  they pick: +3 for Fara-4B, +1 for ScaleCUA, −1 for Mage-4bit, ±0 for Fara-9B and both 8-bit models.
+- **The 9B models tie.** Fara1.5-9B and ScaleCUA both get 16/56 native. ScaleCUA is strongest on web (50%) and weakest
+  on macOS (5%). It writes about 270 tokens a step against Fara's 120, so it is 4 s slower. Its licence is also
+  unclear for commercial use.
 - **Misses are wrong choices, not drift.** Once the canvas is right, a missed click lands a median 10% of the image
   side from the gold box. That is a different element, not a near miss.
 - **8-bit costs time.** Decode drops from 41–45 to about 25 tok/s. Fara-4B gains nothing from it; Mage gains 3
