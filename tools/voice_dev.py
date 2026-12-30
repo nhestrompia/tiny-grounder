@@ -25,6 +25,27 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 TASKS = REPO / "tools" / "voice_dev_tasks.json"
 LOCKS = {"mac": Path("/tmp/tg-macvm.lock"), "win": Path("/tmp/tg-winvm.lock")}
+HEALTH = "http://127.0.0.1:8091/health"
+DEAD_SERVER = ("llama-server request failed", "ConnectError", "Connection refused")
+
+
+def healthy() -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(HEALTH, timeout=3) as r:
+            return b"ok" in r.read()
+    except Exception:
+        return False
+
+
+def wait_healthy(limit: float = 300.0) -> bool:
+    """The local model server answers /health (the run-local keeper restarts it under the llama lock if it died)."""
+    end = time.time() + limit
+    while time.time() < end:
+        if healthy():
+            return True
+        time.sleep(5)
+    return False
 
 
 def take_lock(kind: str, label: str, wait: float = 1800.0) -> Path:
@@ -147,6 +168,8 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
     else:
         from demo.winapps.vm import VMConfig
         vm, setup, check, cleanup = VMConfig.from_env_or_args(), win_setup, win_check, win_cleanup
+    if not wait_healthy():
+        raise SystemExit("the local model server is down (no /health for 5 min): stopping the run")
     lock = take_lock(kind, f"{label} {t['id']}")
     row: dict = {"id": t["id"], "platform": kind, "family": t["family"], "request": t["request"]}
     try:
@@ -175,14 +198,18 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
                steps=[f"{(s.get('step') or {}).get('type')}/{s.get('path')}/{'V' if s.get('verified') else 'x'}"
                       for s in voice.get("steps", []) if isinstance(s, dict)])
     row["false_success"] = bool(row["claimed"] and not row["passed"])
+    out_text = (out / f"{t['id']}.out").read_text(errors="replace") if (out / f"{t['id']}.out").exists() else ""
+    # a task that hit a dead model server says nothing about the agent: INVALID, and the caller reruns it once
+    row["invalid"] = any(x in out_text for x in DEAD_SERVER) or not healthy()
     (out / f"{t['id']}.row.json").write_text(json.dumps(row, ensure_ascii=False, default=str) + "\n")
     return row
 
 
 def report(dirs: list[Path]) -> None:
     for d in dirs:
-        rows = [json.loads(p.read_text()) for p in sorted(d.glob("*.row.json"))]
-        print(f"## {d.name}")
+        rows = [r for r in (json.loads(p.read_text()) for p in sorted(d.glob("*.row.json"))) if not r.get("invalid")]
+        reruns = len((d / "invalid.log").read_text().split()) if (d / "invalid.log").exists() else 0
+        print(f"## {d.name}  (tasks rerun after a dead model server: {reruns})")
         for plat in ("mac", "win"):
             rs = [r for r in rows if r["platform"] == plat]
             if not rs:
@@ -211,6 +238,12 @@ def main(argv: list[str]) -> int:
     tasks = [t for t in json.loads(TASKS.read_text())["tasks"] if (not plat or t["platform"] == plat) and (not only or t["id"] in only)]
     for t in tasks:
         row = run_task(t, out, config, "t3/voice-v0 dev")
+        if row.get("invalid"):
+            print(json.dumps({"id": t["id"], "invalid": "dead model server; rerunning once"}), flush=True)
+            (out / "invalid.log").open("a").write(t["id"] + "\n")
+            for f in out.glob(f"{t['id']}.*"):
+                f.rename(f.with_name(f.name + ".invalid"))
+            row = run_task(t, out, config, "t3/voice-v0 dev")
         print(json.dumps({k: row.get(k) for k in ("id", "passed", "false_success", "compiled", "model_calls", "wall", "steps")},
                          ensure_ascii=False, default=str), flush=True)
     return 0
