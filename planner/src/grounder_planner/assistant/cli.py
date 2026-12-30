@@ -195,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-address-bar", action="store_true", help="strict: no typed addresses; use search and site UI")
     p.add_argument("--no-learn", action="store_true", help="do not read or write learned recipes")
     p.add_argument("--say", action="store_true", help="speak a one-line result with macOS say")
+    p.add_argument("--audio", nargs="*", default=[], help="16 kHz WAV clips to use as the spoken requests (instead of the mic)")
     p.add_argument("--max-seconds", type=float, default=180.0)
     p.add_argument("--log", default=str(STATE_DIR / "sessions.jsonl"))
     args = p.parse_args(argv)
@@ -215,6 +216,22 @@ def main(argv: list[str] | None = None) -> int:
             if not text:
                 return 0
             handle(text, args, time.monotonic(), 0.0, log)
+    if args.audio:
+        import numpy as np
+
+        from ..speech.audio import read_wav
+
+        asr = Transcriber()
+        for clip in args.audio:
+            samples, rate = read_wav(Path(clip))
+            if rate != SAMPLE_RATE:
+                raise SystemExit(f"{clip}: want {SAMPLE_RATE} Hz, got {rate}")
+            audio = np.asarray(samples, dtype="float32")  # already in [-1, 1]
+            print(f"[{Path(clip).name}]")
+            heard_at = time.monotonic()  # the clip has ended: speech end
+            text = asr(audio)
+            handle(text, args, heard_at, (time.monotonic() - heard_at) * 1000, log)
+        return 0
     rec, asr = Recorder(), Transcriber()
     print("grounder-voice. Enter to start talking, Enter to stop; Ctrl-C to quit.")
     while True:

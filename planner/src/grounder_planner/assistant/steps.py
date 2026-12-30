@@ -189,7 +189,8 @@ def web_intent(text: str) -> WebIntent | None:
         place = (m.group("place") or "").strip()
         q = f"weather {place}".strip()
         return WebIntent("weather", f"bing.com/search?q={url_q(q)}", q, expect=("weather",) + ((place.split()[0],) if place else ()),
-                         answer="temperature" if re.search(r"\b(?:what|how|is it|will it|tell|temperature)\b", t) else "")
+                         answer=("temperature" if re.search(r"\b(?:temperature|how (?:hot|cold|warm)|degrees)\b", t)
+                                 else "question" if re.search(r"^(?:what|how|is|will|does|tell|should)\b", t) else ""))
 
     # currency conversion
     cur = "|".join(sorted((re.escape(c) for c in CURRENCIES), key=len, reverse=True))
@@ -264,7 +265,10 @@ def web_intent(text: str) -> WebIntent | None:
                          expect=(sym,), answer="price" if question else "")
 
     # media: play X (on a free web player)
-    m = re.search(r"^(?:play|put on|listen to|i want to (?:hear|listen to)|start playing)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
+    m = re.search(r"^(?:play|put on|turn on|listen to|i want to (?:hear|listen to)|start playing)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
+    if m and t.startswith("turn on") and not re.search(r"\b(?:music|songs?|radio|playlist|podcast|jazz|rock|pop|blues|hip hop|rap|"
+                                                       r"classical|country|reggae|metal|lofi|lo-fi|techno|edm|soul|funk|disco)\b", t):
+        m = None  # "turn on bluetooth" is a toggle, "turn on some jazz" is media
     if m and not re.search(r"\b(?:file|song file|local|my music library|from my|the music app|in music|downloads?)\b", t):
         x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", m.group("x")).strip()
         if x:
@@ -505,7 +509,18 @@ def _orig(clause: str, lowered: str) -> str:
     return clause[i:i + len(lowered)] if i >= 0 else lowered
 
 
+QUESTION = re.compile(r"^(?:what|what's|whats|how|how's|who|who's|when|where|which|is|are|does|do|did|will|can|"
+                      r"should|tell me|give me|find out)\b", re.I)
+
+
 def compile_request(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
+    got = _compile(text, platform, strict)
+    if got is not None and QUESTION.match(text.strip()) and not any(s.type == "read" for s in got[0]):
+        got[0].append(Step("read", {"question": "question"}, source="question"))  # a question ends with its answer
+    return got
+
+
+def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
     """(steps, path) for a request, or None when the grammar does not cover it. ``path`` is "url" for a one-step web
     intent, "grammar" for clause steps. ``platform`` is "macos" or "windows" (the desktop the agent acts on)."""
     clauses = split_clauses(text)

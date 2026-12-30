@@ -215,8 +215,16 @@ def test_resolve_or_pick_runs_the_skill_again_on_the_pick(monkeypatch) -> None:
     async def fake_candidates(want):
         return [{"ref": "1", "label": "Personalization"}, {"ref": "2", "label": "System"}]
 
+    async def no_refresh(*a, **k):
+        return None
+
+    async def no_sleep(*a, **k):
+        return None
+
     monkeypatch.setattr(s, "skill", fake_skill)
     monkeypatch.setattr(s, "candidates", fake_candidates)
+    monkeypatch.setattr(s, "refresh", no_refresh)
+    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
     rep = vs.StepReport({})
     asyncio.run(s.resolve_or_pick(rep, vs.Step("click", {"target": "look and feel"}), "click", {"target": "look and feel"}, "target"))
     assert calls[-1] == ("click", {"target": "Personalization"})
@@ -342,3 +350,14 @@ def test_candidate_skill_after_three_requests(tmp_path) -> None:
                                                                            vs.Step("go_to", {"place": place}), vs.Step("save", {})])
     written = store.candidate_skills(tmp_path / "learned")
     assert len(written) == 1 and "review" in written[0].read_text()
+
+
+def test_verified_plan_covers_only_the_kind_mismatch() -> None:
+    s = make_session(FakeProvider([]))
+    s.plan_steps = [vs.Step("toggle", {"setting": "dark mode", "state": "on"})]
+    s.reports = [vs.StepReport({}, ok=True, verified=True)]
+    assert s.plan_covers("no setting change is verified")
+    assert s.plan_covers("the goal's change could not be identified, so a completed finish cannot be checked")
+    assert not s.plan_covers("the goal asks to save, and no save is verified")
+    s.reports = [vs.StepReport({}, ok=True, verified=False)]
+    assert not s.plan_covers("no setting change is verified")

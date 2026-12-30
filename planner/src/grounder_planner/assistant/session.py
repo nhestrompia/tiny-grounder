@@ -118,6 +118,7 @@ class VoiceSession(SkillsSession):
         self.settings = settings or VoiceSettings()
         self.memory = memory
         self.reports: list[StepReport] = []
+        self.plan_steps: list[Step] = []
         self.model_calls = 0
         self.request = ""
         self.compiled_path = ""
@@ -233,6 +234,62 @@ class VoiceSession(SkillsSession):
         await self._run_skill(skill, args, self.result)
         return self.history[-1]
 
+    async def skill_settled(self, name: str, args: dict[str, Any], tries: int = 3) -> SkillResult:
+        """A skill whose element may not be there yet (a pane still loading after a click): look again after a
+        short settle, up to ``tries`` times, before anything else is tried."""
+        res = await self.skill(name, args)
+        for _ in range(tries - 1):
+            if res.ok or not res.error.startswith("not_found"):
+                break
+            await asyncio.sleep(1.2)
+            await self.refresh()  # a re-opened surface re-reads the tree (a pane's content can lag behind its title)
+            res = await self.skill(name, args)
+        return res
+
+    @staticmethod
+    def ambiguous_choices(error: str) -> list[str]:
+        """The candidate descriptions an ambiguous refusal lists (``role "label" in parent``)."""
+        body = error.split(":", 1)[1] if ":" in error else error
+        body = body.split("; name one exactly")[0]
+        body = re.sub(r"^\s*\d+ elements match '[^']*':\s*", "", body)
+        return [c.strip() for c in body.split("; ") if '"' in c]
+
+    def by_context(self, choices: list[str], hint: str, label: str) -> str | None:
+        """Duplicates: the one whose group (the part of its context after the window) names the words the request
+        gives; None when that does not single one out (then the model or the user decides)."""
+        words = {w for w in re.findall(r"\w+", hint.casefold()) if len(w) > 2} - {w for w in re.findall(r"\w+", label.casefold())}
+        if not words:
+            return None
+        scored = []
+        for c in choices:
+            ctx = c.split(" in ", 1)[1] if " in " in c else ""
+            group = ctx.split(" · ", 1)[1] if " · " in ctx else ctx
+            head = " ".join(group.split()[:3]).casefold()
+            scored.append((sum(w in head for w in words), c))
+        scored.sort(key=lambda x: -x[0])
+        if scored and scored[0][0] > 0 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
+            return scored[0][1]
+        return None
+
+    def plan_covers(self, problem: str) -> bool:
+        """A postcondition problem that only says the goal's wording maps to no skill kind, while the voice plan's
+        own step of that kind verified (the plan is the goal's postcondition: every step settled on a receipt)."""
+        done = [s.type for s, r in zip(self.plan_steps, self.reports) if r.ok and r.verified]
+        if len(done) != len(self.plan_steps) or not done:
+            return False
+        if problem.startswith("the goal's change could not be identified"):
+            return True
+        if problem == "no setting change is verified":
+            return any(t in ("toggle", "set_value", "select") for t in done)
+        return False
+
+    def _unmet(self, intents: list[Any], facts: Any) -> list[str]:
+        problems = super()._unmet(intents, facts)
+        kept = [p for p in problems if not self.plan_covers(p)]
+        if len(kept) != len(problems):
+            self.trace.write("voice_postcondition", covered=[p for p in problems if p not in kept])
+        return kept
+
     def mark_verified(self, name: str, args: dict[str, Any], evidence: str, texts: list[str] | None = None) -> None:
         """A macro step that verified counts like a verified skill for the finish rule."""
         res = SkillResult(name, args, ok=True, verified=True, evidence=evidence)
@@ -264,6 +321,9 @@ class VoiceSession(SkillsSession):
         if not surface:
             surface = next((str(w["surface"]) for w in wins if w.get("active") and w.get("surface")
                             and str(w.get("title")) not in ("Taskbar", "Program Manager")), "")
+        if not surface and not wins and self._last_receipt is not None:
+            # macOS receipts list no windows: re-open the surface the last receipt came from
+            surface = str(getattr(self._last_receipt, "surface", "") or "")
         if surface:
             try:
                 await self.call("open", {"destination": surface}, skill="voice")
@@ -314,6 +374,7 @@ class VoiceSession(SkillsSession):
         rep = StepReport(step.record())
         started = time.monotonic()
         calls_before = self.model_calls
+        pending_before = set(self.pending)
         try:
             handler = getattr(self, f"do_{step.type}", None)
             if handler is None:
@@ -322,6 +383,11 @@ class VoiceSession(SkillsSession):
                 await handler(step, rep)
         except MacroStop as exc:
             rep.ok, rep.error = False, f"stopped: {exc}"
+        if rep.ok and rep.verified:
+            # the navigation inside a step (a pane click that was already showing) is settled by the step's own
+            # verified result; it is not a change still waiting for verification
+            for key in set(self.pending) - pending_before:
+                self.pending.pop(key, None)
         rep.model_calls = self.model_calls - calls_before
         rep.seconds = round(time.monotonic() - started, 2)
         self.trace.write("voice_step", **asdict(rep))
@@ -349,10 +415,17 @@ class VoiceSession(SkillsSession):
                 if res.ok and res.verified:
                     self.settle(rep, res, "memory")
                     return res
-        res = await self.skill(name, args)
+        res = await self.skill_settled(name, args)
         if res.ok and res.verified:
             self.settle(rep, res, "rule" if name in ("click", "toggle", "select_option", "type_into") else "skill")
             return res
+        if not res.ok and res.error.startswith("ambiguous"):
+            choice = self.by_context(self.ambiguous_choices(res.error), str(step.args.get("hint") or self.request), want)
+            if choice:
+                res = await self.skill(name, {**args, label_key: choice})
+                if res.ok:
+                    self.settle(rep, res, "rule")
+                    return res
         if not res.ok and (res.error.startswith(("not_found", "ambiguous")) or "not found" in res.error):
             cands = await self.candidates(want)
             pick = await self.model_pick(step, want, cands)
@@ -547,7 +620,7 @@ class VoiceSession(SkillsSession):
         rep.path = "rule"
         if not value:
             value = await self.model_answer(self.request if kind in ("temperature", "price", "amount", "definition",
-                                                                     "translation") else kind, text)
+                                                                     "translation", "question") else kind, text)
             rep.path = "model_read"
         if value and value.casefold() in text.casefold():
             rep.ok = rep.verified = True
@@ -608,17 +681,21 @@ class VoiceSession(SkillsSession):
         if self.platform_key() == "windows":
             for name, args in (("open_app", {"app": "Settings", "window": None}), ("click", {"target": "Personalization"}),
                                ("click", {"target": "Colors"})):
-                res = await self.skill(name, args)
+                res = await self.skill_settled(name, args)
                 if not res.ok:
                     self.settle(rep, res, "skill")
                     return
-            res = await self.skill("select_option", {"target": "Choose your mode", "value": mode})
+            res = await self.skill_settled("select_option", {"target": "Choose your mode", "value": mode})
         else:
             res = await self.skill("open_app", {"app": "System Settings", "window": None})
             if res.ok:
-                res = await self.skill("click", {"target": "Appearance"})
+                res = await self.skill_settled("click", {"target": "Appearance"})
             if res.ok:
-                res = await self.skill("click", {"target": mode})
+                res = await self.skill_settled("click", {"target": mode}, tries=4)
+                if not res.ok and res.error.startswith("ambiguous"):
+                    choice = self.by_context(self.ambiguous_choices(res.error), "appearance", mode)
+                    if choice:
+                        res = await self.skill("click", {"target": choice})
         self.settle(rep, res, "skill")
 
     async def do_set_value(self, step: Step, rep: StepReport) -> None:
@@ -632,11 +709,11 @@ class VoiceSession(SkillsSession):
                 path = (("open_app", {"app": "System Settings", "window": None}), ("click", {"target": "Sound"}))
                 target = "Output volume"
             for name, args in path:
-                res = await self.skill(name, args)
+                res = await self.skill_settled(name, args)
                 if not res.ok:
                     self.settle(rep, res, "skill")
                     return
-            res = await self.skill("select_option", {"target": target, "value": str(value)})
+            res = await self.skill_settled("select_option", {"target": target, "value": str(value)}, tries=4)
             self.settle(rep, res, "skill")
             return
         if value is None:
@@ -748,6 +825,7 @@ class VoiceSession(SkillsSession):
                 if not (rep.ok and rep.verified):
                     return await self.hand_over(result, f"step {step.label()} did not settle: {rep.error or 'unverified'}")
             payload = {"status": "answered", "answer": self.answer} if self.answer else {"status": "completed", "answer": None}
+            self.plan_steps = list(steps)
             status = await self._finish(payload, result)
             if status == "done":
                 result.outcome = "done"

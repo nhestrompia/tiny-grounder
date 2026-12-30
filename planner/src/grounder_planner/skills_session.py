@@ -800,6 +800,9 @@ class SkillsSession(PlannerSession):
             return "stopped"
         return "ok"
 
+    def _unmet(self, intents: list[Any], facts: Facts) -> list[str]:
+        return unmet(intents, facts)
+
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
         status = args["status"]
         evidence = [t for r in self.history for t in r.texts]
@@ -831,7 +834,7 @@ class SkillsSession(PlannerSession):
                 why = "no skill result is verified yet"
             if not why:
                 # the goal-derived postcondition: every intent met by a verified change of its kind, on its target
-                problems = unmet(intents, await self.facts(intents))
+                problems = self._unmet(intents, await self.facts(intents))
                 self.trace.write("postcondition", intents=[i.label() for i in intents], unmet=problems)
                 why = "; ".join(problems)
             payload = {"completed": True}
