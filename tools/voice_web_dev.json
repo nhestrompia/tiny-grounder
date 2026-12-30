@@ -9,7 +9,7 @@
   {"id": "wd-watch", "platform": "win", "family": "web_first_result", "request": "watch a video on youtube about folding a paper crane", "title_check": "^(?!folding a paper crane - youtube).*youtube"},
   {"id": "wd-fact-height", "platform": "win", "family": "web_fact", "request": "how tall is mount kilimanjaro", "answer_check": "5[ ,.]?89\\d|19[ ,.]?3\\d\\d"},
   {"id": "wd-fact-capital", "platform": "win", "family": "web_fact", "request": "which city is the capital of mongolia", "answer_check": "ulaanbaatar|ulan bator"},
-  {"id": "wd-define", "platform": "win", "family": "web_define", "request": "define the word petrichor", "title_check": "petrichor"},
+  {"id": "wd-define", "platform": "win", "family": "web_define", "request": "define the word petrichor", "title_check": "petrichor", "answer_check": "\\w{3,}.*\\w{3,}"},
   {"id": "wd-map", "platform": "win", "family": "web_place", "request": "show me lake bled on a map", "title_check": "bled"}
  ]
 }

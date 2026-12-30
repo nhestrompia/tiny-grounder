@@ -1208,6 +1208,115 @@ def test_a_navigation_landing_that_shows_the_query_is_the_change() -> None:
     assert s._unmet([], vs.Facts(steps=[])) == []
 
 
+def test_a_domain_query_matches_the_sites_name_and_a_question_is_not_finished_by_a_landing() -> None:
+    assert vs.title_shows_query("Gitea · Self-hosted Git", {"query": "gitea.io"})
+    assert not vs.title_shows_query("Example Domain", {"query": "gitea.io"})
+    s = make_session()
+    s.request = "how deep is lake baikal"
+    s.nav_landed = "front window title is now 'Lake Baikal - Wikipedia'"
+    assert s._unmet([], vs.Facts(steps=[]))  # a question needs its answer read, not the page
+
+
+def test_a_web_plan_reads_a_questions_answer_and_opens_the_first_result_to_play() -> None:
+    q = sp.to_steps([{"type": "open", "args": {"intent": "wiki", "query": "lake baikal"}}],
+                    "how deep is lake baikal", "windows")
+    assert [x.type for x in q] == ["open", "read"] and q[-1].args["question"] == "question"
+    w = sp.to_steps([{"type": "open", "args": {"intent": "weather", "query": "tromso"}}, {"type": "read", "args": {}}],
+                    "what's it doing outside in tromso", "windows")
+    assert w[-1].args["question"] == "temperature"
+    v = sp.to_steps([{"type": "open", "args": {"intent": "video", "query": "tying a bowline knot"}}],
+                    "watch a clip about tying a bowline knot", "windows")
+    assert [x.type for x in v] == ["open", "click"] and v[1].args.get("first_result")
+    found = sp.to_steps([{"type": "open", "args": {"intent": "video", "query": "tying a bowline knot"}}],
+                        "search youtube for tying a bowline knot", "windows")
+    assert [x.type for x in found] == ["open"]  # a search shows the results
+    p = sp.to_steps([{"type": "open", "args": {"intent": "music", "query": "sea shanties"}},
+                     {"type": "click", "args": {"target": "play button"}}], "play some sea shanties", "windows")
+    assert [x.type for x in p] == ["open", "click"] and p[1].args.get("first_result")
+    assert [x.type for x in sp.to_steps([{"type": "open", "args": {"intent": "site", "query": "gitea.io"}}],
+                                        "take me over to gitea.io", "windows")] == ["open"]
+
+
+def test_a_tree_of_an_earlier_page_is_stale() -> None:
+    def rec(tree: str, window: str) -> Any:
+        data = {"surface": {"id": "uia-1", "title": tree}, "windows": [{"surface": "uia-1", "title": window, "active": True}]}
+        return SimpleNamespace(data=data, payload=data, surface="uia-1", text="")
+    assert vs.stale_tree(rec("Old page - Edge", "New page - Edge"))
+    assert not vs.stale_tree(rec("Same - Edge", "Same\u200b - Edge".replace("\u200b", "\u200b")))
+    assert not vs.stale_tree(SimpleNamespace(data={"surface": {"title": "Notes"}}, surface="ax-notes", text=""))
+
+
+def test_refresh_redispatches_when_the_tree_is_stale(monkeypatch) -> None:
+    s = make_session()
+    old = {"surface": {"id": "uia-1", "title": "Old - Edge"}, "windows": [{"surface": "uia-1", "title": "New - Edge", "active": True}],
+           "other_controls": [{"ref": "u01:00x", "role": "textbox", "label": "Address and search bar"}]}
+    new = {**old, "surface": {"id": "uia-1", "title": "New - Edge"}}
+    seen: list = []
+    state = {"r": old}
+
+    async def fake_call(name, args, skill=""):
+        seen.append(name)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def fake_snap(**_):
+        s._last_receipt = SimpleNamespace(data=state["r"], payload=state["r"], surface="uia-1", text="", ok=True)
+        return s._last_receipt
+
+    async def fake_act(*actions):
+        seen.append([a.get("op") for a in actions])
+        state["r"] = new
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    monkeypatch.setattr(s, "call", fake_call)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(s, "act", fake_act)
+    r = asyncio.run(s.refresh())
+    assert ["focus", "key"] in seen and vs.tree_title(r) == "New - Edge"
+
+
+def test_a_consent_button_that_ignores_the_click_is_pressed_with_the_keyboard(monkeypatch) -> None:
+    s = make_session()
+    button = {"ref": "u01:053", "role": "button", "label": "Reject all"}
+    addr = {"ref": "u01:00x", "role": "textbox", "label": "Address and search bar"}
+    pages = [{"surface": {"title": "t"}, "other_controls": [addr, button]},  # the click did nothing
+             {"surface": {"title": "t"}, "other_controls": [addr]}]
+    acts: list = []
+
+    async def fake_act(*actions):
+        acts.append([a.get("op") for a in actions])
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def fake_snap(**_):
+        d = pages.pop(0) if len(pages) > 1 else pages[0]
+        s._last_receipt = SimpleNamespace(data=d, payload=d, surface="uia-1", text="", ok=True)
+        return s._last_receipt
+
+    async def no_sleep(_):
+        return None
+
+    s._last_receipt = SimpleNamespace(data=pages[0], payload=pages[0], surface="uia-1", text="", ok=True)
+    monkeypatch.setattr(s, "act", fake_act)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
+    asyncio.run(s.decline(button))
+    assert ["click"] in acts and ["focus", "key"] in acts and acts.index(["click"]) == 0
+    assert acts.count(["focus", "key"]) == 3  # rewalk, keys on the button, rewalk
+
+
+def test_a_recovery_never_quits_what_was_not_asked_or_accepts_cookies() -> None:
+    St = vs.Step
+    assert vs.unsafe_recovery(St("quit", {"app": "Microsoft Edge"}), "what's the forecast for tromso")
+    assert not vs.unsafe_recovery(St("quit", {"app": "Notes"}), "close notes then open music")
+    assert vs.unsafe_recovery(St("click", {"target": "Accept all"}), "show me lake ohrid on a map")
+    assert not vs.unsafe_recovery(St("click", {"target": "Reject all"}), "show me lake ohrid on a map")
+
+
+def test_a_fact_question_names_the_field_to_look_for() -> None:
+    assert vs.field_word("how tall is the matterhorn") == "Elevation"
+    assert vs.field_word("how deep is loch ness") == "depth"
+    assert vs.field_word("open my notes") == ""
+
+
 def test_first_result_skips_the_browser_and_page_navigation() -> None:
     data = {"navigation": [{"ref": "n1", "role": "link", "label": "Manage favorites now"},
                            {"ref": "n2", "role": "link", "label": "A long navigation link label"}],

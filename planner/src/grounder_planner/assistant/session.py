@@ -115,6 +115,56 @@ def same_place(label: str, place: str) -> bool:
     return bool(a) and a == b
 
 
+def _is_question(request: str) -> bool:
+    from .split import is_question
+    return is_question(request)
+
+
+def _play_target(target: str) -> bool:
+    from .split import PLAY_TARGET
+    return bool(PLAY_TARGET.search(target))
+
+
+QUIT_ASKED = re.compile(r"(?i)\b(?:quit|close|exit|shut|kill)\b")
+ACCEPT_ALL = re.compile(r"(?i)^(?:accept(?: all)?(?: cookies)?|allow all(?: cookies)?|agree|i agree|αποδοχή όλων|alle akzeptieren|"
+                        r"tout accepter|aceptar todo|accetta tutto)$")
+
+
+def unsafe_recovery(step: Step, request: str) -> str:
+    """Why a recovery step goes beyond the request ("" when it doesn't): it never quits or closes what the request
+    did not ask to, and never accepts tracking for the user (consent is declined, or the user is asked)."""
+    if step.type in ("quit", "close_tab") and not QUIT_ASKED.search(request or ""):
+        return f"the re-plan {step.type}s something the request did not ask to"
+    if step.type == "click" and ACCEPT_ALL.match(str(step.args.get("target") or "").strip()):
+        return "the re-plan accepts cookies for the user"
+    return ""
+
+
+# a consent page shown before the site itself ("Before you continue to ..."), in the languages a VM's region shows
+CONSENT_TITLE = re.compile(r"(?i)^(?:before you continue|πριν συνεχίσετε|bevor sie (?:zu \S+ )?weiter|avant d'accéder|"
+                           r"antes de (?:continuar|ir)|prima di continuare|voordat je verdergaat)")
+
+
+def tree_title(receipt: Receipt | None) -> str:
+    """The title of the window the receipt's tree was walked from (the window list's titles can be newer)."""
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    return str(surf.get("title") or "")
+
+
+def stale_tree(receipt: Receipt | None) -> bool:
+    """The receipt's tree is of an earlier page than the one its window now shows (a page that loaded after the
+    last dispatch: the server re-walks a window only after a dispatch)."""
+    tree = clean_title(tree_title(receipt)).strip()
+    if not tree:
+        return False
+    surf = str(getattr(receipt, "surface", "") or "")
+    for w in window_list(receipt):
+        if (str(w.get("surface") or "") == surf or (not surf and w.get("active"))) and w.get("title"):
+            return clean_title(str(w["title"])).strip() != tree
+    return False
+
+
 def clean_title(title: str) -> str:
     return title.replace("​", "")
 
@@ -150,7 +200,7 @@ def title_shows_query(title: str, args: dict[str, Any]) -> bool:
         words = query_words(str(args["site"]))
     if not words:
         return False
-    hits = sum(1 for w in words if w in t)
+    hits = sum(1 for w in words if w in t or ("." in w and w.split(".")[0] in t))
     return hits >= max(1, (len(words) + 1) // 2)
 
 
@@ -230,6 +280,20 @@ NUMBER_ASK = re.compile(r"(?i)\b(?:how (?:much|many|far|long|old|tall|big|hot|co
 TIME_ASK = re.compile(r"(?i)\b(?:what time|when (?:is|does|do|did|will)|sunrise|sunset|what year|what date)\b")
 GENERIC_VALUE = frozenset({"text", "link", "button", "page", "search", "results", "result", "image", "video", "menu",
                            "home", "none", "unknown", "n/a"})
+
+
+# the label a fact page (an infobox, a data table) gives the value a question asks for
+ASK_FIELD = ((re.compile(r"(?i)\bhow (?:tall|high)\b|\bheight\b|\belevation\b"), "Elevation"),
+             (re.compile(r"(?i)\bhow deep\b|\bdepth\b"), "depth"),
+             (re.compile(r"(?i)\bhow long\b|\blength\b"), "Length"),
+             (re.compile(r"(?i)\bhow (?:big|large)\b|\barea\b"), "Area"),
+             (re.compile(r"(?i)\bhow many people\b|\bpopulation\b"), "Population"),
+             (re.compile(r"(?i)\bhow old\b|\bwhen was \S+ born\b"), "Born"),
+             (re.compile(r"(?i)\bhow far\b|\bdistance\b"), "distance"))
+
+
+def field_word(request: str) -> str:
+    return next((word for pat, word in ASK_FIELD if pat.search(request or "")), "")
 
 
 def answer_problem(request: str, value: str, body: str, title: str) -> str:
@@ -441,6 +505,10 @@ class VoiceSession(SkillsSession):
         if steps and steps[0].type == failed.type and steps[0].args == failed.args:
             self.trace.write("voice_replan_same", step=failed.record())
             return [], "the re-plan repeats the failed step"
+        unsafe = next((why for st in steps if (why := unsafe_recovery(st, self.request))), "")
+        if unsafe:
+            self.trace.write("voice_replan_unsafe", reason=unsafe, steps=[x.record() for x in steps])
+            return [], unsafe
         self.trace.write("voice_replan", n=self.replans, failed=failed.record(), slots=data["steps"],
                          steps=[x.record() for x in steps])
         return steps, ""
@@ -451,9 +519,10 @@ class VoiceSession(SkillsSession):
 
     # navigation intents: showing the page is the request (the question intents are finished by their answer)
     NAV_INTENTS = ("site", "search", "wiki", "news", "place", "directions", "video", "music", "chart")
+    PLAY_INTENTS = ("video", "music")
 
     def _unmet(self, intents: list[Any], facts: Any) -> list[str]:  # type: ignore[override]
-        if not intents and self.nav_landed:
+        if not intents and self.nav_landed and not _is_question(self.request):
             # a navigation request has no goal-derived change: the verified landing on a page that shows the
             # query's words is that change
             self.trace.write("nav_landed_as_change", evidence=self.nav_landed)
@@ -710,6 +779,19 @@ class VoiceSession(SkillsSession):
                 await self.call("open", {"destination": surface}, skill="voice")
             except MacroStop:
                 pass
+        r = await self.snap(**({"budget": budget} if budget else {}))
+        if stale_tree(r):
+            self.trace.write("voice_stale_tree", tree=tree_title(r)[:120], window=active_title(r)[:120])
+            r = await self.rewalk(budget) or r
+        return r
+
+    async def rewalk(self, budget: int | None = None) -> Receipt | None:
+        """A fresh tree of the browser window even when its title did not change: the server walks a window again
+        only after a dispatch, and focusing the address field and leaving it (Escape) changes nothing on the page."""
+        addr = self.address_bar_ref()
+        if addr is None:
+            return None
+        await self.act({"op": "focus", "ref": addr}, {"op": "key", "chord": "ESCAPE"})
         return await self.snap(**({"budget": budget} if budget else {}))
 
     CONSENT = re.compile(r"(?i)^(?:reject all|reject the use of cookies|reject|decline(?: all)?|refuse all|i decline|"
@@ -721,10 +803,7 @@ class VoiceSession(SkillsSession):
             return receipt
         for e in elements_of(receipt):
             if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
-                await self.act({"op": "click", "ref": e["ref"]})
-                self.trace.write("voice_consent", label=elem_label(e))
-                await asyncio.sleep(1.0)
-                return await self.refresh(1500)
+                return await self.decline(e)
         if self.browsing and not self.consent_looked:
             # a consent dialog can sit outside the snapshot's budget: look for its decline button once
             self.consent_looked = True
@@ -734,11 +813,26 @@ class VoiceSession(SkillsSession):
                 return receipt
             for e in elements_of(found):
                 if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
-                    await self.act({"op": "click", "ref": e["ref"]})
-                    self.trace.write("voice_consent", label=elem_label(e), via="find")
-                    await asyncio.sleep(1.0)
-                    return await self.refresh(1500)
+                    return await self.decline(e, via="find")
         return receipt
+
+    async def decline(self, button: dict[str, Any], via: str = "snapshot") -> Receipt | None:
+        """Press a consent dialog's decline button; the dialog closes without a title change, so the tree is walked
+        again to see it gone. A form button that ignores the click is pressed with the keyboard (focus, Enter)."""
+        label = elem_label(button).strip()
+        self.trace.write("voice_consent", label=label, via=via)
+        await self.act({"op": "click", "ref": button["ref"]})
+        r: Receipt | None = None
+        for attempt in range(2):
+            await asyncio.sleep(2.0)
+            r = await self.rewalk(3000) or await self.refresh(3000)
+            still = next((e for e in elements_of(r) if e.get("ref") and elem_label(e).strip() == label
+                          and "button" in str(e.get("role") or "")), None) if r is not None else None
+            if still is None or attempt:
+                break
+            self.trace.write("voice_consent_keys", label=label)
+            await self.act({"op": "focus", "ref": still["ref"]}, {"op": "key", "chord": "RETURN"})
+        return r
 
     def signature(self) -> str:
         """The app and window context of a step, for step memory: the app (a macOS surface is the app, while its
@@ -1122,6 +1216,11 @@ class VoiceSession(SkillsSession):
             return
         strict = self.settings.strict or step.args.get("strict")
         expect = [e.casefold() for e in step.args.get("expect") or []]
+        if self.platform_key() == "windows" and str(step.args.get("address") or "").startswith("google.com/maps/search/"):
+            # Google's consent page before Maps takes no decline in some regions; Bing Maps shows a place without one
+            step = Step(step.type, {**step.args, "address": "bing.com/maps?q=" + step.args["address"].split("/search/", 1)[1],
+                                    "url": "bing.com/maps?q=" + step.args["address"].split("/search/", 1)[1]},
+                        source=step.source)
         if not strict:
             title = await self.navigate(step.args["address"], expect)
             rep.path = "url"
@@ -1142,6 +1241,16 @@ class VoiceSession(SkillsSession):
                 await asyncio.sleep(2.0)
                 await self.snap()
                 title = self.front_title()
+        if CONSENT_TITLE.search(title):
+            # a consent interstitial stands before the page: decline it, then the page loads
+            before = title
+            await self.dismiss_consent(await self.refresh(3000))
+            for _ in range(5):
+                await asyncio.sleep(1.2)
+                await self.snap()
+                title = self.front_title()
+                if title != before:
+                    break
         low = title.casefold()
         where = str(getattr(self, "last_address", "") or "")
         hit = [e for e in expect if e and e in low]
@@ -1150,7 +1259,9 @@ class VoiceSession(SkillsSession):
             rep.evidence = f"front window title is now {title!r}" + (f"; the address bar shows {where[:120]!r}" if where else "")
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
             self.last_expect = expect
-            if step.args.get("intent") in self.NAV_INTENTS and title_shows_query(title, step.args):
+            self.last_intent = str(step.args.get("intent") or "")
+            if step.args.get("intent") in self.NAV_INTENTS and step.args.get("intent") not in self.PLAY_INTENTS \
+                    and title_shows_query(title, step.args):
                 self.nav_landed = rep.evidence
         else:
             rep.ok = bool(title)
@@ -1159,7 +1270,8 @@ class VoiceSession(SkillsSession):
     # -- web follow-ups
 
     async def do_click(self, step: Step, rep: StepReport) -> None:
-        if step.args.get("first_result"):
+        if step.args.get("first_result") or (getattr(self, "last_intent", "") in self.PLAY_INTENTS
+                                             and _play_target(str(step.args.get("target") or ""))):
             await self.click_first_result(rep)
             return
         await self.resolve_or_pick(rep, step, "click", {"target": step.args["target"]}, "target", "control")
@@ -1188,16 +1300,22 @@ class VoiceSession(SkillsSession):
             return
         target = links[0]
         await self.act({"op": "click", "ref": target["ref"]})
-        for _ in range(6):
+        for i in range(8):
             await asyncio.sleep(1.2)
             await self.snap()
             if self.front_title() != before:
                 break
+            if i == 2:
+                # a link that ignores the click is followed with the keyboard (focus, Enter)
+                self.trace.write("voice_first_result_keys", label=elem_label(target)[:80])
+                await self.act({"op": "focus", "ref": target["ref"]}, {"op": "key", "chord": "RETURN"})
         title = self.front_title()
         if title != before and not PLACEHOLDER_TITLE.match(title):
             rep.ok = rep.verified = True
             rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}"
             self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
+            if not _is_question(self.request):
+                self.nav_landed = rep.evidence
         else:
             rep.error = "clicking the first result changed nothing"
 
@@ -1207,15 +1325,17 @@ class VoiceSession(SkillsSession):
         kind = step.args.get("question") or ""
         r = await self.dismiss_consent(await self.refresh(3000))
         title = self.front_title()
-        body = main_text(r)
-        for word in query_words(self.request)[:2]:
+        found: list[str] = []
+        for word in ([field_word(self.request)] if field_word(self.request) else []) + query_words(self.request)[:2]:
             try:
                 got = await self.call("find", {"text": word, "k": 8}, skill="voice")
             except MacroStop:
                 got = None
             if got is not None and got.ok:
-                body += "\n" + "\n".join(str(m.get("text") or elem_label(m)) for m in ((got.data or {}).get("matches") or [])
-                                         if isinstance(m, dict))
+                found.extend(str(m.get("text") or elem_label(m)) for m in ((got.data or {}).get("matches") or [])
+                             if isinstance(m, dict))
+        # the matches near the asked field and the query's words first: the model reads a bounded prefix
+        body = "\n".join(found + [main_text(r)])
         value = extract_answer(kind, body, step)
         rep.path = "rule"
         if not value:
@@ -1223,6 +1343,13 @@ class VoiceSession(SkillsSession):
                                                                      "translation", "question") else kind, body)
             rep.path = "model_read"
         problem = answer_problem(self.request, value, body, title)
+        if not problem and kind == "temperature" and not TEMP.search(value):
+            # a weather answer carries the temperature: the page's own, else the answer is not one
+            m = TEMP.search(body)
+            if m:
+                value = f"{value}, {m.group(1)}°{m.group(2) or ''}"
+            else:
+                problem = f"{value!r} has no temperature"
         if not problem:
             rep.ok = rep.verified = True
             rep.evidence = value

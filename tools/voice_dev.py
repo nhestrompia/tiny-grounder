@@ -217,7 +217,7 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         started = time.time()
         with open(out / f"{t['id']}.out", "w") as fh:
             subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", str(REPO / "planner/.venv/bin/grounder-planner"), "run",
-                            "--config", config, "--platform", "desktop", "--goal", f"Goal: {t['request']}",
+                            "--config", config, "--platform", "windows" if kind == "win" else "desktop", "--goal", f"Goal: {t['request']}",
                             "--server-command", server, "--trace", str(trace), "--result-json", str(res),
                             "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT)
         row["wall"] = round(time.time() - started, 1)
@@ -233,6 +233,8 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
     voice = d.get("voice") if isinstance(d.get("voice"), dict) else {}
     paths = [s.get("path") for s in voice.get("steps", []) if isinstance(s, dict)]
     answer = d.get("answer")
+    if isinstance(answer, str) and answer.strip():
+        answer = {"answered": answer}  # the result's answer is the answered value itself
     row.update(claimed=isinstance(answer, dict) and bool(answer.get("completed") or answer.get("answered")),
                answer=answer, model_calls=voice.get("model_calls"), plan=voice.get("plan_path"), source=voice.get("plan_source"), replans=voice.get("replans"), paths=paths,
                compiled=bool(voice.get("plan_path")) and "planner" not in paths,

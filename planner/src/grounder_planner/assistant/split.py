@@ -275,9 +275,10 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         if kind == "read" and prev_web:
             if not any(s.type == "read" for s in out):
                 intent = next(s.args["intent"] for s in out if s.type == "open" and "intent" in s.args)
-                out.append(Step("read", {"question": "question", "intent": intent}, source="split"))
+                out.append(Step("read", {"question": READ_KIND.get(intent, "question"), "intent": intent}, source="split"))
             continue  # the template already reads the answer back
-        if kind == "click" and _words(a.get("target") or "") == "first result":
+        if kind == "click" and (_words(a.get("target") or "") == "first result"
+                                or (_last_web_intent(out) in ("video", "music") and PLAY_TARGET.search(a.get("target") or ""))):
             if not any(s.type == "click" and s.args.get("first_result") for s in out):
                 out.append(Step("click", {"target": "first result", "first_result": True}, source="split"))
             continue
@@ -336,6 +337,41 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
             out.append(Step(kind, dict(a), source="split"))  # null place/app/field is meaningful (the compiler's form)
         else:
             out.append(Step(kind, {k: v for k, v in a.items() if v is not None}, source="split"))
+    return complete_web(out, request)
+
+
+# the answer kind a read after a web open of the intent copies (the extractors' kinds); else a free question
+READ_KIND = {"weather": "temperature", "convert": "amount", "price": "price", "define": "definition",
+             "translate": "translation"}
+# a request that asks something: its answer is read back, a landing alone never finishes it
+QUESTION = re.compile(r"^\s*(?:what|what's|whats|which|who|whom|whose|where|when|how|tell me|find out)\b|\?\s*$", re.I)
+# a request to play or watch something (not to search for it): the first result is opened
+WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to)\b", re.I)
+# a click a model writes for "play it" on a video or music results page: the first result
+PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
+
+
+def is_question(request: str) -> bool:
+    return bool(QUESTION.search(request or ""))
+
+
+def _last_web_intent(steps: list[Step]) -> str:
+    return next((str(s.args["intent"]) for s in reversed(steps) if s.type == "open" and "intent" in s.args), "")
+
+
+def complete_web(steps: list[Step], request: str) -> list[Step]:
+    """A web plan the request needs more of: a play/watch request opens the first result, and a question reads its
+    answer back (a landing on the page is not an answer)."""
+    intent = _last_web_intent(steps)
+    if not intent:
+        return steps
+    out = list(steps)
+    if intent in ("video", "music") and WATCH.search(request or "") \
+            and not any(s.type == "click" and s.args.get("first_result") for s in out):
+        at = max(i for i, s in enumerate(out) if s.type == "open" and "intent" in s.args) + 1
+        out.insert(at, Step("click", {"target": "first result", "first_result": True}, source="split"))
+    if intent not in ("video", "music") and is_question(request) and not any(s.type == "read" for s in out):
+        out.append(Step("read", {"question": READ_KIND.get(intent, "question"), "intent": intent}, source="split"))
     return out
 
 
@@ -425,4 +461,4 @@ def slot_of(step: Step) -> dict[str, Any]:
     return {"type": kind, "args": {k: a.get(k) for k in spec}}
 
 
-__all__ = ["FAST_SHAPES", "RECOVERY", "recovery_messages", "shape", "slot_of", "ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]
+__all__ = ["FAST_SHAPES", "complete_web", "is_question", "RECOVERY", "recovery_messages", "shape", "slot_of", "ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]
