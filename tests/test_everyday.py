@@ -246,3 +246,10 @@ def test_a_passing_attempt_stays_a_pass_even_with_a_retried_transport_blip(monke
 def test_report_counts_infra_records_as_invalid_not_fail():
     from everyday.report import outcome
     assert outcome({"success": False, "valid": False, "invalid_reason": "infra: scp: Connection closed"}) == "invalid"
+
+
+def test_runner_stops_when_the_vm_is_down_instead_of_writing_invalid_records():
+    from everyday import bench
+    assert bench.wait_reachable(object(), 0, sleep=lambda s: None, check=lambda h: False) is False
+    waits = []
+    assert bench.wait_reachable(object(), 5, sleep=waits.append, check=lambda h: True) is True and waits == []

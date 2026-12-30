@@ -332,6 +332,25 @@ def attempt_with_backoff(agent_spec: str, task: dict, host: Any, out: Path, log:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def vm_reachable(host: Any, timeout: float = 5.0) -> bool:
+    """A plain TCP connect to the VM's ssh port: tells a VM that is down from a flaky sshd."""
+    import socket
+    try:
+        with socket.create_connection((host.vm.host, int(getattr(host.vm, "port", 22) or 22)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def wait_reachable(host: Any, minutes: float, sleep=time.sleep, check=vm_reachable) -> bool:
+    end = time.time() + minutes * 60
+    while not check(host):
+        if time.time() >= end:
+            return False
+        sleep(30)
+    return True
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)
              and (not args.surface or t["surface"] == args.surface)]
@@ -360,6 +379,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             if used + args.reserve > args.budget:
                 print(f"== budget stop: ${used:.3f} spent, ${args.budget} budget (reserve ${args.reserve})", flush=True)
                 return 0
+        if not wait_reachable(host, args.unreachable_minutes):
+            # the VM is down, not flaky: stop (releasing the caller's locks) instead of writing INVALID records
+            print(f"== VM unreachable for {args.unreachable_minutes} min; stopping ({datetime.now():%H:%M})", flush=True)
+            return 3
         print(f"== {datetime.now():%H:%M:%S} [{i}/{len(tasks)}] {task['id']}: {task['request']}", flush=True)
         record = attempt_with_backoff(args.agent, task, host, out, log)
         if record is not None:
@@ -442,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--tasks", nargs="*")
     run.add_argument("--surface", choices=["desktop", "web"], help="only desktop or only web tasks")
     run.add_argument("--max-minutes", type=float, default=105)
+    run.add_argument("--unreachable-minutes", type=float, default=10,
+                     help="stop when the VM ssh port has not answered for this long")
     run.add_argument("--budget", type=float, default=0.0, help="stop before the summed cost_usd under --out would pass this")
     run.add_argument("--reserve", type=float, default=0.15, help="assumed worst cost of the next task")
     val = sub.add_parser("validate")
