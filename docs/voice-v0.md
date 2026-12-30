@@ -564,10 +564,107 @@ some of them after the rules or the splitter had planned them.
 
 The false success on Windows is a rule read of a wrong number on an exchange-rate page.
 
+## voice-v2: E4B first, a bounded recovery loop, executor fixes (frozen commit 46fce86a)
+
+**What changed** (commits ddeeecd4 and 46fce86a; the runs use `planner/configs/voice-v1.toml`, whose
+`voice_splitter = "grammar"` now selects the v2 path):
+- **E4B splits every request.** The rules keep only the parse shapes that were at least 98% exact (n ≥ 3) on the
+  step-split pilot's sets A, C and C_haiku (`tools/voice_rule_shapes.py`):
+  - open:convert+read 18/18, add_note 7/7, open_item 5/5, add_reminder 5/5, open+go_to 5/5, find_file 4/4,
+    open:site 4/4, open_folder 3/3, open:directions+read 3/3;
+  - dropped: setting 45/46, open 21/29, move 11/16, copy 7/15, go_to 0/16, read 0/12, and others.
+
+  The rules take over only when E4B abstains or returns an unusable split and they have a full parse
+  ("rules-fallback").
+- **Recovery.** A step that doesn't settle is re-planned by E4B under the same grammar. The input is:
+  - the request;
+  - the done steps with compact receipts;
+  - the failed step and its reason;
+  - the front window and up to 30 visible labels.
+
+  Limits and guards:
+  - at most 2 re-plans and 6 steps per request;
+  - `[]` asks the user;
+  - a re-plan that repeats the failed step is not taken;
+  - a re-plan that quits or closes something the request didn't ask for, or accepts cookies, is refused.
+
+  Learning stores only the final plan. The prompt has 5 recovery examples written from generic UI knowledge.
+- **Executor fixes:**
+  - A verified navigation landing whose title shows the query is the change, except for questions and play/watch
+    requests.
+  - The first result is a content link outside the page navigation and the browser's controls, verified by the
+    title changing.
+  - Answers come from the page's main text, with the matches near the asked field first (how tall → Elevation). The
+    answer must be of the asked value type, and a weather answer must carry a temperature. Otherwise the agent asks.
+  - "X in my documents" splits into the item and its folder, in the rules and in E4B's slots.
+- **Windows web fixes found by the dev check:**
+  - **Fresh trees after a load.** After a page loads, the grounder keeps the previous page's UIA tree until the next
+    dispatch: the window list's title is new, but the refs are old. `refresh()` sees that the tree's title differs
+    and re-walks (focus the address field, Escape). A declined consent dialog closes without a title change, so the
+    tree is always re-walked after it.
+  - **Keyboard fallback.** A consent or result button that ignores the click is pressed with the keyboard (focus,
+    Enter).
+  - **Questions read their answer.** A question always gets a read step; E4B often plans the open alone.
+  - **Play/watch requests** open the first result.
+  - **Bing Maps for Windows place requests.** Google's consent page on the Windows VM takes no decline, only "Accept
+    all".
+- **Harness fix:** `tools/voice_dev.py` ran Windows tasks with `--platform desktop`, so E4B was told macOS and the
+  keyboard fallback pressed CMD+L. The everyday bench was not affected.
+
+**Dev check (my own requests):**
+- Mac desktop: 20/20, 0 false successes. Splits: E4B 12, rules 8. Recovery was used on 1 request.
+- Windows web (`tools/voice_web_dev.json`, 10 requests Jaccard-checked against everyday): 7/10, 1 false success.
+  Splits: E4B 10/10. Recovery was used on 1 request.
+  - The false success was a weather answer without a temperature. It is fixed at 46fce86a but was not rerun.
+  - Still failing: a YouTube "watch" (the result link doesn't navigate, even with Enter) and a "define" (no
+    definition found in the page text, so the agent asks).
+
+**Everyday runs, post-hoc, frozen at 46fce86a.** The Mac run was stopped early under the stop-early rule, after 14
+tasks (5 against Haiku's 13). Windows web ran all 23 tasks.
+
+| set | tasks | voice-v2 pass | Haiku pass, same tasks | voice-v2 claimed-but-failed | Haiku claimed-but-failed | median wall (v2 / Haiku) | median tool calls (v2 / Haiku) | model calls (v2) / Haiku turns | E4B / rules / rules-fallback / ask / stop | recovery used (re-plans) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Mac desktop | 14 of 30 | 5 | 13 | 0 | 1 | 7.3 s / 17.3 s | 11.5 / 14 | 22 / 102 | 10 / 2 / 0 / 6 / 5 | 4 (7) |
+| Win web, product | 23 | 9 | 14 | 6 | 9 | 4.6 s / 12.8 s | 6 / 8 | 30 / 161 | 19 / 1 / 1 / 6 / 4 | 2 (3) |
+| Win settings (dev) | 4 | 0 | n/a | 0 | n/a | 12.9 s | n/a | 11 | 4 / 0 / 0 / 1 / 3 | 4 (7) |
+
+How to read the table:
+- "Claimed-but-failed" is a task that finished with a completed or answered result and failed the checker. It is
+  counted the same way for both agents, as in the voice-v1 table.
+- In the source column, E4B counts every request E4B planned, including those that then ended in an ask or a stop.
+- Win web went from 3/23 (cf41fde2) and 1/10 (voice-v1) to 9/23. Mac desktop is flat at 5/14 (voice-v1: 4/15).
+
+**Root causes of the remaining gap:**
+1. **Mac: E4B-first lost what the rules did well.**
+   - E4B dropped the location from file requests ("the draft file in my documents" became `item='draft'`).
+   - The skills reject E4B's move and open_item arguments as unsupported.
+   - The recovery then spends the call budget on find_file.
+
+   The rule shapes for rename and move were below 98% on the pilot sets, so they no longer run first. Their failures
+   here come from E4B's slot values, not from the rules.
+2. **Mac: requests with no step type.** Timer, alarm and calendar abstain and the agent asks (3 tasks). Haiku passes
+   all three.
+3. **Mac: reads and controls.**
+   - Weather and the tip question find no answer in Safari's page text.
+   - Volume and mute find no control (the known AX Sound-pane gap).
+4. **Windows web: what's left.**
+   - A chess move, a bookmark and a new tab: no step type, or a rule mis-parse.
+   - A crypto chart and an eBay search: wrong landing, claimed.
+   - A translation: the answer read failed.
+   - Three docs-site lookups (MDN, React stars, TSLA): reads.
+5. **Windows settings: selecting a Settings category never opens its page** ("'System' was selected but did not
+   open"). The window title stays "Settings", so the stale-tree check doesn't fire, and the re-plans repeat the same
+   go_to. Either the cached tree hides the navigation, or the selection alone doesn't navigate.
+
+**Memory** is unchanged from voice-v1 (E4B 5.8 GB RSS on the host).
+
 ## Known gaps
 
 - **voice-v1 (E4B splitter):** the splitter is rarely reached. Most losses are rule mis-parses that run first, and
   executor or done-rule failures after a correct plan (see the voice-v1 section).
+- **voice-v2 (E4B first, recovery):** Win web is at 9/23 against Haiku's 14/23. Mac desktop is at 5/14 against 13/14:
+  E4B's file-step slots, no timer, alarm or calendar steps, Safari reads. Windows Settings category navigation never
+  opens a page. See the voice-v2 section.
 - **Most desktop requests fall back to the E2B planner** (17/30 in the final Mac row at b87fa310). The step executor
   lacks working macros for search, rename and move on macOS.
 - **macOS System Settings controls can't be reached** through the grounder on macOS 26: a stale AX tree after a pane
