@@ -390,3 +390,19 @@ def test_to_browser_focuses_the_browser_when_the_taskbar_is_active(monkeypatch) 
     monkeypatch.setattr(s, "call", fake_call)
     assert asyncio.run(s.to_browser())
     assert opened == [("open", {"destination": "u02"})]
+
+
+def test_to_browser_opens_the_browser_surface_before_keyless_keys(monkeypatch) -> None:
+    s = make_session()
+    s._last_receipt = SimpleNamespace(data={"surface": {"title": "Start - Profile 1 - Microsoft Edge"}}, text="",
+                                      surface="uia-1")
+    opened: list = []
+
+    async def fake_call(tool, args, skill=""):
+        opened.append((tool, args))
+        return None
+
+    monkeypatch.setattr(s, "call", fake_call)
+    assert asyncio.run(s.to_browser())
+    assert opened == [("open", {"destination": "uia-1"})]
+    assert asyncio.run(s.to_browser()) and len(opened) == 1  # once per session

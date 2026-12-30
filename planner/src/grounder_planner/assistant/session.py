@@ -497,7 +497,17 @@ class VoiceSession(SkillsSession):
         self.browsing = True
         # the window that has focus, not the browser window's title (front_title() prefers that while browsing):
         # keys typed while the Taskbar is active go nowhere
-        if is_browser_title(clean_title(active_title(self._last_receipt))):
+        r = self._last_receipt
+        if is_browser_title(clean_title(active_title(r))) and getattr(self, "browser_opened", False):
+            return True
+        if not window_list(r) and r is not None and r.surface and is_browser_title(clean_title(active_title(r))):
+            # the receipt is the browser's own surface (no window list): open it, so keyless acts (CTRL+L) have a
+            # target when other surfaces (Program Manager, the Taskbar) are also open
+            try:
+                await self.call("open", {"destination": r.surface}, skill="voice")
+            except MacroStop:
+                return False
+            self.browser_opened = True
             return True
         w = self.browser_window()
         if w is None:
@@ -512,6 +522,7 @@ class VoiceSession(SkillsSession):
             await self.call("open", {"destination": w["surface"]}, skill="voice")
         except MacroStop:
             return False
+        self.browser_opened = True
         return True
 
     async def navigate(self, text: str, expect: list[str] | None = None) -> str:
