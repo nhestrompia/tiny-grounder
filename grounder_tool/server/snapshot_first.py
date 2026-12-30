@@ -1594,8 +1594,12 @@ class SnapshotOperationsMixin:
                 sibling = self._sibling_tool_action(action)
                 if sibling is not None:
                     return sibling
-            effective_action, action_notes = self._effective_action(action, platform=validated_platform)
-            clean, surface_id, revision = self._action_target(effective_action, platform=validated_platform)
+            if isinstance(action, dict) and "exact_label" in action:
+                effective_action, action_notes = action, []
+                clean, surface_id, revision = self._route_label_click(action, validated_platform)
+            else:
+                effective_action, action_notes = self._effective_action(action, platform=validated_platform)
+                clean, surface_id, revision = self._action_target(effective_action, platform=validated_platform)
             state = self.states.get(surface_id)
             if detail == "full" and state is not None and state.adapter == "uia":
                 clean["_include_uia_diagnostics"] = True

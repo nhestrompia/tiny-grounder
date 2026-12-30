@@ -899,8 +899,10 @@ def make_uia_cache_request(uia_defs: Any) -> Any:
 def serialize_cached_uia_tree(root: Any, uia_defs: Any, max_depth: int = 24) -> tuple[dict[str, Any], dict[str, Any]]:
     """Convert one cache-materialized UIA subtree and retain live element objects by extraction path."""
     elements_by_path: dict[str, Any] = {}
+    partial = False
 
     def visit(element: Any, depth: int, path: str) -> dict[str, Any]:
+        nonlocal partial
         node = shallow_cached_uia_element(element, uia_defs)
         elements_by_path[path] = element
         if depth < max_depth:
@@ -909,18 +911,29 @@ def serialize_cached_uia_tree(root: Any, uia_defs: Any, max_depth: int = 24) -> 
                 cached = element.GetCachedChildren()
                 count = int(cached.Length) if cached is not None else 0
             except Exception:
+                partial = True
                 cached = None
                 count = 0
             for index in range(count):
                 try:
                     child = cached.GetElement(index)
                 except Exception:
+                    partial = True
                     continue
-                children.append(visit(child, depth + 1, f"{path}.{index}"))
+                try:
+                    # Node IDs follow the serialized children, excluding failed siblings.
+                    children.append(visit(child, depth + 1, f"{path}.{len(children)}"))
+                except Exception:
+                    partial = True
             node["children"] = children
+        else:
+            partial = True
         return node
 
-    return visit(root, 0, "0"), elements_by_path
+    result = visit(root, 0, "0")
+    if partial:
+        result["_grounder_partial_tree"] = True
+    return result, elements_by_path
 
 
 def make_uia_element_cache_request(uia_defs: Any) -> Any:
@@ -990,6 +1003,7 @@ def serialize_uia_element_lazy(
         try:
             return el.BuildUpdatedCache(request)
         except Exception:
+            meta["truncated"] += 1
             return el
 
     def visit(el: Any, depth: int, path: str) -> dict[str, Any]:
@@ -1010,6 +1024,7 @@ def serialize_uia_element_lazy(
             try:
                 child = walker.GetFirstChildElement(cached)
             except Exception:
+                meta["truncated"] += 1
                 child = None
             while child is not None:
                 if cap is not None and index >= cap:
@@ -1021,19 +1036,21 @@ def serialize_uia_element_lazy(
                     truncated_here += 1
                     break
                 try:
-                    children.append(visit(child, depth + 1, f"{path}.{index}"))
+                    # Node IDs follow the serialized children, excluding failed siblings.
+                    children.append(visit(child, depth + 1, f"{path}.{len(children)}"))
                 except Exception:
-                    pass
+                    meta["truncated"] += 1
                 index += 1
                 try:
                     child = walker.GetNextSiblingElement(child)
                 except Exception:
+                    meta["truncated"] += 1
                     child = None
             if truncated_here:
                 meta["truncated"] += truncated_here
                 if cap is not None:
                     meta["capped_lists"] += 1
-        elif depth < max_depth and exhausted:
+        else:
             meta["truncated"] += 1
         node["children"] = children
         return node
@@ -1132,7 +1149,10 @@ def graft_open_popup_menus(root: dict[str, Any], elements_by_path: dict[str, Any
             element = iuia.iuia.ElementFromHandle(int(hwnd))
             sub_root, sub_by_path = serialize_uia_element_cached(element, max_depth=max_depth)
         except Exception:
+            root["_grounder_partial_tree"] = True
             continue
+        if sub_root.get("_grounder_partial_tree"):
+            root["_grounder_partial_tree"] = True
         if not _children(sub_root):
             # An empty popup tree carries no items; grafting the bare shell only confuses row collection.
             continue
@@ -1256,9 +1276,18 @@ def serialize_uia_element(info: Any, depth: int = 0, max_depth: int = 24) -> dic
     node = shallow_uia_element(info)
     if depth < max_depth:
         try:
-            node["children"] = [serialize_uia_element(child, depth + 1, max_depth) for child in info.children()]
+            for child in info.children():
+                try:
+                    serialized = serialize_uia_element(child, depth + 1, max_depth)
+                    node["children"].append(serialized)
+                    if serialized.get("_grounder_partial_tree"):
+                        node["_grounder_partial_tree"] = True
+                except Exception:
+                    node["_grounder_partial_tree"] = True
         except Exception:
-            pass
+            node["_grounder_partial_tree"] = True
+    else:
+        node["_grounder_partial_tree"] = True
     return node
 
 
@@ -1282,4 +1311,7 @@ def dump_focused_window() -> Page:
     if window is None:
         raise RuntimeError("no active UIA window")
     raw = {"window": serialize_uia_element(window.element_info), "title": window.window_text()}
-    return page_from_tree(raw, page_id="uia-active", site=window.window_text() or "windows")
+    page = page_from_tree(raw, page_id="uia-active", site=window.window_text() or "windows")
+    if raw["window"].get("_grounder_partial_tree"):
+        page._grounder_partial_tree = True
+    return page

@@ -278,6 +278,10 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
     }
     optional_keys = ("interpreted_as", "form", "selected", "missing", "clipboard", "surface_switch", "ends_with_newline", "line_count", "trailing_newline")
     keep_uia_fields = uia if uia is not None else desktop
+    if keep_uia_fields and "transferred" in data:
+        for key in ("transferred", "unverified", "destination"):
+            if key in data:
+                out[key] = data[key]
     if not desktop or keep_uia_fields:
         optional_keys += ("resolution",)
         # These action-loop diagnostics belong to the UIA receipt contract. macOS keeps the
@@ -286,7 +290,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
     for key in optional_keys:
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
-    if data.get("verified") is not None:
+    if data.get("verified") is not None and not (keep_uia_fields and "transferred" in data):
         out["verified"] = data["verified"]
         if data.get("context"):
             out["evidence"] = data["context"]
@@ -342,6 +346,8 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
         if post.get("canonical"):
             out["canonical"] = post["canonical"]
     out = _drop_empty(out)
+    if keep_uia_fields and "transferred" in data:
+        out["transferred"] = data["transferred"]
     if data.get("text") is not None:
         # An empty document is a successful read with an exact result.
         out["text"] = data["text"]

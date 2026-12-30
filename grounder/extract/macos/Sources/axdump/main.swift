@@ -807,6 +807,7 @@ struct Walker {
     /// element has been appended, later siblings/descendants cannot change its identity or resolution.
     var stopAfterElement: Int? = nil
     var windowElement: AXUIElement? = nil
+    var partialTree = false
 
     var done: Bool {
         elements.count >= opts.maxElements || Date() > deadline || stopAfterElement.map { elements.count > $0 } == true
@@ -862,8 +863,11 @@ struct Walker {
 
     mutating func visit(_ el: AXUIElement, parentRole: String?, groupTitle: String, siblings: [LabelledFrame], depth: Int,
                         inCollection: Bool = false, insideCard: Bool = false, radioGroup: String = "", activeRegion: Bool = false) {
-        if done || depth > opts.maxDepth { return }
         let key = AXKey(element: el)
+        if done || depth > opts.maxDepth {
+            if opts.action == nil && !visited.contains(key) { partialTree = true }
+            return
+        }
         guard visited.insert(key).inserted else { return }
         let attrs = attrsFor(el)
         let axRole = attrs.string(kAXRoleAttribute) ?? ""
@@ -960,7 +964,10 @@ struct Walker {
             }
             // Preorder ordinals are fixed at append time: once the referenced element is recorded there
             // is nothing left to learn from its descendants or later siblings for an action dispatch.
-            if done { return }
+            if done {
+                if opts.action == nil { partialTree = true }
+                return
+            }
         }
         if collectionRoles.contains(axRole), collectionContainers.count < 200 {
             collectionContainers.append((element: el, role: axRole))
@@ -975,6 +982,7 @@ struct Walker {
                 kids.append(row)
             }
             if explicitRows.count > opts.maxRows {
+                if opts.action == nil { partialTree = true }
                 let rowKeys = Set(explicitRows.map { AXKey(element: $0) })
                 let keptRows = Set(explicitRows.prefix(max(1, opts.maxRows)).map { AXKey(element: $0) })
                 kids = kids.filter { child in
@@ -3560,7 +3568,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     let size = [Int(windowFrame[2]), Int(windowFrame[3])]
     let dump = Dump(viewport: size, docSize: size, title: title, app: appName, document: documentLocation(window),
                     documentEdited: windowDocumentEdited(window), origin: [windowFrame[0], windowFrame[1]],
-                    elements: walker.elements, collections: collections)
+                    elements: walker.elements, collections: collections, partialTree: walker.partialTree ? true : nil)
     var output = RequestOutput(data: try encoder.encode(dump))
     output.cacheWalk = cache.store(
         pid: pid, requestedWindowTitle: opts.windowTitle, windowTitle: title,

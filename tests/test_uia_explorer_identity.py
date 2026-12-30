@@ -77,6 +77,17 @@ def harness(monkeypatch, pages):
 
     adapter.snapshot = snapshot
     monkeypatch.setattr(uia, "_window_handle", lambda _: 7)
+    monkeypatch.setattr(uia, "_explorer_local_transfer_path", lambda _: True)
+
+    def presence(paths):
+        if len(paths) == 1:
+            return {uia.normalize(paths[0]): True}
+        arrived = any(node.get("shell_path") == r"C:\files\destination\alpha.txt"
+                      for page in pages for node in page)
+        return {uia.normalize(path): (not arrived if i < len(paths) // 2 else arrived)
+                for i, path in enumerate(paths)}
+
+    monkeypatch.setattr(uia, "_explorer_transfer_presence", presence)
     monkeypatch.setattr(uia, "os", SimpleNamespace(path=SimpleNamespace(isdir=lambda path: path == r"C:\files\destination")))
     monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
     monkeypatch.setattr(uia, "explorer_shell_items", lambda _: [])
@@ -224,8 +235,8 @@ def test_inventory_does_not_prove_an_ambiguous_exact_display(names, query):
     assert RowIndex([row(query)]).match(query, NameInventory(names)) is None
 
 
-@pytest.mark.parametrize("known,expected", [(["alpha.txt"], ["alpha.txt"]), (["alpha.txt", "alpha.log"], [])])
-def test_paste_hidden_extension_verification_uses_complete_inventory(monkeypatch, known, expected):
+@pytest.mark.parametrize("known,expected", [(["alpha.txt"], []), (["alpha.txt", "alpha.log"], [])])
+def test_paste_hidden_extension_inventory_alone_cannot_prove_arrival(monkeypatch, known, expected):
     adapter, _, _ = harness(monkeypatch, [[row("alpha")]])
     adapter._select_files_by_name = lambda *args: {"selected": ["alpha.txt"], "missing": []}
     adapter._find_row_with_paging = lambda *args: ("row-0", {"row-0": (None, row("destination", "destination", r"C:\files\destination"))})
@@ -388,7 +399,7 @@ def test_transfer_requires_exact_selection_folder_and_foreground(monkeypatch, fa
     elif failure == "ok":
         result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
         assert result["verified"] == ["alpha.txt"]
-        assert events.count("snapshot") == 3  # source, destination lookup, post-paste
+        assert events.count("snapshot") == 2  # source and destination lookup; evidence needs no tree walk
     else:
         with pytest.raises(AdapterError) as err:
             adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", True)
@@ -488,11 +499,13 @@ def test_shell_transfer_binding_requires_one_view_and_fresh_selection(monkeypatc
         selections.append("read")
         return items
 
-    document = SimpleNamespace(SelectedItems=read_selection)
+    monkeypatch.setattr(uia, "_explorer_local_transfer_path", lambda _: True)
+    monkeypatch.setattr(uia, "_explorer_transfer_presence", lambda paths: {uia.normalize(p): True for p in paths})
+    document = SimpleNamespace(SelectedItems=read_selection, Folder=SimpleNamespace(Self=SimpleNamespace(Path=r"C:\source")))
     view = SimpleNamespace(HWND=7, Document=document)
     other = SimpleNamespace(HWND=8, Document=None)
     install_shell(monkeypatch, lambda: [other] + [view] * view_count)
-    monkeypatch.setattr(uia, "_shell_window_filesystem_path", lambda win: r"C:\source")
+    monkeypatch.setattr(uia.os.path, "isdir", lambda path: path == r"C:\source")
     if view_count != 1:
         assert uia._explorer_transfer_view(7, selection=True) is None
         assert not selections
@@ -623,3 +636,145 @@ def test_single_shallow_row_preserves_all_full_tree_collisions(label):
         expected = uia.augment_explorer_shell_item_names({"children": [tree_row]}, items)
         assert uia.augment_explorer_shell_item_names(live, items) == expected
         assert live == tree_row
+
+
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("case", ["noop", "collision", "delayed", "unavailable", "lost_evidence", "source_remains", "wrong_folder", "immediate", "late_collision", "source_lost"])
+def test_transfer_requires_observed_arrival_and_move_disappearance(monkeypatch, move, case):
+    adapter, _, events = harness(monkeypatch, [[row("alpha.txt", "alpha.txt")]])
+    adapter._select_files_by_name = lambda *a: {"selected": ["alpha.txt"], "missing": []}
+    adapter._find_row_with_paging = lambda *a: ("dest", {"dest": (None, row(
+        "destination", "destination", r"C:\files\destination"))})
+    keys, polls = [], []
+
+    def send(_, key):
+        keys.append(key)
+
+    def evidence(paths):
+        pasted = "^v" in keys
+        if case == "unavailable" or (case == "lost_evidence" and pasted):
+            return None
+        if pasted:
+            polls.append(True)
+        arrived = (case == "collision" or (case == "late_collision" and bool(keys))
+                   or (pasted and case in {"immediate", "source_remains", "wrong_folder"})
+                   or (pasted and case == "delayed" and len(polls) >= 3))
+        source_present = not (arrived and move and case != "source_remains" or case == "source_lost" and keys)
+        return {uia.normalize(paths[0]): source_present, uia.normalize(paths[1]): arrived}
+
+    original_view = uia._explorer_transfer_view
+    def view(handle, selection=False):
+        if "^v" in keys and case == "wrong_folder":
+            return r"C:\other\destination", []
+        return original_view(handle, selection=selection)
+
+    monkeypatch.setattr(uia, "_explorer_transfer_presence", evidence)
+    monkeypatch.setattr(uia, "_explorer_transfer_view", view)
+    monkeypatch.setattr(uia, "_send_key_sequence", send)
+    monkeypatch.setattr(uia.time, "monotonic", lambda: 0)  # iteration cap also bounds stalled clocks
+    if case in {"collision", "unavailable", "late_collision", "source_lost"}:
+        with pytest.raises(AdapterError, match="refused"):
+            adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", move)
+        assert "^v" not in keys
+        if case not in {"late_collision", "source_lost"}:
+            assert not keys
+    else:
+        result = adapter._transfer_files_to_folder(None, "s", ["alpha.txt"], "destination", move)
+        success = case in {"delayed", "immediate"} or (case == "source_remains" and not move)
+        assert result["verified"] == result["transferred"] == (["alpha.txt"] if success else [])
+        if not success:
+            assert result["unverified"] == ["alpha.txt"]
+        assert len(polls) <= 13
+        waits = events.count(("sleep", 0.5))
+        if case == "delayed":
+            assert waits == 2 and len(polls) == 3
+        elif case in {"immediate", "lost_evidence", "wrong_folder"}:
+            assert waits == 0
+        elif case == "noop" or (case == "source_remains" and move):
+            assert waits == 12
+    assert "snapshot" not in events
+
+
+@pytest.mark.parametrize("blocked", ["unc", "mapped", "junction", "symlink", "denied"])
+def test_transfer_presence_never_treats_unavailable_or_remote_as_absent(monkeypatch, blocked):
+    import stat
+
+    monkeypatch.setattr(uia, "_explorer_local_transfer_path", lambda path: blocked not in {"unc", "mapped"})
+    calls = []
+    def lstat(path):
+        calls.append(path)
+        if blocked == "denied":
+            raise PermissionError(path)
+        return SimpleNamespace(st_mode=stat.S_IFLNK if blocked == "symlink" else stat.S_IFDIR,
+                               st_file_attributes=0x400 if blocked == "junction" else 0)
+
+    monkeypatch.setattr(uia.os, "lstat", lstat, raising=False)
+    assert uia._explorer_transfer_presence([r"C:\junction\destination\alpha.txt"]) is None
+    assert len(calls) == (0 if blocked in {"unc", "mapped"} else 1)
+
+
+def test_transfer_presence_fresh_exact_paths_and_missing_leaf(monkeypatch):
+    import stat
+
+    monkeypatch.setattr(uia, "_explorer_local_transfer_path", lambda path: True)
+    calls = []
+    present = set()
+    def lstat(path):
+        calls.append(path)
+        if path.endswith("alpha.txt") and path not in present:
+            raise FileNotFoundError(path)
+        return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0)
+
+    monkeypatch.setattr(uia.os, "lstat", lstat, raising=False)
+    path = r"C:\files\destination\alpha.txt"
+    assert uia._explorer_transfer_presence([path]) == {uia.normalize(path): False}
+    present.add(path)
+    assert uia._explorer_transfer_presence([path]) == {uia.normalize(path): True}
+    assert calls.count(path) == 2
+
+
+@pytest.mark.parametrize("path,drive_type,expected", [
+    (r"C:\files", 3, True), (r"Z:\files", 4, False),
+    (r"\\host\share\files", 3, False), ("shell:Downloads", 3, False),
+])
+def test_local_transfer_drive_gate(monkeypatch, path, drive_type, expected):
+    calls = []
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(
+        GetDriveTypeW=lambda root: calls.append(root) or drive_type)), raising=False)
+    assert uia._explorer_local_transfer_path(path) is expected
+    assert bool(calls) is (len(path) > 2 and path[1] == ":")
+
+
+def test_transfer_view_rejects_remote_before_any_directory_probe(monkeypatch):
+    view = SimpleNamespace(Document=SimpleNamespace(Folder=SimpleNamespace(
+        Self=SimpleNamespace(Path=r"\\server\share\folder"))))
+    monkeypatch.setattr(uia, "_unique_shell_views", lambda: {7: view})
+    monkeypatch.setattr(uia.os.path, "isdir", lambda path: pytest.fail("remote isdir must not run"))
+    monkeypatch.setattr(uia.os, "lstat", lambda path: pytest.fail("remote lstat must not run"))
+    assert uia._explorer_transfer_view(7) is None
+
+
+def test_shell_folder_does_not_probe_an_unvalidated_second_path(monkeypatch):
+    observed = []
+    paths = iter([r"C:\source", r"\\other\folder"])
+
+    class Folder:
+        @property
+        def Path(self):
+            return next(paths)
+
+    view = SimpleNamespace(Document=SimpleNamespace(Folder=SimpleNamespace(Self=Folder())))
+    monkeypatch.setattr(uia, "_unique_shell_views", lambda: {7: view})
+    monkeypatch.setattr(uia, "_explorer_transfer_presence", lambda paths: {uia.normalize(p): True for p in paths})
+    monkeypatch.setattr(uia.os.path, "isdir", lambda path: observed.append(path) or True)
+    assert uia._explorer_transfer_view(7) == (r"C:\source", [])
+    assert observed == [r"C:\source"]
+
+
+@pytest.mark.parametrize("name", ["file.txt:stream", "file.txt.", "file.txt ", "..", r"..\other"])
+def test_transfer_refuses_windows_path_aliases_before_selection(name):
+    adapter = object.__new__(uia.UIAutomationAdapter)
+    adapter._select_files_by_name = lambda *_: pytest.fail("unexpected selection")
+    with pytest.raises(AdapterError) as error:
+        adapter._transfer_files_to_folder(None, "s", [name], "folder", False)
+    assert error.value.code == "invalid_argument"

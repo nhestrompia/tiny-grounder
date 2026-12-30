@@ -14,6 +14,7 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import QueryError, run_query, validate_query_plan
+from grounder_tool.query.schema import column_matches, column_specs
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
@@ -296,6 +297,39 @@ def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[
     return out
 
 
+def _predicate_text_column(collection: Collection, types: dict[str, str]) -> str | None:
+    """Only suggest substring filtering on a uniquely addressable text field."""
+    specs = column_specs(collection)
+    text = [spec for spec in specs if types.get(spec["id"]) == "string"]
+    names = [spec for spec in text if any(
+        canonical_label(spec[key]) in {"title", "name"} for key in ("id", "label")
+    )]
+    candidates = names or text
+    if len(candidates) != 1:
+        return None
+    column = candidates[0]["id"]
+    return column if len(column_matches(column, specs)[0]) == 1 else None
+
+
+def _predicate_template(request: QueryRequest, where: list[list[str]]) -> dict[str, Any]:
+    arguments = {
+        "surface": request.surface, "collection": request.collection,
+        "scope": request.scope, "sort": request.sort, "where": where,
+    }
+    for key in ("columns", "linked", "subgoal", "limit"):
+        value = getattr(request, key)
+        if value is not None and value != "":
+            arguments[key] = value
+    if request.max_pages_explicit:
+        arguments["max_pages"] = request.max_pages
+    if request.population_time_budget_seconds != DEFAULT_POPULATION_TIME_BUDGET_SECONDS:
+        arguments["population_time_budget_seconds"] = request.population_time_budget_seconds
+    return {
+        "tool": "read_rows", "arguments": arguments,
+        "note": "Only for a user-confirmed substring. Replace the placeholder and restart this search without a cursor.",
+    }
+
+
 def _ranked_search_evidence(
     data: dict[str, Any], page: Page, collection: Collection, request: QueryRequest,
 ) -> dict[str, Any] | None:
@@ -345,6 +379,16 @@ def _ranked_search_evidence(
         evidence["source_query"] = source_query
     if source_filter:
         evidence["source_filter"] = source_filter
+    if not request.where and not evidence["where"] and guarantee != "first_match":
+        column = _predicate_text_column(collection, data.get("column_types") or {})
+        if column:
+            where = [[column, "contains", "<user-confirmed substring>"]]
+            if guarantee == "sample_only":
+                evidence["predicate_template"] = _predicate_template(request, where)
+            elif coverage.get("native_sort"):
+                # The requested prefix is valid. Show how to narrow it without
+                # claiming the site enforced an unstated attribute.
+                evidence["where_example"] = where
     return evidence
 
 
@@ -368,6 +412,9 @@ def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: di
                 ranked["site_search_omitted"] = True
         if not coverage.get("definitive_for") or ranked["where"]:
             ranked["scope"] = "Site results only. Use where for required attributes."
+        for key in ("predicate_template", "where_example"):
+            if key in search:
+                ranked[key] = search[key]
         compact["ranked_search"] = ranked
         if isinstance(coverage.get("native_sort"), dict):
             # URL implementation details remain available with detail=full.

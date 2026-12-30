@@ -32,6 +32,21 @@ The wait samples the pinned surface and matches a case-sensitive substring withi
 
 A timeout stops the batch. Inspect `stopped_at` and the step error before continuing. Earlier actions may already have taken effect. Never replay a completed write to retry a read.
 
+## Click a known desktop control
+
+When the exact label is known, a batch can wait for and click a newly visible control without a separate discovery call.
+
+```json
+[
+  {"op": "wait", "text": "Show details", "timeout_ms": 3000},
+  {"op": "click", "exact_label": "Show details"}
+]
+```
+
+The click takes a fresh observation of the same desktop window. The label must match exactly, including case, and identify one visible, enabled control. The shortcut excludes file rows, editors and window chrome. A known partial tree, a duplicate label or a changed target stops the step. On Windows, a popup without a confirmed owner also blocks this shortcut. Inspect the returned recovery call and use a current ref if necessary. Normal action safety checks still apply.
+
 ## Select Explorer files
 
 Use full filenames, including extensions. A hidden extension requires a unique match in the folder listing or explicit row identity. If the selection reports missing files, check the folder and the exact names before retrying. An unresolved row may be ambiguous or outside the bounded scan.
+
+For `copy_files` and `move_files`, give a subfolder in the current folder on a fixed local drive. Existing destination names, ambiguous Explorer views and unverifiable paths stop the transfer. After paste, `transferred` lists newly observed paths. A move also requires the source path to disappear. This check does not compare contents. If `unverified` lists files, inspect both locations before taking further action. A batch stops before dependent input.

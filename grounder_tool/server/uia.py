@@ -4291,17 +4291,74 @@ def _shell_window_filesystem_path(shell_window: Any) -> str | None:
     return None
 
 
+def _explorer_local_transfer_path(path: str) -> bool:
+    """Only fixed local drives qualify for synchronous transfer evidence reads."""
+    drive, tail = ntpath.splitdrive(path)
+    if not re.fullmatch(r"[A-Za-z]:", drive) or not tail.startswith("\\"):
+        return False
+    try:
+        import ctypes
+
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 3  # DRIVE_FIXED
+    except Exception:
+        return False
+
+
+def _explorer_transfer_presence(paths: list[str]) -> dict[str, bool] | None:
+    """Fresh exact-path evidence; unknown/remote/reparse paths never mean absence.
+
+    Check ancestors without following reparse points before touching their children,
+    so a local junction cannot turn a cheap local poll into a network request.
+    """
+    import stat
+
+    if not all(_explorer_local_transfer_path(path) for path in paths):
+        return None
+    present: dict[str, bool] = {}
+    checked: dict[str, Any] = {}
+    try:
+        for path in paths:
+            drive, tail = ntpath.splitdrive(path)
+            parts = tail.strip("\\").split("\\")
+            current = drive + "\\"
+            for i, part in enumerate(parts):
+                current = ntpath.join(current, part)
+                key = normalize(current)
+                if key not in checked:
+                    try:
+                        checked[key] = os.lstat(current)
+                    except FileNotFoundError:
+                        checked[key] = None
+                info = checked[key]
+                if info is None:
+                    present[normalize(path)] = False
+                    break
+                if getattr(info, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(info.st_mode):
+                    return None
+                if i < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+                    return None
+            else:
+                present[normalize(path)] = True
+        return present
+    except (OSError, ValueError):
+        return None
+
+
 def _explorer_transfer_view(handle: int, *, selection: bool = False) -> tuple[str, list[str]] | None:
     """Read live folder/selection evidence from the single Shell view owning this HWND."""
     view = _unique_shell_views().get(handle)
     if view is None:
         return None
-    folder = _shell_window_filesystem_path(view)
-    if not folder:
-        return None
     try:
+        # Reject UNC, mapped network drives and virtual folders before isdir.
+        raw_folder = str(view.Document.Folder.Self.Path or "")
+        evidence = _explorer_transfer_presence([raw_folder])
+        if evidence is None or not evidence.get(normalize(raw_folder)):
+            return None
+        if not os.path.isdir(raw_folder):
+            return None
         paths = [str(item.Path) for item in view.Document.SelectedItems()] if selection else []
-        return folder, paths
+        return raw_folder, paths
     except Exception:
         return None
 
@@ -5620,6 +5677,9 @@ class UIAutomationAdapter(DesktopAdapter):
     def snapshot(self, surface: str) -> Page:
         canonical = surface
         extraction_notes: list[str] = []
+        partial_tree = False
+        unbound_popup = False
+        registry: list[dict[str, Any]] = []
         if surface in {"uia-active", "uia-focused"}:
             page = dump_focused_window()
         else:
@@ -5627,6 +5687,7 @@ class UIAutomationAdapter(DesktopAdapter):
             canonical = self.canonical_surface(surface)
 
             def walk() -> tuple[Any, dict[str, Any], Any]:
+                nonlocal partial_tree, unbound_popup
                 handle = _window_handle(window)
                 fat_lists = _fat_listview_hwnds(handle or 0)
                 if fat_lists:
@@ -5639,6 +5700,7 @@ class UIAutomationAdapter(DesktopAdapter):
                         fat_list_hwnds=fat_lists,
                     )
                     rows_note = "legacy list view rows are read directly and complete in the rows data"
+                    partial_tree = partial_tree or any(meta.get(key) for key in ("capped_lists", "deadline_exceeded", "truncated"))
                     if meta.get("capped_lists"):
                         extraction_notes.append(
                             f"large list view exposes only the first rows as clickable refs; {rows_note}"
@@ -5661,9 +5723,12 @@ class UIAutomationAdapter(DesktopAdapter):
 
                     grafted_popups = graft_open_popup_menus(node, by_path)
                     if grafted_popups:
+                        # Top-level popup discovery does not certify the menu's owner.
+                        unbound_popup = True
                         extraction_notes.append("an open menu is exposed as clickable refs at the end of the tree")
                 except Exception:
-                    pass
+                    partial_tree = True
+                partial_tree = partial_tree or bool(node.get("_grounder_partial_tree"))
                 populate_win32_visible_text_tree(node)
                 augment_explorer_shell_item_names(node, explorer_shell_items(window))
                 return node, by_path, {"window": node, "title": window.window_text()}
@@ -5684,13 +5749,13 @@ class UIAutomationAdapter(DesktopAdapter):
                 except Exception:
                     extraction["error"] = True
 
-            registry: list[dict[str, Any]] = []
             worker = _threading.Thread(target=run_walk, daemon=True)
             worker.start()
             worker.join(timeout=25.0)
             if "result" in extraction:
                 rawnode, elements_by_path, raw = extraction["result"]
             else:
+                partial_tree = True
                 extraction_notes.append("extraction timed out and was cut off; the control tree is unavailable for this surface")
                 handle = _window_handle(window)
                 empty_node = {
@@ -5747,6 +5812,10 @@ class UIAutomationAdapter(DesktopAdapter):
         for element in page.elements:
             if not element.node_id:
                 element.node_id = f"uia{element.id}"
+        if unbound_popup:
+            page._grounder_unbound_popup = True
+        if partial_tree:
+            page._grounder_partial_tree = True
         notes = list(extraction_notes)
         # Sparse-tree disclosure: a surface exposing almost no actionable structure is not going to
         # grow one by re-snapshotting. Saying so once keeps agents from re-snapshotting hopefully
@@ -6002,12 +6071,12 @@ class UIAutomationAdapter(DesktopAdapter):
             if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
                 raise AdapterError("invalid_argument", f"{op} requires names: a non-empty list of file names")
             if op == "select_files":
-                result = self._select_files_by_name(window, canonical, [str(n).strip() for n in names])
+                result = self._select_files_by_name(window, canonical, names)
             else:
-                destination = str(action.get("destination") or "").strip()
-                if not destination:
+                destination = str(action.get("destination") or "")
+                if not destination.strip():
                     raise AdapterError("invalid_argument", f"{op} requires destination: the target subfolder name")
-                result = self._transfer_files_to_folder(window, canonical, [str(n).strip() for n in names], destination, move=(op == "move_files"))
+                result = self._transfer_files_to_folder(window, canonical, names, destination, move=(op == "move_files"))
             before_page0 = self._last_pages.get(canonical)
             before0 = {"title": before_page0.title if before_page0 else window.window_text(), "url": before_page0.url if before_page0 else ""}
             receipt0 = {"before": before0, "after": dict(before0), "dispatched_at": time.time(), **result}
@@ -6311,8 +6380,10 @@ class UIAutomationAdapter(DesktopAdapter):
         Replaces the 30-50 call select-cut-navigate-paste-verify dance that dominates Explorer
         multi-file task cost. Anything not verifiable is reported in the receipt rather than
         silently dropped: files absent from the source folder abort before the clipboard is
-        touched; paste verification reads the destination listing after pasting."""
-        if any(ntpath.basename(name) != name or name in {"", ".", ".."} for name in [*names, destination]):
+        touched. Verification requires an absent-to-present destination path transition,
+        plus source disappearance for moves, using bounded fresh local filesystem reads."""
+        if any(not name or ntpath.basename(name) != name or ":" in name or name.endswith((".", " "))
+               for name in [*names, destination]):
             raise AdapterError("invalid_argument", "Explorer transfers require file and subfolder names")
         sel = self._select_files_by_name(window, canonical, names)
         if sel["missing"]:
@@ -6336,6 +6407,16 @@ class UIAutomationAdapter(DesktopAdapter):
             raise AdapterError("action_failed", "Explorer did not confirm the exact selected files before copy or cut")
         target = ntpath.join(source[0], destination)
         target_path = normalize(target)
+        source_paths = [ntpath.join(source[0], name) for name in names]
+        destination_paths = [ntpath.join(target, name) for name in names]
+        evidence_paths = source_paths + destination_paths
+        baseline = _explorer_transfer_presence(evidence_paths)
+        if baseline is None:
+            raise AdapterError("action_failed", "local transfer arrival evidence is unavailable; clipboard input was refused")
+        if any(baseline[normalize(path)] for path in destination_paths):
+            raise AdapterError("action_failed", "destination already contains a requested name; clipboard input was refused")
+        if not all(baseline[normalize(path)] for path in source_paths):
+            raise AdapterError("stale_ref", "source files disappeared before copy or cut")
         if not os.path.isdir(target):
             raise AdapterError("invalid_argument", "the Explorer destination must be an existing subfolder")
         send("^x" if move else "^c")
@@ -6376,38 +6457,42 @@ class UIAutomationAdapter(DesktopAdapter):
             return view is not None and normalize(view[0]) == target_path
 
         deadline = time.monotonic() + 4.0
-        while not at_destination():
-            if time.monotonic() >= deadline:
+        for attempt in range(41):
+            if at_destination():
+                break
+            if attempt == 40 or time.monotonic() >= deadline:
                 raise AdapterError("action_failed", "could not confirm the destination folder; paste was refused")
             time.sleep(0.1)
+        # Recheck absence immediately before paste as well as before clipboard preparation.
+        before_paste = _explorer_transfer_presence(evidence_paths)
+        if (before_paste is None or not all(before_paste[normalize(path)] for path in source_paths)
+                or any(before_paste[normalize(path)] for path in destination_paths) or not at_destination()):
+            raise AdapterError("action_failed", "destination arrival baseline changed; paste was refused")
         send("^v")
-        # Paste of small files is fast but not synchronous; poll the destination listing for the
-        # names so the receipt reports verification rather than hope.
+        # Check immediately: small local transfers often finish before the first read.
+        # Neither cached rows nor a pre-existing name proves a new arrival.
         verified: list[str] = []
         deadline = time.monotonic() + 6.0
-        while time.monotonic() < deadline:
-            time.sleep(0.5)
-            try:
-                self.snapshot(canonical)
-            except Exception:
-                continue
+        for attempt in range(13):
             if not at_destination():
+                verified = []
                 break
-            rows, _ = self._explorer_cached_rows(canonical)
-            # Explorer may still expose stale rows from the parent while
-            # its folder view is refreshing. Never verify those as arrivals.
-            viewport = RowIndex([node for _, node in rows if not node.get("shell_path")
-                                 or normalize(ntpath.dirname(node["shell_path"])) == target_path])
-            inventory = None
-            if any(viewport.match(name) is None for name in names):
-                inventory = NameInventory([item[1] for item in explorer_shell_items(window)])
-            verified = [name for name in names if viewport.match(name, inventory) is not None]
-            if len(verified) == len(names):
+            evidence = _explorer_transfer_presence(evidence_paths)
+            if evidence is None:
+                verified = []
                 break
+            if not at_destination():
+                verified = []
+                break
+            verified = [name for name, old, new in zip(names, source_paths, destination_paths)
+                        if evidence[normalize(new)] and (not move or not evidence[normalize(old)])]
+            if len(verified) == len(names) or attempt == 12 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
         unverified = [name for name in names if name not in verified]
         out = {
             "method": "select, " + ("cut" if move else "copy") + ", navigate, paste",
-            "transferred": sel["selected"],
+            "transferred": verified,
             "destination": destination,
             "verified": verified,
             "structure_mutating": True,

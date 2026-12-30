@@ -61,8 +61,8 @@ INSTRUCTIONS = (
 
 _OMITTED = object()
 DESKTOP_SHARED_INSTRUCTIONS = (
-    "Native desktop apps, not web pages. Call context(goal=<task goal>), then open({'app':'exact name'}); never pass a URL. Use current receipt or snapshot refs. Trust matching readback.value. Batch 1-16 steps per surface. A wait timeout stops the batch. Typing focuses the target. replace=true selects existing text. replace=false appends in document text areas. After Add/New or a focused transient editor, batch ref-less type {'op':'type','text':'name'}. Fill only next_call placeholders the goal needs. "
-    "Inline rename/edit by typing the item ref with submit=true; never click+Enter first. Preserve exact text/punctuation; if readback.value matches, stop. Commit single-line fields with Enter; never use Enter to exit multi-line notes—use the commit/details control or owning row. Never click blank space to exit. Commit editors/dialogs before done. Title fields edit existing items; use Add/New or menus to create. Open exact listed window targets; use exact menu paths when no reliable control ref exists. open({'app':'exact name'}) switches apps; one batch cannot mix surfaces. Screenshot only for visual layout/errors. Advertised drag/click_at coordinates require a fresh full-window screenshot; click_at only clicks. "
+    "Native desktop apps. Call context(goal=<task goal>), then open({'app':'exact name'}); never pass a URL. Use current refs. Batch 1-16 steps per surface. Wait timeouts stop the batch. replace=false appends in documents. After Add/New or a focused transient editor, batch ref-less type {'op':'type','text':'name'}. Fill only next_call placeholders the goal needs. "
+    "Inline rename/edit by typing the item ref with submit=true; never click+Enter first. Preserve exact text/punctuation; if readback.value matches, stop. Commit single-line fields with Enter; never use Enter to exit multi-line notes—use the commit/details control or owning row. Never click blank space to exit. Commit editors/dialogs before done. Title fields edit existing items; use Add/New or menus to create. Open exact listed windows. Use exact menu paths without a reliable ref. Screenshot only for visual layout/errors. After input, recapture the full window before coordinate drag/click_at. click_at only clicks. "
 )
 MACOS_DESKTOP_INSTRUCTIONS = DESKTOP_SHARED_INSTRUCTIONS + "\n" + (
     "macOS AX refs look ax-<app>:r<revision>:<node>; shortcuts use CMD. Use key amount for repeats. open names only an application or window target, never a file path or document. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]. In file panels use the receipt's next_call: normally CMD+SHIFT+G, then ref-less type the complete path with submit=true. document=backing file; Cmd+S is enough. Format > Make Plain Text renames to .txt; restore a required .rtf name afterward. Copy/paste across apps with CMD+C/CMD+V; never retype copied content. Finish with done."
@@ -80,9 +80,10 @@ ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 DESKTOP_ACTION_DESCRIPTION = (
-    "Run one action or 1-16 steps. Stop on failure. Typing focuses its target. replace=true selects all. "
+    '1-16 steps. Stop on failure. Unique button {"op":"click","exact_label":"Save"}. '
+    'Guard with {"op":"wait","text":"Ready"}. Typing focuses its target. replace=true selects all. '
     'actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. '
-    "Use actions alone for a batch. Optional last step: snapshot, find(text), screenshot or ocr."
+    "Batch via actions alone. Last step may be snapshot, find(text), screenshot or ocr."
 )
 MACOS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION
 MIXED_ACTION_DESCRIPTION = (
@@ -116,7 +117,7 @@ OCR_DESCRIPTION = "Read macOS desktop text lines with native OCR. Boxes/centers 
 WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Native desktop windows, not web pages. Start with snapshot; act on elements by ref, never coordinates. "
     'UIA JSON then lines: ref role "label"; OCR: "text" @x,y. '
-    "Batch up to 16 related actions in one act call; batch stops at failure. "
+    "Batch up to 16 actions. Click by ref or unique exact_label. Stop on failure. "
     "Completed act receipts include the resulting state; trust them, and screenshot only when a target has no UIA ref. "
     "Typing needs no ref when the target has no element: type without ref types into whatever has focus — "
     "grids, canvases, cell editors — and one type op enters the whole text, never per-character key chords. "
@@ -204,8 +205,8 @@ def desktop_instructions_for(platform: str | None) -> str:
 
 
 MIXED_WEB_INSTRUCTIONS = (
-    "Web: Start with snapshot. Prefer visible links. Use receipt refs, fields, first_rows and next. Refresh only stale refs or missing data. "
-    "find(text) searches controls, navigation and rows. Prefer next_call. Use read_rows or a read-only SELECT. For all rows use scope='traverse' and resume with coverage_guidance.next_call. Rank with sort and limit. "
+    "Web: Start with snapshot. Prefer visible links and receipt refs. Refresh stale refs or missing data. "
+    "Use find(text), next_call, read_rows or a read-only SELECT. For all rows use scope='traverse' and resume with coverage_guidance.next_call. Rank with sort and limit. "
     "For display goals finish after navigation. For answers use done with result={\"answered\": value}."
 )
 MIXED_MACOS_DESKTOP_INSTRUCTIONS = (
@@ -225,9 +226,9 @@ def mixed_instructions_for(platform: str | None) -> str:
     desktop_ref = "uia-h<handle>:r<revision>:<node>" if windows else "ax-<app>:r<revision>:<node>"
     web_only_ops = "fill/back/hover"
     routing = (
-        "Platform routing: refs choose their surface and one batch cannot mix surfaces; web refs look web-1:r2:n5, desktop refs look "
-        f"{desktop_ref}. For other calls pass platform='web' or platform='desktop'; else one active or last open/act/snapshot surface wins, then the default platform. "
-        f"{web_only_ops}, open.view, read_rows.linked and run are web-only; context_menu/adjust/expand/menu/click_at/drag/OCR are desktop-only where advertised.\n"
+        "Platform routing: refs pin one batch surface. Web web-1:r2:n5, desktop "
+        f"{desktop_ref}. Pass platform='web' or platform='desktop'. Fallback order is active, last open/act/snapshot, default. "
+        f"{web_only_ops}, open.view, read_rows.linked and run are web-only. Desktop clicks take a ref or unique exact_label.\n"
     )
     desktop = MIXED_WINDOWS_DESKTOP_INSTRUCTIONS if windows else MIXED_MACOS_DESKTOP_INSTRUCTIONS
     return routing + MIXED_WEB_INSTRUCTIONS + "\n" + desktop
@@ -1002,6 +1003,8 @@ def build_mcp(
                     operations,
                     uia_grid=any(getattr(adapter, "name", "") == "uia" for adapter in core.adapters.values()),
                 )
+                if desktop_enabled and "click" in operations:
+                    single["properties"]["exact_label"] = {"type": "string"}
                 if desktop_platform == "macos" and "key" in operations:
                     amount = copy.deepcopy(single["properties"].get("amount") or ACTION_PROPERTIES["amount"])
                     amount["description"] = "desktop adjust delta (-50..50 except 0) or key repeat count (1-100)"

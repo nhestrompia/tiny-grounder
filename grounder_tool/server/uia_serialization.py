@@ -292,6 +292,14 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
 def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str, Any]:
     """Remove repeated UIA act facts whose source fields are already present in the receipt."""
     out = dict(data)
+    if "transferred" in out and out.get("verified") == out["transferred"]:
+        out.pop("verified", None)
+    steps = out.get("steps")
+    if out.get("unverified") or (isinstance(steps, list) and any(
+        isinstance(step, dict) and step.get("unverified") for step in steps
+    )):
+        out.pop("no_progress", None)
+        out.pop("next_call", None)
     # Row refs in act post-state were not used by the agent in the r74/r75 replay. Keep the
     # collection identity and count, and point back to the lossless read_rows surface instead.
     post_state = out.get("post_state")
@@ -404,6 +412,8 @@ def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str
                 compact_steps.append(step)
                 continue
             compact_step = dict(step)
+            if "transferred" in compact_step and compact_step.get("verified") == compact_step["transferred"]:
+                compact_step.pop("verified", None)
             if isinstance(compact_step.get("error"), dict):
                 compact_step["error"] = compact_desktop_error(compact_step["error"], uia=True)
             compact_steps.append(compact_step)

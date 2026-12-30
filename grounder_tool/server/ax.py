@@ -167,6 +167,11 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
 
 def _occlusion_recovery(detail: str, surface: str) -> dict[str, Any] | None:
     """Translate axdump's fixed refusal prefixes without interpreting window titles as calls."""
+    if detail.startswith("the referenced element is blocked by a modal sheet;"):
+        return {
+            "action": "inspect the modal sheet before interacting with the blocked control",
+            "next_call": {"tool": "snapshot", "arguments": {"surface": surface}},
+        }
     prefix = "the referenced element is covered by "
     if not detail.startswith(prefix):
         return None

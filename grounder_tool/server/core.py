@@ -27,6 +27,7 @@ from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, nest_bare_answer_example, lenient_answer_value, normalise_done, validate_answer_schema
 from grounder_tool.server.snapshot import _uia_grid_context, collection_row_previews, compact_post_state, desktop_post_state
 from grounder_tool.server.desktop_batch_reads import BatchSnapshot, DesktopBatchReadsMixin
+from grounder_tool.server.desktop_label import exact_click_ref, validate_label_click
 from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_ocr
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
@@ -1563,7 +1564,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 }
                 detail = "desktop click_at requires a current screenshot coordinate frame"
             else:
-                recovery = {"action": "capture a full-window screenshot and click within that revision"}
+                recovery = {
+                    "action": "capture a full-window screenshot before the next coordinate action",
+                    "next_call": {"tool": "screenshot", "arguments": {"surface": state.id}},
+                }
                 detail = "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates"
             raise ServerError(
                 "invalid_argument",
@@ -1660,6 +1664,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         routed_state = self.states.get(surface)
         state = self._state(surface)
         adapter = self._adapter(state)
+        # A label is a predicate on the current tree. Resolve once immediately
+        # before dispatch and pass the resulting ref through normal native checks.
+        label_page = None
+        label_ref = None
+        if "exact_label" in action:
+            if (not isinstance(adapter, DesktopAdapter) or state.adapter not in {"ax", "uia"}
+                    or state is not routed_state):
+                raise ServerError("wrong_surface", "exact_label requires a stable desktop window")
+            label_page = self._extract(state, allow_cache=False)
+            if state.id != surface or self.states.get(surface) is not state:
+                raise ServerError("wrong_surface", "the window changed during label lookup")
+            label_ref = exact_click_ref(state, label_page, action["exact_label"])
+            action = {"op": "click", "ref": label_ref}
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
         if (in_batch and spec["op"] == "key" and routed_state is not None
                 and routed_state.adapter == "uia" and state is not routed_state):
@@ -1678,7 +1695,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec, in_batch=in_batch)
-        cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs) if use_cache else None
+        cached_node = None
+        if use_cache and label_page is None:
+            cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs)
         refless_fast = (
             use_cache
             and cached_node is None
@@ -1687,7 +1706,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             and not isinstance(spec.get("ref"), str)
             and spec["op"] in {"key", "type", "scroll", "back", "wait", "focus"}
         )
-        if desktop_click_at and state.page is not None:
+        if label_page is not None:
+            before_page = label_page
+        elif desktop_click_at and state.page is not None:
             # Coordinate steps target pixels from the captured frame; a pre-dispatch re-walk buys no
             # targeting correctness and costs seconds on large trees.
             before_page = state.page
@@ -1727,6 +1748,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        if label_page is not None and (
+            state.page is not label_page or state.id != surface or self.states.get(surface) is not state
+            or spec.get("ref") != label_ref or spec.get("re_resolved")
+        ):
+            raise ServerError("stale_ref", "the label target changed during validation; inspect the current window")
         if state.adapter == "uia" and spec.get("op") == "click" and node:
             name_box, grid = _uia_grid_context(before_page)
             target = next((element for element in before_page.elements if element.node_id == node), None)
@@ -2165,6 +2191,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "line_count", "window_open", "window_changed", "renamed_ref", "rename_readback", "menu_items", "file_type", "file_type_mismatch", "requested_extension", "file_op"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
+        if spec.get("op") in {"copy_files", "move_files"} and "transferred" in outcome:
+            for key in ("transferred", "unverified", "destination"):
+                if key in outcome:
+                    data[key] = outcome[key]
         if isinstance(outcome.get("focused_editor"), dict):
             readback = data.setdefault("readback", {})
             if isinstance(readback, dict):
@@ -3128,6 +3158,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             state = self._state(self._action_ref_surface(ref))
             self._validate_state_platform(state, platform, ref=ref)
 
+    def _route_label_click(
+        self, raw: dict[str, Any], platform: str | None, pinned: str | None = None,
+    ) -> tuple[dict[str, Any], str, int]:
+        validate_label_click(raw)
+        requested = raw.get("surface")
+        if pinned and requested not in (None, "current", "active", pinned):
+            raise ServerError("wrong_surface", "exact_label must target the batch window")
+        state = self._resolve_surface(pinned or requested, platform=platform, remember_selection=False)
+        if state.adapter not in {"ax", "uia"} or (pinned and state.id != pinned):
+            raise ServerError("wrong_surface", "exact_label requires a desktop window")
+        return {"op": "click", "exact_label": raw["exact_label"]}, state.id, state.revision
+
     def _batch_step_route(
         self,
         raw: dict[str, Any],
@@ -3141,6 +3183,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         inherit it instead of recomputing active focus, and any step resolving elsewhere is a wrong_surface
         step error before dispatch.
         """
+        if "exact_label" in raw:
+            clean, surface_id, revision = self._route_label_click(raw, platform, pinned_surface)
+            return surface_id, revision, clean
         if action_needs_row_resolution(raw):
             # Resolve row shorthand to concrete backing refs at batch-step time, same as single acts:
             # agents think in rows because find/read_rows teach rows, and rejecting the shorthand
@@ -3304,7 +3349,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "line_count", "dialog_closed", "file_type", "file_type_mismatch", "requested_extension", "opened", "paste_effect", "file_op"):
             value = step.get(key)
             # False, zero and empty text can be the entire result of a Windows read or selection.
-            if value or (uia and value is not None and key in {"text", "selected", "verified", "ends_with_newline", "line_count"}):
+            if value or (uia and value is not None and key in {"text", "selected", "verified", "transferred", "ends_with_newline", "line_count"}):
                 slim[key] = value
         if step.get("surface_closed"):
             slim["surface_closed"] = True
@@ -3340,6 +3385,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 self._validate_action_refs_platform(raw_action, validated_platform)
             self._require_platform_available(validated_platform)
 
+        for step in actions:
+            if "exact_label" in step:
+                validate_label_click(step)
         trailing_read = self._preflight_batch_read(actions, validated_platform)
         if trailing_read is not None:
             actions = actions[:-1]
@@ -3495,6 +3543,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             if data.get("result_pending") or data.get("status") == "sent_result_pending":
                 diff_complete = False
                 deferred_extract = False
+                stopped_at = index
+                break
+            if "transferred" in data and data.get("unverified"):
                 stopped_at = index
                 break
             verification = data.get("verification")

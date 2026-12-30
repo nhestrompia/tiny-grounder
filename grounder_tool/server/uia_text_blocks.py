@@ -166,7 +166,8 @@ def _act_result_line(data: dict[str, Any]) -> str:
     """Move one high-signal outcome to the front of the UIA act text block."""
     line = "result: done"
     failure = None
-    explicit_unverified = data.get("verified") is False
+    explicit_unverified = data.get("verified") is False or bool(data.get("unverified"))
+    transfer_verified = "transferred" in data and not explicit_unverified
     for step in data.get("steps", []) if isinstance(data.get("steps"), list) else []:
         if not isinstance(step, dict):
             continue
@@ -177,8 +178,10 @@ def _act_result_line(data: dict[str, Any]) -> str:
         if step.get("status") in {"failed", "not_applied"}:
             failure = str(step.get("verification") or step.get("status") or "verification failed")
             break
-        if step.get("verified") is False:
+        if step.get("verified") is False or step.get("unverified"):
             explicit_unverified = True
+        if "transferred" in step and not step.get("unverified"):
+            transfer_verified = True
     top_error = data.get("error")
     if isinstance(top_error, dict):
         failure = str(top_error.get("code") or top_error.get("detail") or "action failed")
@@ -206,6 +209,8 @@ def _act_result_line(data: dict[str, Any]) -> str:
             data.pop("readback", None)
     elif explicit_unverified:
         line = "result: unverified"
+    elif transfer_verified:
+        line = "result: verified — transfer"
     else:
         # A focused control or a changed property is observable after input
         # even when the intended action (e.g. opening an editor) did not occur.

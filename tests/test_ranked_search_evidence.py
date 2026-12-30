@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from grounder.records import Cell
+from grounder.records import Cell, Element
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.query_api import (
     QueryRequest, _ranked_search_evidence, compact_query_data,
@@ -47,6 +47,8 @@ def test_native_search_prefix_does_not_imply_search_terms_are_row_predicates(det
     evidence = data["ranked_search"]
     assert evidence["where"] == []
     assert evidence["guarantee"] == "requested_query"
+    assert "predicate_template" not in evidence
+    assert evidence["where_example"] == [["title", "contains", "<user-confirmed substring>"]]
     if detail == "compact":
         assert evidence["site_search"] == [["q", "ceramic"], ["q", "blue"]]
         assert data["scope"]["source_filter"] == "source facet: blue"
@@ -214,3 +216,117 @@ def test_compact_receipt_is_smaller_than_original_and_preserves_rows_and_proof(w
     for key in ("complete", "seen", "total", "query_sufficient", "best_first_definitive"):
         assert data["coverage"].get(key) == baseline["coverage"].get(key)
     assert len(json.dumps(data)) < len(json.dumps(baseline))
+
+
+@pytest.mark.parametrize("detail", ["compact", "full"])
+@pytest.mark.parametrize("scope", ["visible", "loaded", "traverse"])
+def test_failed_search_template_replays_in_one_corrected_public_read(detail, scope):
+    class UnorderedSearchAdapter(NativeSortAdapter):
+        def evaluate_readonly(self, surface, script, arg=None):
+            return []
+
+    page = search_page()
+    page.url = "https://example.test/results?q=ceramic&q=blue"
+    # A bounded population with a real pager, but no native ordering controls.
+    page.elements = [Element(1, "link", "Next", "pager", href="?q=ceramic&q=blue&p=2", node_id="next")]
+    page.collections[0].pager = {"next_ref": 1}
+    for item, title in zip(page.collections[0].rows, ["Other high", "Eligible middle", "Eligible low"]):
+        item.cells[0].text = title
+    adapter = UnorderedSearchAdapter(page)
+    core = GrounderCore(adapter)
+    try:
+        initial = core.read_rows(
+            "Products", surface="s-1", columns=["title", "material", "price"],
+            sort="-price", limit=1, scope=scope, max_pages=1, detail=detail,
+            population_time_budget_seconds=2,
+        )
+        assert "error" not in initial, initial
+        data = initial["data"]
+        ranked = data["ranked_search"]
+        assert ranked["guarantee"] == "sample_only"
+        assert ranked["where"] == []
+        template = ranked["predicate_template"]
+        assert template["tool"] == "read_rows"
+        arguments = json.loads(json.dumps(template["arguments"]))
+        assert arguments == {
+            "surface": "s-1", "collection": "cards-1", "scope": scope,
+            "sort": [{"column": "price", "direction": "desc"}], "limit": 1,
+            "where": [["title", "contains", "<user-confirmed substring>"]],
+            "columns": ["title", "material", "price"], "max_pages": 1,
+            "population_time_budget_seconds": 2,
+        }
+        assert "user-confirmed" in template["note"]
+        assert "cursor" not in arguments
+        assert data["rows"][0][0] == "Other high"
+        reads_before = adapter.extract_count
+        # This eligibility comes from the caller, never from URL search terms.
+        arguments["where"][0][2] = "Eligible"
+        corrected = core.read_rows(**arguments)
+        assert "error" not in corrected, corrected
+        result = corrected["data"]
+        assert result["rows"][0][0] == "Eligible middle"
+        assert result["rows"][0][2]["value"] == 20
+        assert result["ranked_search"]["where"] == [
+            {"column": "title", "op": "contains", "value": "Eligible"},
+        ]
+        assert result["ranked_search"]["guarantee"] == "sample_only"
+        assert "predicate_template" not in result["ranked_search"]
+        assert result["coverage"]["complete"] is False
+        assert result["scope"]["source_filter"] == "source facet: blue"
+        assert adapter.page.url == page.url
+        assert adapter.open_targets == []
+        assert adapter.extract_count - reads_before == reads_before  # One ordinary read, no discovery calls.
+        if detail == "compact":
+            receipt_bytes = len(json.dumps(data, separators=(",", ":")).encode())
+            baseline = json.loads(json.dumps(data))
+            del baseline["ranked_search"]["predicate_template"]
+            added_bytes = receipt_bytes - len(json.dumps(baseline, separators=(",", ":")).encode())
+            assert added_bytes < 500
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("kind", ["ambiguous", "numeric", "missing_type", "existing_where", "first_match", "header_collision"])
+def test_predicate_template_requires_unambiguous_supported_text_and_failed_unfiltered_read(kind):
+    page = search_page()
+    collection = page.collections[0]
+    req = request(cursor="stale-cursor")
+    data = {
+        "coverage": {"seen": 3, "total": 60, "complete": False},
+        "answerability": {"definitive": False, "winner_definitive": False},
+        "column_types": {"title": "string", "material": "string", "price": "number"},
+    }
+    if kind == "ambiguous":
+        collection.columns.append({"id": "name", "label": "Name"})
+        data["column_types"]["name"] = "string"
+    elif kind == "numeric":
+        data["column_types"] = {"title": "number", "price": "number"}
+    elif kind == "missing_type":
+        del data["column_types"]
+    elif kind == "existing_where":
+        req = replace(req, where=[["material", "eq", "ceramic"]])
+    elif kind == "first_match":
+        data["answerability"]["winner_definitive"] = True
+    elif kind == "header_collision":
+        collection.columns.append({"id": "other", "label": "title"})
+        data["column_types"] = {"title": "string", "price": "number"}
+    evidence = _ranked_search_evidence(data, page, collection, req)
+    assert "predicate_template" not in evidence
+
+
+def test_single_text_column_template_omits_old_cursor_and_implicit_page_budget():
+    page = search_page()
+    collection = page.collections[0]
+    collection.columns[0] = {"id": "description", "label": "Description"}
+    data = {
+        "coverage": {"seen": 3, "total": None, "complete": False},
+        "answerability": {"definitive": False, "winner_definitive": False},
+        "column_types": {"description": "string", "price": "number"},
+    }
+    evidence = _ranked_search_evidence(
+        data, page, collection, request(cursor="stale-cursor", max_pages_explicit=False),
+    )
+    arguments = evidence["predicate_template"]["arguments"]
+    assert arguments["where"] == [["description", "contains", "<user-confirmed substring>"]]
+    assert "cursor" not in arguments
+    assert "max_pages" not in arguments

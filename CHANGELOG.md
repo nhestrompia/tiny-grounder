@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Desktop clicks can target a unique visible control by exact label, including controls that appear midway through a batch. Ambiguous labels and known incomplete trees require a ref.
+- Explorer checks for new destination paths after paste and source disappearance after moves. Unverified transfers stop dependent batch steps and list the unresolved files.
+- Broad sorted searches can suggest a text predicate when a single suitable column is available. The caller chooses whether to apply it.
+- macOS provides observation steps for blocked sheet controls and missing screenshot coordinates.
 - Adding a final desktop read no longer redirects earlier keyboard input. Failed waits retain completed steps, and compact macOS batches no longer hide the first full state receipt.
 - Explorer checks live filename collisions without indexing unrelated files for every selected row.
 - A text wait that times out now stops the batch before dependent input. The first poll reads the target once, including on a cold start.
