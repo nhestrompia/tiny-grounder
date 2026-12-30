@@ -950,9 +950,12 @@ class VoiceSession(SkillsSession):
             rep.error = res.error or f"{app} is not open"
             return
         surface = r.surface
-        ref = next((str(e["ref"]) for e in elements_of(r) if e.get("ref")), None)
         chord = "ALT+F4" if self.platform_key() == "windows" else "CMD+Q"
-        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
+        if self.platform_key() == "windows":  # a terminal can hold focus there: never a keyless key (see SHELL_WINDOW)
+            ref = next((str(e["ref"]) for e in elements_of(r) if e.get("ref")), None)
+            await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
+        else:
+            await self.press(chord)
         for _ in range(3):
             await asyncio.sleep(1.2)
             try:
@@ -1119,14 +1122,12 @@ class VoiceSession(SkillsSession):
         if not (res.ok and res.verified):
             self.settle(rep, res, "skill")
             return
-        ref = self.selected_ref()
-        await self.act({"op": "key", "chord": "CTRL+X" if windows else "CMD+C", **({"ref": ref} if ref else {})})
+        await self.press("CTRL+X" if windows else "CMD+C", self.selected_ref())
         await self.do_open_folder(Step("open_folder", {"folder": dest}, step.source), rep)
         if not rep.verified:
             return
         rep.ok = rep.verified = False
-        ref = next((str(e["ref"]) for e in elements_of(self._last_receipt) if e.get("ref")), None) if self._last_receipt else None
-        await self.act({"op": "key", "chord": "CTRL+V" if windows else "CMD+OPTION+V", **({"ref": ref} if ref else {})})
+        await self.press("CTRL+V" if windows else "CMD+OPTION+V")
         rep.path = "skill"
         for _ in range(6):
             await asyncio.sleep(0.5)
@@ -1152,6 +1153,25 @@ class VoiceSession(SkillsSession):
     async def front_file_browser(self) -> SkillResult:
         """The file browser's window in front (the one the user is looking at, if any)."""
         return await self.skill("open_app", {"app": self.file_browser_app(), "window": None})
+
+    async def press(self, chord: str, row: str | None = None) -> bool:
+        """A key on the front surface. With ``row``, the row is selected in the same batch first (the way the skills
+        send CMD+C), since a key that names an element ref is refused for most elements. Otherwise keyless, with the
+        front window's first ref as the fallback when the server can't tell the surface."""
+        if row:
+            got = await self.act({"op": "select", "ref": row}, {"op": "key", "chord": chord})
+            if got is not None and got.ok:
+                return True
+        windows = self.platform_key() == "windows"
+        got = None
+        if not windows:  # on Windows a terminal can hold focus: never a keyless key there (see SHELL_WINDOW)
+            got = await self.act({"op": "key", "chord": chord})
+            if got is not None and got.ok:
+                return True
+        ref = next((str(e["ref"]) for e in elements_of(self._last_receipt) if e.get("ref")), None) if self._last_receipt else None
+        if ref and (not row or windows):
+            got = await self.act({"op": "key", "chord": chord, "ref": ref})
+        return bool(got is not None and got.ok)
 
     def selected_ref(self) -> str | None:
         r = self._last_receipt
@@ -1182,7 +1202,14 @@ class VoiceSession(SkillsSession):
             self.settle(rep, res, "rule")
             return
         self.current_app = self.file_browser_app()
-        await self.do_go_to(Step("go_to", {"place": step.args["folder"]}, step.source), rep)
+        folder = step.args["folder"]
+        go = {"Desktop": "CMD+SHIFT+D", "Documents": "CMD+SHIFT+O", "Downloads": "CMD+OPTION+L", "Home": "CMD+SHIFT+H"}
+        if self.platform_key() != "windows" and folder in go:
+            # Finder's Go menu: every user folder, whether or not the sidebar lists it
+            if await self.press(go[folder]) and await self.landed(folder if folder != "Home" else self.front_title() or folder, tries=4):
+                rep.path, rep.ok, rep.verified, rep.evidence = "rule", True, True, f"{folder} is open"
+                return
+        await self.do_go_to(Step("go_to", {"place": folder}, step.source), rep)
 
     async def do_new_folder(self, step: Step, rep: StepReport) -> None:
         place = step.args.get("place")
@@ -1217,10 +1244,41 @@ class VoiceSession(SkillsSession):
         self.settle(rep, res, "skill")
 
     async def do_find_file(self, step: Step, rep: StepReport) -> None:
+        """The file browser's own search: the name typed into its search field, then the matching result selected."""
+        name = step.args["name"]
         res = await self.front_file_browser()
-        if res.ok:
-            res = await self.skill("find_and_select", {"item": step.args["name"], "search": None})
-        self.settle(rep, res, "skill")
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return
+        res = await self.skill("find_and_select", {"item": name, "search": None})
+        if res.ok and res.verified:
+            self.settle(rep, res, "skill")
+            return
+        rep.path = "skill"
+        await self.press("CTRL+F" if self.platform_key() == "windows" else "CMD+F")
+        snap = await self.snap()
+        field_ = next((e for e in (elements_of(snap) if snap is not None else []) if e.get("ref") and re.search(
+            r"search|textfield|edit", str(e.get("role") or ""), re.I) and re.search(r"(?i)search", elem_label(e) or "search")), None)
+        if field_ is None:
+            rep.error = "no search field"
+            return
+        await self.act({"op": "type", "ref": field_["ref"], "text": name, "replace": True, "submit": True})
+        for _ in range(10):
+            await asyncio.sleep(0.8)
+            try:
+                got = await self.call("find", {"text": name, "k": 10}, skill="voice")
+            except MacroStop:
+                got = None
+            hits = [m for m in ((got.data or {}).get("matches") or []) if m.get("ref") and m.get("type") == "row"
+                    and norm_label(str(m.get("text") or "")).startswith(norm_label(name))] if got is not None and got.ok else []
+            if hits:
+                sel = await self.act({"op": "select", "ref": hits[0]["ref"]})
+                if sel is not None and sel.ok:
+                    rep.ok = rep.verified = True
+                    rep.evidence = f"found and selected {hits[0].get('text')!r}"
+                    self.mark_verified("find_and_select", {"item": name}, rep.evidence)
+                    return
+        rep.error = f"the search found no {name!r}"
 
     async def do_open_item(self, step: Step, rep: StepReport) -> None:
         """Select the file in the file browser (searching when it isn't listed), open it, and see its window."""
@@ -1231,9 +1289,8 @@ class VoiceSession(SkillsSession):
         if not (res.ok and res.verified):
             self.settle(rep, res, "skill")
             return
-        ref = self.selected_ref()
         chord = "ENTER" if self.platform_key() == "windows" else "CMD+DOWN"
-        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
+        await self.press(chord, self.selected_ref())
         rep.path = "skill"
         if await self.opened_item(item):
             rep.ok = rep.verified = True
@@ -1249,10 +1306,10 @@ class VoiceSession(SkillsSession):
         if not (res.ok and res.verified):
             self.settle(rep, res, "skill")
             return
-        ref = self.selected_ref()
+        row = self.selected_ref()
         keys = ["CTRL+C", "CTRL+V"] if self.platform_key() == "windows" else ["CMD+D"]
-        for k in keys:
-            await self.act({"op": "key", "chord": k, **({"ref": ref} if ref else {})})
+        for i, k in enumerate(keys):
+            await self.press(k, row if i == 0 else None)
         rep.path = "skill"
         for _ in range(6):
             await asyncio.sleep(0.5)
@@ -1275,8 +1332,7 @@ class VoiceSession(SkillsSession):
             self.settle(rep, res, "rule")
             return
         self.current_app = app
-        ref = next((str(e["ref"]) for e in elements_of(self._last_receipt) if e.get("ref")), None) if self._last_receipt else None
-        await self.act({"op": "key", "chord": "CTRL+N" if windows else "CMD+N", **({"ref": ref} if ref else {})})
+        await self.press("CTRL+N" if windows else "CMD+N")
         await self.snap()
         res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": False})
         if not (res.ok and res.verified):

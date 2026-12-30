@@ -690,3 +690,19 @@ def test_spoken_file_intents_are_what_the_done_gate_checks() -> None:
     assert k("remind me to pay the gas bill") == [("create", "", "pay the gas bill")]
     assert k("where's the passport scan file") == [("select", "passport scan", "")]
     assert k("bring up my pictures") == [("navigate", "pictures", "")]
+
+
+def test_press_never_sends_a_keyless_key_on_windows(monkeypatch) -> None:
+    s = make_session()
+    s.platform, s.desktop_os = "desktop", "windows"
+    s._last_receipt = SimpleNamespace(payload={"elements": [{"ref": "uia-x:r1:n1", "label": "Items View"}]})
+    sent: list = []
+
+    async def fake_act(*steps):
+        sent.append(steps)
+        return SimpleNamespace(ok=False)
+
+    monkeypatch.setattr(s, "act", fake_act)
+    asyncio.run(s.press("CTRL+V"))
+    asyncio.run(s.press("CTRL+C", "uia-x:r1:n9"))
+    assert sent and all(any("ref" in st for st in steps) for steps in sent)
