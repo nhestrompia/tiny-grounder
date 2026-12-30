@@ -27,7 +27,7 @@ from tools.step_split.prompts import CONVENTIONS, FEW_SHOT, FT_SYSTEM  # noqa: E
 from tools.step_split.schema import compare, dumps, output_schema, validate  # noqa: E402
 
 RES = OUT / "results"
-SETS = ("A", "B", "C")
+SETS = ("A", "B", "C", "C_haiku")  # C: Sonnet-written, Opus-labelled wild set; C_haiku: the first, Haiku-written one
 
 
 def rows(name: str) -> list[dict[str, Any]]:
@@ -117,11 +117,11 @@ def metrics(out: list[dict[str, Any]]) -> dict[str, Any]:
             "median_latency_s": round(statistics.median(lat), 3) if lat else None}
 
 
-def write_sft() -> None:
-    sft = OUT / "sft"
+def write_sft(variant: str = "") -> None:
+    sft = OUT / ("sft-" + variant if variant else "sft")
     sft.mkdir(parents=True, exist_ok=True)
     for split in ("train", "valid"):
-        src = [json.loads(l) for l in (DATA / f"{split}.jsonl").read_text().splitlines() if l.strip()]
+        src = [json.loads(l) for l in (DATA / variant / f"{split}.jsonl").read_text().splitlines() if l.strip()]
         lines = [json.dumps({"messages": messages(r, "ft") + [{"role": "assistant", "content": dumps(r["gold"])}]})
                  for r in src]
         (sft / f"{split}.jsonl").write_text("\n".join(lines) + "\n")
@@ -129,7 +129,7 @@ def write_sft() -> None:
 
 
 def table() -> None:
-    names = sorted({p.stem.rsplit("_", 1)[0] for p in RES.glob("*_?.jsonl")})
+    names = sorted({p.stem.rsplit("_", 1)[0] for p in RES.glob("*_A.jsonl")})
     print("| model | set | n | exact % | slot acc % | schema-valid % | confident-wrong % | abstain/invalid % | median latency s |")
     print("|---|---|---|---|---|---|---|---|---|")
     for nm in names:
@@ -141,19 +141,42 @@ def table() -> None:
                       f"{m['abstain']} | {m['median_latency_s']} |")
 
 
+def short(steps: list[dict[str, Any]] | None) -> str:
+    if steps is None:
+        return "(none)"
+    return "; ".join(st["type"] + "(" + ", ".join(f"{k}={v!r}" for k, v in st["args"].items() if v not in (None, "", []))
+                     + ")" for st in steps) or "[] (abstain)"
+
+
+def misses(n: int = 10) -> None:
+    """The first n misses per model on set C (wild), as markdown rows."""
+    names = sorted({p.stem.rsplit("_", 1)[0] for p in RES.glob("*_C.jsonl")})
+    for nm in names:
+        out = [json.loads(l) for l in (RES / f"{nm}_C.jsonl").read_text().splitlines()]
+        bad = [o for o in out if not o["exact"]]
+        print(f"\n#### {nm} on C: {len(bad)} misses of {len(out)}\n")
+        print("| request | gold | predicted | kind |\n|---|---|---|---|")
+        for o in bad[:n]:
+            kind = "confident-wrong" if o["confident_wrong"] else "abstain" if o["abstain"] else "invalid/declined"
+            print(f"| {o['request']} | {short(o['gold'])} | {short(o['pred'])} | {kind} |".replace("\n", " "))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["rules", "server", "sft", "table"])
+    ap.add_argument("what", choices=["rules", "server", "sft", "table", "misses"])
     ap.add_argument("--name")
     ap.add_argument("--url", default="http://127.0.0.1:8097")
     ap.add_argument("--prompt", choices=["zeroshot", "ft"], default="zeroshot")
-    ap.add_argument("--sets", default="A,B,C")
+    ap.add_argument("--sets", default="A,B,C,C_haiku")
+    ap.add_argument("--variant", default="")
     a = ap.parse_args()
     if a.what == "rules":
         run_rules()
     elif a.what == "server":
         run_server(a.name, a.url, a.prompt, a.sets.split(","))
     elif a.what == "sft":
-        write_sft()
+        write_sft(a.variant)
+    elif a.what == "misses":
+        misses()
     else:
         table()

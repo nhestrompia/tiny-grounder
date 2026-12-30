@@ -28,8 +28,10 @@ from tools.step_split.schema import canonical, output_schema, validate  # noqa: 
 OUT = ROOT / "runs" / "step-split-pilot"
 DATA = OUT / "data"
 SPEND = OUT / "spend.jsonl"
-BUDGET = 3.0
-HAIKU = "claude-haiku-5-5"
+BUDGET = 8.0
+HAIKU = "claude-haiku-5-5"  # training paraphrases (gold comes from the seeds; paraphrasing is the only job)
+SONNET = "claude-sonnet-5-5"  # writes the wild requests (set C)
+OPUS = "claude-opus-5-5"  # labels the wild requests; the paraphrase-teacher ablation
 HOLDOUT_SEED = 2026
 
 
@@ -85,23 +87,24 @@ class Leakage:
 
 # --------------------------------------------------------------------------- Haiku (offline teacher)
 
-def spent() -> float:
+def spent(model: str | None = None) -> float:
     if not SPEND.exists():
         return 0.0
-    return sum(json.loads(l)["cost_usd"] for l in SPEND.read_text().splitlines() if l.strip())
+    rows = [json.loads(l) for l in SPEND.read_text().splitlines() if l.strip()]
+    return sum(r["cost_usd"] for r in rows if model is None or r.get("model") == model)
 
 
-def haiku(system: str, prompt: str, schema: dict[str, Any], what: str) -> Any:
+def teach(system: str, prompt: str, schema: dict[str, Any], what: str, model: str = HAIKU) -> Any:
     if spent() >= BUDGET:
-        raise SystemExit(f"Haiku budget ${BUDGET} reached")
-    cmd = ["claude", "-p", prompt, "--model", HAIKU, "--output-format", "json", "--system-prompt", system,
+        raise SystemExit(f"teacher budget ${BUDGET} reached")
+    cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "json", "--system-prompt", system,
            "--tools", "", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
            "--strict-mcp-config", "--json-schema", json.dumps(schema, separators=(",", ":"))]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd="/tmp")
     out = json.loads(proc.stdout)
     OUT.mkdir(parents=True, exist_ok=True)
     with SPEND.open("a") as f:
-        f.write(json.dumps({"what": what, "cost_usd": out.get("total_cost_usd", 0.0), "usage": out.get("usage", {}),
+        f.write(json.dumps({"model": model, "what": what, "cost_usd": out.get("total_cost_usd", 0.0), "usage": out.get("usage", {}),
                             "is_error": out.get("is_error")}) + "\n")
     if out.get("is_error"):
         raise RuntimeError(str(out.get("result"))[:300])
@@ -175,11 +178,25 @@ HARD = ("For each request below write 8 MORE ways a person might say it out loud
         "Each must ask for exactly the same single thing.")
 
 
-def paraphrase(hard: bool = False) -> None:
+ABLATION_SEEDS = 10
+
+
+def ablation_seeds(seeds: list[dict[str, Any]]) -> list[str]:
+    """10 training seeds for the teacher ablation: one per training family, families in a fixed shuffled order."""
+    fams = sorted({s["family"] for s in seeds if not s["heldout"]})
+    random.Random(11).shuffle(fams)
+    return [next(s["id"] for s in seeds if s["family"] == f) for f in fams[:ABLATION_SEEDS]]
+
+
+def paraphrase(hard: bool = False, model: str = HAIKU) -> None:
     meta = json.loads((DATA / "seeds.json").read_text())
     seeds = meta["seeds"]
+    tag = "" if model == HAIKU else "_opus10"
+    if model != HAIKU:
+        keep = set(ablation_seeds(seeds))
+        seeds = [s for s in seeds if s["id"] in keep]
     done = {}
-    path = DATA / ("paraphrases_hard.json" if hard else "paraphrases_raw.json")
+    path = DATA / (("paraphrases_hard" if hard else "paraphrases_raw") + tag + ".json")
     if path.exists():
         done = json.loads(path.read_text())
     todo = [s for s in seeds if s["id"] not in done]
@@ -200,11 +217,11 @@ def paraphrase(hard: bool = False) -> None:
         prompt = (intro + " Keep every 'keep exactly' phrase word for word "
                   "(numbers stay digits); do not add new names, folders, apps or extra actions.\n\n"
                   + "\n".join(lines) + '\n\nReturn {"items": [{"id": ..., "paraphrases": [8 strings]}]}.')
-        got = haiku(PARA_SYSTEM, prompt, schema, f"paraphrase{'-hard' if hard else ''} batch {b // 11}")
+        got = teach(PARA_SYSTEM, prompt, schema, f"paraphrase{'-hard' if hard else ''}{tag} batch {b // 11}", model)
         for it in (got or {}).get("items", []):
             done[it["id"]] = it["paraphrases"]
         path.write_text(json.dumps(done, indent=1))
-        print(f"batch {b // 11}: {len(batch)} seeds, spent ${spent():.3f}")
+        print(f"batch {b // 11}: {len(batch)} seeds, {model} spent ${spent(model):.3f}, total ${spent():.3f}")
 
 
 # --------------------------------------------------------------------------- wild set
@@ -227,7 +244,7 @@ def wild(more: bool = False) -> None:
         if more:  # a second, separate call; it sees only the capability list, never earlier output
             prompt = prompt.replace("Write 64 different", "Write 40 different").replace(
                 "Make them natural", "Avoid the most obvious textbook phrasings. Make them natural")
-        got = haiku(WILD_SYSTEM, prompt, schema, "wild requests" + (" more" if more else ""))["requests"]
+        got = teach(WILD_SYSTEM, prompt, schema, "wild requests" + (" more" if more else ""), SONNET)["requests"]
         state["requests"] = state.get("requests", []) + got
         path.write_text(json.dumps(state, indent=1))
     labels = state.setdefault("labels", {})
@@ -241,11 +258,11 @@ def wild(more: bool = False) -> None:
         prompt = ("Label each request with its steps, following the conventions exactly.\n\n"
                   + "\n".join(f'{i}. ({reqs[i]["platform"]}) "{reqs[i]["request"]}"' for i in idx)
                   + '\n\nReturn {"items": [{"n": <number>, "steps": [...]}]}.')
-        got = haiku(CONVENTIONS, prompt, schema, f"wild labels {b // 16}")
+        got = teach(CONVENTIONS, prompt, schema, f"wild labels {b // 16}", OPUS)
         for it in (got or {}).get("items", []):
             labels[str(it["n"])] = it["steps"]
         path.write_text(json.dumps(state, indent=1))
-        print(f"labelled {len(labels)}/{len(reqs)}, spent ${spent():.3f}")
+        print(f"labelled {len(labels)}/{len(reqs)}, {OPUS} spent ${spent(OPUS):.3f}, total ${spent():.3f}")
 
 
 # --------------------------------------------------------------------------- assemble
@@ -264,13 +281,21 @@ def _h(s: str) -> float:
     return int(hashlib.sha256(s.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
 
 
-def assemble() -> None:
+def assemble(variant: str = "") -> None:
+    """variant "" builds every set; "opus10" only rebuilds train/valid with the 10 ablation seeds' paraphrases from
+    Opus instead of Haiku (into data/opus10/), the eval sets staying those of the default build."""
     meta = json.loads((DATA / "seeds.json").read_text())
     raw = json.loads((DATA / "paraphrases_raw.json").read_text())
     hard_path = DATA / "paraphrases_hard.json"
     if hard_path.exists():
         for k, v in json.loads(hard_path.read_text()).items():
             raw[k] = raw.get(k, []) + v
+    if variant == "opus10":
+        opus = json.loads((DATA / "paraphrases_raw_opus10.json").read_text())
+        for k, v in json.loads((DATA / "paraphrases_hard_opus10.json").read_text()).items():
+            opus[k] = opus.get(k, []) + v
+        for k in ablation_seeds(meta["seeds"]):
+            raw[k] = opus[k]
     leak = Leakage()
     stats = {"paraphrases": 0, "dropped_slots": 0, "dropped_leak_guard": 0, "dropped_leak_jaccard": 0, "dup": 0,
              "max_jaccard_kept": 0.0}
@@ -326,12 +351,26 @@ def assemble() -> None:
             wstats["leak"] += 1
             continue
         evalC.append({"id": f"wild-{i:02d}", "platform": r["platform"], "request": r["request"], "gold": steps})
-    # no eval text may appear in training: drop training rows that coincide with (or contain) an eval request
-    eval_text = {_flat(r["request"]) for r in evalA + evalB + evalC}
+    # no eval text may appear in training: drop training rows that coincide with an eval request (A, B and the
+    # first, Haiku-written wild set); a row of the current wild set C that coincides with training text is dropped
+    # from C instead, so the training set stays the one the first fine-tune was trained on
+    old_c = DATA / "evalC_haiku.jsonl"
+    old = [json.loads(l) for l in old_c.read_text().splitlines()] if old_c.exists() else []
+    eval_text = {_flat(r["request"]) for r in evalA + evalB + old}
     before = len(train) + len(valid)
     train = [t for t in train if _flat(t["request"]) not in eval_text]
     valid = [t for t in valid if _flat(t["request"]) not in eval_text]
     stats["train_rows_dropped_as_eval_text"] = before - len(train) - len(valid)
+    train_text = {_flat(t["request"]) for t in train + valid}
+    wstats["dropped_in_train"] = sum(_flat(r["request"]) in train_text for r in evalC)
+    evalC = [r for r in evalC if _flat(r["request"]) not in train_text]
+    if variant:
+        vdir = DATA / variant
+        vdir.mkdir(parents=True, exist_ok=True)
+        for name, rows_ in (("train", train), ("valid", valid)):
+            (vdir / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows_))
+        print(json.dumps({"variant": variant, "train": len(train), "valid": len(valid), **{k: v for k, v in stats.items() if k.startswith("dropped")}}))
+        return
     for name, rows in (("train", train), ("valid", valid), ("evalA", evalA), ("evalB", evalB), ("evalC", evalC)):
         (DATA / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     stats.update({"train": len(train), "valid": len(valid), "evalA": len(evalA), "evalB": len(evalB),
@@ -342,8 +381,10 @@ def assemble() -> None:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["seeds", "paraphrase", "paraphrase-hard", "wild", "wild-more", "assemble"])
+    ap.add_argument("what", choices=["seeds", "paraphrase", "paraphrase-hard", "wild", "wild-more", "assemble", "paraphrase-opus10",
+                                   "assemble-opus10"])
     a = ap.parse_args()
     {"seeds": build_seeds, "paraphrase": paraphrase, "paraphrase-hard": lambda: paraphrase(True), "wild": wild,
-     "wild-more": lambda: wild(True),
+     "wild-more": lambda: wild(True), "paraphrase-opus10": lambda: (paraphrase(False, OPUS), paraphrase(True, OPUS)),
+     "assemble-opus10": lambda: assemble("opus10"),
      "assemble": assemble}[a.what]()
