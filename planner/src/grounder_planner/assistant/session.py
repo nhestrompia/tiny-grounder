@@ -1,0 +1,705 @@
+"""voice-v0: the step compiler + step executor on tiny-grounder (``planner.mode = "voice"``).
+
+A request is cleaned (assistant/cleanup.py), compiled into typed steps (assistant/steps.py: URL intents first, then
+the clause grammar, then one E2B json_schema split call), and each step is executed with tiny-grounder:
+
+* by rule first: a skill (skills/library) or a fixed tiny-grounder macro whose target is resolved by an exact or
+  normalised label match (skills/ranker.py). A unique match acts at once, with no model call;
+* when the rule finds nothing or several equally good controls, the model PICKS one candidate label from a short
+  list (json_schema enum of the candidates plus "none") and the same skill runs again on that label;
+* every step must settle with a confirming receipt (the skill's own postcondition, a window-title change, a value
+  read back). A step that changes nothing is a failed step, never a done.
+
+The finish goes through the skills session's goal-derived finish rule (false-success guards included). When the
+compiled plan cannot finish, the E2B skills planner takes over from the current screen (the "planner" path).
+Each step's path (url / rule / skill / model_pick / split / planner) is written to the trace and the result.
+
+The model only ever chooses (a split, a candidate, an answer quoted from the screen); it never plans freely here.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from ..client import Receipt
+from ..procedures.macros import MacroStop, elem_label, elements_of, norm_label
+from ..providers.base import ProviderError
+from ..session import SessionResult
+from ..skills.base import SkillResult
+from ..skills.registry import response_format
+from ..skills_session import SkillsSession
+from ..state import CompactState, goal_core
+from .cleanup import clean
+from .steps import BROWSERS, STEP_TYPES, Step, compile_request
+
+PICK_CANDIDATES = 30
+
+
+@dataclass
+class StepReport:
+    step: dict[str, Any]
+    ok: bool = False
+    verified: bool = False
+    path: str = ""  # rule | skill | url | model_pick | planner
+    model_calls: int = 0
+    seconds: float = 0.0
+    evidence: str = ""
+    error: str = ""
+
+
+@dataclass
+class VoiceSettings:
+    strict: bool = False  # --no-address-bar: web intents go through the browser's default search and the site's UI
+    learn: bool = False  # learned recipes (assistant/memory.py); always off in benchmark configs
+    planner_fallback: bool = True  # hand an unfinished request to the E2B skills planner
+    pick_threshold: float = 0.8
+
+
+def window_list(receipt: Receipt | None) -> list[dict[str, Any]]:
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    wins = data.get("windows")
+    return [w for w in wins if isinstance(w, dict)] if isinstance(wins, list) else []
+
+
+def active_title(receipt: Receipt | None) -> str:
+    """The front window's title: the window list's active entry (fresh after a navigation), else the surface's."""
+    for w in window_list(receipt):
+        if w.get("active") and w.get("title"):
+            return str(w["title"])
+    data = receipt.data if receipt is not None and isinstance(receipt.data, dict) else {}
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
+    return str(surf.get("title") or post.get("title") or data.get("title") or "")
+
+
+def clean_title(title: str) -> str:
+    return title.replace("​", "")
+
+
+def is_browser_title(title: str) -> bool:
+    t = clean_title(title)
+    return any(b in t for b in ("Microsoft Edge", "Safari", "Google Chrome", "Firefox")) or t.endswith(" - Edge")
+
+
+TEMP = re.compile(r"(-?\d{1,3})\s*°\s*([FC])?")
+MONEY = re.compile(r"(?:US)?\$\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?(?:USD|USDT)\b")
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def extract_answer(kind: str, text: str, step: Step) -> str:
+    """A value for a lookup intent, copied from screen text (never computed). Empty when none is there."""
+    if kind == "temperature":
+        m = TEMP.search(text)
+        return (m.group(1) + "°" + (m.group(2) or "")) if m else ""
+    if kind == "price":
+        m = MONEY.search(text)
+        return m.group(0).strip() if m else ""
+    if kind == "amount":
+        # the converted amount: the first number on a line that names the target currency, after the "=" if any
+        for line in text.splitlines():
+            if "=" in line:
+                tail = line.split("=", 1)[1]
+                m = NUMBER.search(tail)
+                if m:
+                    return m.group(0)
+        return ""
+    return ""
+
+
+class VoiceSession(SkillsSession):
+    """One request: compile, execute step by step, finish through the skills finish rule; else the E2B planner."""
+
+    def __init__(self, *args: Any, settings: VoiceSettings | None = None, memory: Any = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.settings = settings or VoiceSettings()
+        self.memory = memory
+        self.reports: list[StepReport] = []
+        self.model_calls = 0
+        self.request = ""
+        self.compiled_path = ""
+        self.answer: str = ""
+
+    # ------------------------------------------------------------------ model calls (choose only)
+
+    def _ask_json(self, system: str, user: str, schema: dict[str, Any]) -> Any:
+        turn = self.provider.chat([{"role": "system", "content": system}, {"role": "user", "content": user}], [],
+                                  thinking=False, response_format=response_format(schema))
+        self.model_calls += 1
+        assert self.result is not None
+        self.result.turns += 1
+        u = turn.usage
+        self.result.prompt_tokens += u.prompt_tokens
+        self.result.generated_tokens += u.generated_tokens
+        self.result.prefill_ms += u.prefill_ms
+        self.result.decode_ms += u.decode_ms
+        self.trace.write("voice_model", system=system[:400], user=user[:3000], content=turn.content,
+                         prefill_ms=u.prefill_ms, decode_ms=u.decode_ms)
+        return json.loads(turn.content)
+
+    async def model_split(self, request: str) -> list[Step] | None:
+        """One E2B call: the request as an array of typed steps (only when the grammar fails)."""
+        schema = {"type": "object", "properties": {"steps": {"type": "array", "maxItems": 6, "items": {
+            "type": "object", "properties": {
+                "type": {"type": "string", "enum": [t for t in STEP_TYPES if t not in ("compute",)]},
+                "target": {"type": "string"}, "text": {"type": "string"}}, "required": ["type", "target", "text"],
+            "additionalProperties": False}}}, "required": ["steps"], "additionalProperties": False}
+        system = ("Split a spoken computer request into small steps. Types: open (target=app name), go_to (target=a "
+                  "section, tab, folder, note or list named in the request), search (text=query), click (target=label), "
+                  "type (text=exact words from the request, target=field or empty), toggle (target=setting, text=on/off), "
+                  "select (target=control, text=option), set_value (target=control, text=number), read (text=the "
+                  "question), key (text=chord), save, confirm. Use only words from the request; never invent text. "
+                  'Reply JSON {"steps":[{"type":..,"target":..,"text":..}]}.')
+        try:
+            data = await asyncio.to_thread(self._ask_json, system, f"Request: {request}", schema)
+        except (ProviderError, ValueError, json.JSONDecodeError) as exc:
+            self.trace.write("voice_split_error", error=str(exc))
+            return None
+        out: list[Step] = []
+        words = norm_label(request)
+        for item in data.get("steps") or []:
+            kind, target, text = item.get("type"), str(item.get("target") or ""), str(item.get("text") or "")
+            if text and kind in ("type", "search") and norm_label(text) not in words:
+                self.trace.write("voice_split_invented", step=item)
+                return None  # typed text must be the request's own words
+            args: dict[str, Any] = {
+                "open": {"app": target}, "go_to": {"place": target}, "search": {"query": text or target},
+                "click": {"target": target}, "type": {"text": text, "field": target or None},
+                "toggle": {"setting": target, "on": text.casefold() not in ("off", "false", "disable")},
+                "select": {"control": target, "option": text}, "set_value": {"control": target, "value": _num(text)},
+                "read": {"question": text or request}, "key": {"keys": text or target}, "save": {}, "confirm": {},
+            }.get(kind, {"target": target, "text": text})
+            out.append(Step(kind, args, source="split"))
+        return out or None
+
+    async def model_pick(self, step: Step, want: str, candidates: list[dict[str, Any]]) -> str | None:
+        """The model picks one candidate label for a step (or none). Constrained by an enum of the labels."""
+        labels: list[str] = []
+        for e in candidates:
+            lab = elem_label(e).strip()
+            if lab and lab not in labels and len(lab) < 120:
+                labels.append(lab)
+            if len(labels) >= PICK_CANDIDATES:
+                break
+        if not labels:
+            return None
+        schema = {"type": "object", "properties": {"pick": {"type": "string", "enum": labels + ["none"]}},
+                  "required": ["pick"], "additionalProperties": False}
+        listing = "\n".join(f"- {lab}" for lab in labels)
+        user = (f"Request: {self.request}\nStep: {step.type} {want!r}\nControls on screen:\n{listing}\n"
+                'Which control does the step mean? Reply {"pick": "<label>"} or {"pick": "none"} if none fits.')
+        try:
+            data = await asyncio.to_thread(self._ask_json, "You match a step of a request to one on-screen control.", user, schema)
+        except (ProviderError, ValueError, json.JSONDecodeError) as exc:
+            self.trace.write("voice_pick_error", error=str(exc))
+            return None
+        pick = data.get("pick")
+        return pick if isinstance(pick, str) and pick != "none" else None
+
+    async def model_answer(self, question: str, text: str) -> str:
+        """The answer, quoted from screen text (the finish rule refuses an answer that is not on screen)."""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()][:120]
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"],
+                  "additionalProperties": False}
+        user = (f"Question: {question}\nScreen text:\n" + "\n".join(lines)[:6000] +
+                '\nCopy the shortest exact value from the screen text that answers the question. '
+                'Reply {"answer": "<value>"} or {"answer": ""} if the text does not answer it.')
+        try:
+            data = await asyncio.to_thread(self._ask_json, "You read answers off the screen; you never guess.", user, schema)
+        except (ProviderError, ValueError, json.JSONDecodeError):
+            return ""
+        return str(data.get("answer") or "").strip()
+
+    # ------------------------------------------------------------------ helpers
+
+    async def skill(self, name: str, args: dict[str, Any]) -> SkillResult:
+        skill = self.registry.get(name)
+        assert skill is not None, name
+        args = {k: v for k, v in args.items() if k in skill.properties}
+        assert self.result is not None
+        await self._run_skill(skill, args, self.result)
+        return self.history[-1]
+
+    def mark_verified(self, name: str, args: dict[str, Any], evidence: str, texts: list[str] | None = None) -> None:
+        """A macro step that verified counts like a verified skill for the finish rule."""
+        res = SkillResult(name, args, ok=True, verified=True, evidence=evidence)
+        res.texts = list(texts or [])
+        self.history.append(res)
+        self.verified_any = True
+        assert self.result is not None
+        self.result.skills_verified += 1
+
+    async def snap(self, **args: Any) -> Receipt | None:
+        try:
+            return await self.call("snapshot", args, skill="voice")
+        except MacroStop:
+            return None
+
+    async def act(self, *steps: dict[str, Any]) -> Receipt | None:
+        try:
+            return await self.call("act", {"actions": list(steps)}, skill="voice")
+        except MacroStop:
+            return None
+
+    def front_title(self) -> str:
+        return clean_title(active_title(self._last_receipt))
+
+    def browser_window(self) -> dict[str, Any] | None:
+        for w in window_list(self._last_receipt):
+            if is_browser_title(str(w.get("title") or "")):
+                return w
+        return None
+
+    def browser_app(self) -> str:
+        return "Microsoft Edge" if self.platform_key() == "windows" else "Safari"
+
+    # ------------------------------------------------------------------ step execution
+
+    async def run_step(self, step: Step) -> StepReport:
+        rep = StepReport(step.record())
+        started = time.monotonic()
+        calls_before = self.model_calls
+        try:
+            handler = getattr(self, f"do_{step.type}", None)
+            if handler is None:
+                rep.error = f"no executor for step type {step.type}"
+            else:
+                await handler(step, rep)
+        except MacroStop as exc:
+            rep.ok, rep.error = False, f"stopped: {exc}"
+        rep.model_calls = self.model_calls - calls_before
+        rep.seconds = round(time.monotonic() - started, 2)
+        self.trace.write("voice_step", **asdict(rep))
+        return rep
+
+    def settle(self, rep: StepReport, res: SkillResult, path: str) -> None:
+        rep.path = path
+        rep.ok = res.ok
+        rep.verified = bool(res.ok and res.verified)
+        rep.evidence = res.evidence[:300]
+        rep.error = res.error[:300]
+
+    async def resolve_or_pick(self, rep: StepReport, step: Step, name: str, args: dict[str, Any], label_key: str,
+                              kind: str = "any") -> SkillResult:
+        """Run a skill on the step's own words; when its element is not found or ambiguous, let the model pick one of
+        the on-screen candidates and run the skill again on that label."""
+        res = await self.skill(name, args)
+        if res.ok and res.verified:
+            self.settle(rep, res, "rule" if name in ("click", "toggle", "select_option", "type_into") else "skill")
+            return res
+        if not res.ok and (res.error.startswith(("not_found", "ambiguous")) or "not found" in res.error):
+            want = str(args.get(label_key) or "")
+            cands = await self.candidates(want)
+            pick = await self.model_pick(step, want, cands)
+            if pick:
+                res = await self.skill(name, {**args, label_key: pick})
+                self.settle(rep, res, "model_pick")
+                return res
+        self.settle(rep, res, "skill" if name not in ("click", "toggle") else "rule")
+        return res
+
+    async def candidates(self, want: str) -> list[dict[str, Any]]:
+        """Candidate controls: find() on the step's words first, then the current snapshot."""
+        out: list[dict[str, Any]] = []
+        words = [w for w in re.findall(r"\w+", want) if len(w) > 2][:3]
+        for w in words:
+            try:
+                r = await self.call("find", {"text": w}, skill="voice")
+                out += elements_of(r)
+            except MacroStop:
+                pass
+        r = await self.snap()
+        if r is not None:
+            out += elements_of(r)
+        seen, uniq = set(), []
+        for e in out:
+            key = norm_label(elem_label(e))
+            if key and key not in seen:
+                seen.add(key)
+                uniq.append(e)
+        return uniq
+
+    # -- open: an app or an address
+
+    async def do_open(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("url") or step.args.get("address"):
+            await self.open_address(step, rep)
+            return
+        res = await self.skill("open_app", {"app": step.args["app"], "window": None})
+        if not res.ok and step.args["app"] in BROWSERS:
+            await self.launch_browser()
+            res = await self.skill("open_app", {"app": step.args["app"], "window": None})
+        self.settle(rep, res, "rule")
+
+    async def launch_browser(self) -> bool:
+        """Windows: the browser is not on PATH, so open it from its desktop shortcut."""
+        r = await self.snap()
+        if r is None:
+            return False
+        for e in elements_of(r):
+            if norm_label(elem_label(e)) in ("microsoft edge", "safari", "google chrome") and e.get("ref"):
+                await self.act({"op": "select", "ref": e["ref"]}, {"op": "key", "chord": "RETURN"})
+                for _ in range(8):
+                    await asyncio.sleep(1.5)
+                    r = await self.snap()
+                    if self.browser_window():
+                        return True
+        return False
+
+    async def to_browser(self) -> bool:
+        if is_browser_title(self.front_title()):
+            return True
+        w = self.browser_window()
+        if w is None:
+            await self.snap()
+            w = self.browser_window()
+        if w is None and not await self.launch_browser():
+            return False
+        w = self.browser_window()
+        if w is None:
+            return False
+        try:
+            await self.call("open", {"destination": w["surface"]}, skill="voice")
+        except MacroStop:
+            return False
+        return True
+
+    async def navigate(self, text: str, expect: list[str] | None = None) -> str:
+        """Type ``text`` into the address bar and wait for the front window's title to change (or, when the same page
+        is loaded again, for the act receipt's page_replaced and a title that shows ``expect``). The new title."""
+        before = self.front_title()
+        receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
+                       {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"})
+        replaced = receipt is not None and "page_replaced" in receipt.text
+        title = before
+        for _ in range(10):
+            await asyncio.sleep(0.7)
+            await self.snap()
+            title = self.front_title()
+            if title and title != before and not title.startswith(("New tab", "Untitled", "Loading")):
+                break
+            if replaced and expect and any(e.casefold() in title.casefold() for e in expect):
+                break
+        return title
+
+    async def open_address(self, step: Step, rep: StepReport) -> None:
+        if not await self.to_browser():
+            rep.error, rep.path = "no browser window", "url"
+            return
+        strict = self.settings.strict or step.args.get("strict")
+        expect = [e.casefold() for e in step.args.get("expect") or []]
+        if not strict:
+            title = await self.navigate(step.args["address"], expect)
+            rep.path = "url"
+        else:
+            # strict: the browser's default search, then the named site's own result link and search box
+            title = await self.navigate(step.args.get("query") or step.args["address"], expect)
+            rep.path = "url-strict"
+            site = step.args.get("site") or ""
+            if site and step.args.get("intent") not in ("weather", "convert"):
+                res = await self.skill("click", {"target": site})
+                if not res.ok:
+                    cands = await self.candidates(site)
+                    pick = await self.model_pick(step, site, cands)
+                    res = await self.skill("click", {"target": pick}) if pick else res
+                if res.ok and step.args.get("site_query"):
+                    await asyncio.sleep(2.0)
+                    await self.skill("type_into", {"target": "Search", "text": step.args["site_query"], "replace": True,
+                                                   "submit": True})
+                await asyncio.sleep(2.0)
+                await self.snap()
+                title = self.front_title()
+        low = title.casefold()
+        hit = [e for e in expect if e and e in low]
+        if title and (hit if expect else True) and not low.startswith("new tab"):
+            rep.ok = rep.verified = True
+            rep.evidence = f"front window title is now {title!r}"
+            self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
+        else:
+            rep.ok = bool(title)
+            rep.error = f"the page title {title!r} does not show {expect}"
+
+    # -- web follow-ups
+
+    async def do_click(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("first_result"):
+            await self.click_first_result(rep)
+            return
+        await self.resolve_or_pick(rep, step, "click", {"target": step.args["target"]}, "target", "control")
+
+    async def click_first_result(self, rep: StepReport) -> None:
+        """The first content link (a video or a track) of a results page: the first long link label below the page's
+        own navigation, by rule."""
+        r = await self.snap()
+        before = self.front_title()
+        links = [e for e in elements_of(r) if "link" in str(e.get("role") or "") and len(elem_label(e)) >= 20] if r else []
+        skip = re.compile(r"(?i)\b(?:sign in|privacy|terms|cookie|settings|shorts|home|subscriptions|history|skip|"
+                          r"about|filters?|learn more|accept|reject)\b")
+        links = [e for e in links if not skip.search(elem_label(e))]
+        rep.path = "rule"
+        if not links:
+            rep.error = "no result link on the page"
+            return
+        target = links[0]
+        await self.act({"op": "click", "ref": target["ref"]})
+        for _ in range(8):
+            await asyncio.sleep(1.0)
+            await self.snap()
+            if self.front_title() != before:
+                break
+        title = self.front_title()
+        if title != before:
+            rep.ok = rep.verified = True
+            rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}"
+            self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
+        else:
+            rep.error = "clicking the first result changed nothing"
+
+    async def do_read(self, step: Step, rep: StepReport) -> None:
+        kind = step.args.get("question") or ""
+        r = await self.snap(budget=1500)
+        text = r.text if r is not None else ""
+        value = extract_answer(kind, text, step)
+        rep.path = "rule"
+        if not value:
+            value = await self.model_answer(self.request if kind in ("temperature", "price", "amount", "definition",
+                                                                     "translation") else kind, text)
+            rep.path = "model_read"
+        if value and value.casefold() in text.casefold():
+            rep.ok = rep.verified = True
+            rep.evidence = value
+            self.answer = value
+            self.mark_verified("read_value", {"query": kind}, f"read {value!r}", texts=[text])
+        else:
+            rep.error = "the answer is not on the screen"
+
+    # -- desktop steps
+
+    async def do_go_to(self, step: Step, rep: StepReport) -> None:
+        place = step.args["place"]
+        if step.args.get("tab"):
+            res = await self.skill("open_app", {"app": self.browser_app(), "window": place})
+            self.settle(rep, res, "rule")
+            return
+        res = await self.skill("find_and_select", {"item": place, "search": None})
+        if res.ok and res.verified:
+            self.settle(rep, res, "rule")
+            return
+        res = await self.resolve_or_pick(rep, step, "click", {"target": place}, "target")
+
+    async def do_append(self, step: Step, rep: StepReport) -> None:
+        res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": None})
+        self.settle(rep, res, "skill")
+
+    async def do_type(self, step: Step, rep: StepReport) -> None:
+        field_ = step.args.get("field")
+        if field_:
+            await self.resolve_or_pick(rep, step, "type_into", {"target": field_, "text": step.args["text"], "replace": None,
+                                                                "submit": None}, "target", "field")
+            return
+        res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": False})
+        self.settle(rep, res, "skill")
+
+    async def do_search(self, step: Step, rep: StepReport) -> None:
+        if is_browser_title(self.front_title()) or self.platform == "web":
+            title = await self.navigate(step.args["query"])
+            ok = bool(title) and any(w.casefold() in title.casefold() for w in step.args["query"].split()[:2])
+            rep.path, rep.ok, rep.verified = "rule", ok, ok
+            rep.evidence = f"title {title!r}"
+            if ok:
+                self.mark_verified("open_page", {"url": step.args["query"]}, rep.evidence)
+            return
+        await self.resolve_or_pick(rep, step, "type_into", {"target": "Search", "text": step.args["query"], "replace": True,
+                                                            "submit": True}, "target", "field")
+
+    async def do_toggle(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("setting") == "dark mode":
+            await self.appearance(step, rep)
+            return
+        await self.resolve_or_pick(rep, step, "toggle", {"target": step.args["setting"], "checked": bool(step.args.get("on", True))},
+                                   "target", "control")
+
+    async def appearance(self, step: Step, rep: StepReport) -> None:
+        mode = step.args.get("appearance") or ("Dark" if step.args.get("on", True) else "Light")
+        if self.platform_key() == "windows":
+            for name, args in (("open_app", {"app": "Settings", "window": None}), ("click", {"target": "Personalization"}),
+                               ("click", {"target": "Colors"})):
+                res = await self.skill(name, args)
+                if not res.ok:
+                    self.settle(rep, res, "skill")
+                    return
+            res = await self.skill("select_option", {"target": "Choose your mode", "value": mode})
+        else:
+            res = await self.skill("open_app", {"app": "System Settings", "window": None})
+            if res.ok:
+                res = await self.skill("click", {"target": "Appearance"})
+            if res.ok:
+                res = await self.skill("click", {"target": mode})
+        self.settle(rep, res, "skill")
+
+    async def do_set_value(self, step: Step, rep: StepReport) -> None:
+        control = step.args["control"]
+        value = step.args.get("value")
+        if control in ("volume", "sound", "output volume") and value is not None:
+            if self.platform_key() == "windows":
+                path = (("open_app", {"app": "Settings", "window": None}), ("click", {"target": "Sound"}))
+                target = "Volume"
+            else:
+                path = (("open_app", {"app": "System Settings", "window": None}), ("click", {"target": "Sound"}))
+                target = "Output volume"
+            for name, args in path:
+                res = await self.skill(name, args)
+                if not res.ok:
+                    self.settle(rep, res, "skill")
+                    return
+            res = await self.skill("select_option", {"target": target, "value": str(value)})
+            self.settle(rep, res, "skill")
+            return
+        if value is None:
+            rep.error = "no value to set"
+            return
+        await self.resolve_or_pick(rep, step, "select_option", {"target": control, "value": str(value)}, "target", "control")
+
+    async def do_select(self, step: Step, rep: StepReport) -> None:
+        await self.resolve_or_pick(rep, step, "select_option", {"target": step.args["control"], "value": step.args["option"]},
+                                   "target", "control")
+
+    async def do_key(self, step: Step, rep: StepReport) -> None:
+        res = await self.skill("shortcut", {"keys": step.args["keys"], "times": None})
+        rep.path, rep.ok = "rule", res.ok
+        rep.verified = bool(res.verified)
+        rep.evidence, rep.error = res.evidence[:200], res.error[:200]
+
+    async def do_close_tab(self, step: Step, rep: StepReport) -> None:
+        tab = step.args.get("tab") or ""
+        if tab:
+            res = await self.skill("open_app", {"app": self.browser_app(), "window": tab})
+            if not res.ok:
+                self.settle(rep, res, "rule")
+                return
+        await self.snap()
+        before = [str(w.get("title")) for w in window_list(self._last_receipt)]
+        title = self.front_title()
+        await self.act({"op": "key", "chord": "CTRL+W" if self.platform_key() == "windows" else "CMD+W"})
+        await asyncio.sleep(1.0)
+        await self.snap()
+        after = self.front_title()
+        rep.path = "rule"
+        gone = after != title and (not tab or tab.casefold() not in after.casefold())
+        rep.ok = rep.verified = gone
+        rep.evidence = f"front window was {title!r}, now {after!r}"
+        if gone:
+            self.mark_verified("shortcut", {"keys": "MOD+W"}, rep.evidence)
+        else:
+            rep.error = "the tab is still in front"
+        del before
+
+    async def do_confirm(self, step: Step, rep: StepReport) -> None:
+        res = await self.skill("shortcut", {"keys": "RETURN", "times": None})
+        self.settle(rep, res, "rule")
+
+    async def _skill_step(self, rep: StepReport, name: str, args: dict[str, Any]) -> None:
+        res = await self.skill(name, args)
+        self.settle(rep, res, "skill")
+
+    async def do_save(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "save", {})
+
+    async def do_save_as(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "save_as", {"path": step.args["path"], "menu": None, "format": None})
+
+    async def do_rename(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "rename", {"item": step.args["item"], "new_name": step.args["new_name"]})
+
+    async def do_replace(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "replace_text", {"text": step.args["text"], "find": step.args["find"], "every": None,
+                                                     "target": None})
+
+    async def do_copy(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "copy_files", {"item": step.args["item"], "destination": step.args["destination"]})
+
+    async def do_move(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "move_item", {"item": step.args["item"], "destination": step.args["destination"]})
+
+    async def do_menu(self, step: Step, rep: StepReport) -> None:
+        await self._skill_step(rep, "menu_path", {"path": step.args["path"]})
+
+    # ------------------------------------------------------------------ the run
+
+    async def run(self) -> SessionResult:
+        result = SessionResult(outcome="running")
+        result.arm = "voice"
+        self.result = result
+        self.started = time.monotonic()
+        self.cstate = CompactState(self.goal, self.platform, self.max_elements)
+        self.cstate.desktop_os = self.resolve_desktop_os()
+        self.request = clean(goal_core(self.goal))
+        os_key = self.platform_key()
+        self.trace.write("session_start", arm="voice", goal=self.goal, request=self.request, platform=self.platform,
+                         desktop_os=self.cstate.desktop_os, strict=self.settings.strict, learn=self.settings.learn)
+        try:
+            await self.snap()
+            result.auto_calls += 1
+            compiled = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
+            if compiled is None:
+                steps = await self.model_split(self.request)
+                compiled = (steps, "split") if steps else None
+            if compiled is None:
+                self.compiled_path = "planner"
+                return await self.hand_over(result, "the request did not compile into steps")
+            steps, self.compiled_path = compiled
+            self.trace.write("voice_plan", path=self.compiled_path, steps=[s.record() for s in steps])
+            for step in steps:
+                if time.monotonic() - self.started > self.limits.max_wall_seconds * 0.6:
+                    return await self.hand_over(result, "out of time for the plan")
+                rep = await self.run_step(step)
+                self.reports.append(rep)
+                if not (rep.ok and rep.verified):
+                    return await self.hand_over(result, f"step {step.label()} did not settle: {rep.error or 'unverified'}")
+            payload = {"status": "answered", "answer": self.answer} if self.answer else {"status": "completed", "answer": None}
+            status = await self._finish(payload, result)
+            if status == "done":
+                result.outcome = "done"
+                return result
+            return await self.hand_over(result, "the finish rule refused: " + "; ".join(self.rejected))
+        finally:
+            result = self.result or result
+            result.wall_seconds = round(time.monotonic() - self.started, 3)
+            result.voice = {"request": self.request, "plan_path": self.compiled_path, "model_calls": self.model_calls,
+                            "steps": [asdict(r) for r in self.reports]}  # type: ignore[attr-defined]
+            self.trace.write("voice_end", **result.voice)  # type: ignore[attr-defined]
+
+    async def hand_over(self, result: SessionResult, why: str) -> SessionResult:
+        """The E2B skills planner takes over from the current screen (or the run stops honestly)."""
+        self.trace.write("voice_handover", reason=why, planner=self.settings.planner_fallback)
+        self.reports.append(StepReport({"type": "planner", "args": {"reason": why[:200]}}, path="planner"))
+        if not self.settings.planner_fallback:
+            await self._send_done({"blocked": why[:300]}, result)
+            result.outcome = "done"
+            return result
+        prior = result
+        self.rejected = []
+        inner = await SkillsSession.run(self)
+        # keep the voice part's counts in the record
+        for key in ("calls", "error_calls", "auto_calls", "skill_calls", "skills_verified", "skills_unverified",
+                    "skills_failed", "turns", "prompt_tokens", "generated_tokens", "prefill_ms", "decode_ms"):
+            setattr(inner, key, getattr(inner, key) + getattr(prior, key))
+        if inner.first_dispatch_ms is None:
+            inner.first_dispatch_ms = prior.first_dispatch_ms
+        inner.arm = "voice"
+        inner.receipts = prior.receipts + inner.receipts
+        self.result = inner
+        return inner
+
+
+def _num(text: str) -> float | int | None:
+    m = re.search(r"-?\d+(?:\.\d+)?", text or "")
+    if not m:
+        return None
+    return float(m.group(0)) if "." in m.group(0) else int(m.group(0))
+
+
+__all__ = ["VoiceSession", "VoiceSettings", "StepReport", "extract_answer"]

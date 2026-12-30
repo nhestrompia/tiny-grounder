@@ -99,7 +99,7 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills", "cua") else cfg.planner.arm)
+            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills", "cua", "voice") else cfg.planner.arm)
             if arm == "cua":
                 from .cua.session import CuaSession
 
@@ -108,6 +108,15 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                                      desktop_os=desktop_os or detect_desktop_os(client.instructions, client.tools.values()),
                                      grounded=cfg.planner.cua_grounded, max_side=cfg.planner.cua_max_side,
                                      max_elements=cfg.planner.cua_max_elements, canvas=cfg.planner.cua_canvas)
+            elif arm == "voice":
+                from .assistant.session import VoiceSession, VoiceSettings
+
+                session = VoiceSession(client, provider, args.goal, platform, limits, trace,
+                                       include_instructions=cfg.planner.include_server_instructions,
+                                       desktop_os=desktop_os, max_elements=cfg.planner.max_elements,
+                                       settings=VoiceSettings(strict=cfg.planner.voice_strict or bool(getattr(args, "no_address_bar", False)),
+                                                              learn=cfg.planner.voice_learn,
+                                                              planner_fallback=cfg.planner.voice_planner_fallback))
             elif arm == "skills":
                 from .skills_session import SkillsSession
 
@@ -362,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
-    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills", "cua"), default="", help="override planner.arm / planner.mode")
+    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills", "cua", "voice"), default="", help="override planner.arm / planner.mode")
     run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     conv = sub.add_parser("converse", help="run a multi-turn session spec (utterances and timing hooks)")

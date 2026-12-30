@@ -91,6 +91,9 @@ class PlannerConfig:
     verifier_threshold: float = 0.9  # action goals
     value_threshold: float = -1.0  # goals that ask for a value; < 0 = verifier_threshold
     # mode "cua": a computer-use VLM acts from screenshots in its native format (cua/session.py).
+    voice_strict: bool = False  # voice mode: no address-bar URLs (the browser's default search and the site's own UI)
+    voice_learn: bool = False  # voice mode: learned recipes (never in benchmark configs)
+    voice_planner_fallback: bool = True  # voice mode: the skills planner takes over an unfinished request
     cua_family: str = ""  # mage | fara | scalecua | holo (prompt and action format)
     cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs
     cua_max_side: int = 1280  # screenshot max_side requested from tiny-grounder

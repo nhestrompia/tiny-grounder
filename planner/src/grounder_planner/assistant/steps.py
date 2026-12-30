@@ -1,0 +1,517 @@
+"""Step compiler: a spoken request becomes an ordered list of small typed steps.
+
+    "open notes and add milk to my shopping list"
+        -> open(app=Notes) -> go_to(place="shopping list") -> type(text="milk")
+
+Step types (fixed): open, go_to, search, click, type, toggle, select, set_value, read, key, confirm, save, save_as,
+rename, menu, replace, append, compute, copy, move, close_tab. Every text and target comes from the request's own
+words; the grammar never invents text. A request the grammar cannot cover returns None and goes to the model
+splitter (one json_schema call) or the model planner.
+
+The verbs and sentence shapes are the ones people use with voice assistants in general; nothing here is written for
+a particular benchmark task (tests/test_assistant.py keeps benchmark ids and phrasings out of this package).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+STEP_TYPES = ("open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
+              "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab")
+
+
+@dataclass
+class Step:
+    type: str
+    args: dict[str, Any] = field(default_factory=dict)
+    source: str = ""  # the words of the request this step came from
+
+    def label(self) -> str:
+        inner = ", ".join(f"{k}={v!r}" for k, v in self.args.items() if v not in (None, ""))
+        return f"{self.type}({inner})"
+
+    def record(self) -> dict[str, Any]:
+        return {"type": self.type, "args": dict(self.args), "source": self.source}
+
+
+# --------------------------------------------------------------------------- vocabulary (generic)
+
+APP_ALIASES = {
+    # spoken name -> (mac app, windows app)
+    "notes": ("Notes", None), "reminders": ("Reminders", None), "calendar": ("Calendar", None),
+    "calculator": ("Calculator", "Calculator"), "safari": ("Safari", None), "edge": (None, "Microsoft Edge"),
+    "microsoft edge": (None, "Microsoft Edge"), "the browser": ("Safari", "Microsoft Edge"),
+    "browser": ("Safari", "Microsoft Edge"), "web browser": ("Safari", "Microsoft Edge"),
+    "settings": ("System Settings", "Settings"), "system settings": ("System Settings", "Settings"),
+    "system preferences": ("System Settings", "Settings"), "control panel": (None, "Settings"),
+    "finder": ("Finder", "File Explorer"), "file explorer": ("Finder", "File Explorer"),
+    "explorer": (None, "File Explorer"), "files": ("Finder", "File Explorer"), "my files": ("Finder", "File Explorer"),
+    "textedit": ("TextEdit", None), "text edit": ("TextEdit", None), "notepad": (None, "Notepad"),
+    "a text editor": ("TextEdit", "Notepad"), "text editor": ("TextEdit", "Notepad"),
+    "stickies": ("Stickies", None), "sticky notes": ("Stickies", None), "clock": ("Clock", None),
+    "maps": ("Maps", None), "weather app": ("Weather", None), "the weather app": ("Weather", None),
+    "stocks": ("Stocks", None), "dictionary": ("Dictionary", None), "music": ("Music", None),
+    "quicktime": ("QuickTime Player", None), "quick time": ("QuickTime Player", None), "preview": ("Preview", None),
+    "paint": (None, "Paint"), "ms paint": (None, "Paint"), "media player": (None, "Media Player"),
+    "snipping tool": (None, "Snipping Tool"), "terminal": (None, None), "photos": ("Photos", "Photos"),
+    "mail": ("Mail", None), "messages": ("Messages", None), "facetime": ("FaceTime", None),
+    "app store": ("App Store", None), "font book": ("Font Book", None), "shortcuts": ("Shortcuts", None),
+    "word": ("Microsoft Word", "Word"), "excel": ("Microsoft Excel", "Excel"),
+}
+BROWSERS = {"Safari", "Microsoft Edge", "Google Chrome", "Firefox"}
+
+SITES = {
+    # spoken site -> domain
+    "youtube": "youtube.com", "you tube": "youtube.com", "google": "google.com", "bing": "bing.com",
+    "wikipedia": "en.wikipedia.org", "reddit": "reddit.com", "amazon": "amazon.com", "ebay": "ebay.com",
+    "twitter": "x.com", "x": "x.com", "facebook": "facebook.com", "instagram": "instagram.com",
+    "linkedin": "linkedin.com", "github": "github.com", "netflix": "netflix.com", "spotify": "open.spotify.com",
+    "gmail": "mail.google.com", "google maps": "google.com/maps", "maps": "google.com/maps",
+    "binance": "binance.com", "coinbase": "coinbase.com", "kraken": "kraken.com", "tradingview": "tradingview.com",
+    "trading view": "tradingview.com", "yahoo finance": "finance.yahoo.com", "google finance": "google.com/finance",
+    "coinmarketcap": "coinmarketcap.com", "coin market cap": "coinmarketcap.com", "coingecko": "coingecko.com",
+    "bbc": "bbc.com", "bbc news": "bbc.com/news", "cnn": "cnn.com", "the guardian": "theguardian.com",
+    "guardian": "theguardian.com", "new york times": "nytimes.com", "the new york times": "nytimes.com",
+    "hacker news": "news.ycombinator.com", "google news": "news.google.com", "imdb": "imdb.com",
+    "weather.com": "weather.com", "duckduckgo": "duckduckgo.com", "stack overflow": "stackoverflow.com",
+    "soundcloud": "soundcloud.com", "twitch": "twitch.tv", "pinterest": "pinterest.com", "etsy": "etsy.com",
+    "walmart": "walmart.com", "target": "target.com", "best buy": "bestbuy.com", "craigslist": "craigslist.org",
+    "google translate": "translate.google.com", "translate": "translate.google.com",
+    "dictionary.com": "dictionary.com", "merriam webster": "merriam-webster.com", "espn": "espn.com",
+}
+SEARCH_TEMPLATES = {
+    # domain -> search URL template ({q} is the url-encoded query)
+    "youtube.com": "youtube.com/results?search_query={q}", "google.com": "google.com/search?q={q}",
+    "bing.com": "bing.com/search?q={q}", "en.wikipedia.org": "en.wikipedia.org/w/index.php?search={q}",
+    "reddit.com": "reddit.com/search/?q={q}", "amazon.com": "amazon.com/s?k={q}", "ebay.com": "ebay.com/sch/i.html?_nkw={q}",
+    "github.com": "github.com/search?q={q}", "duckduckgo.com": "duckduckgo.com/?q={q}", "imdb.com": "imdb.com/find/?q={q}",
+    "google.com/maps": "google.com/maps/search/{q}", "news.google.com": "news.google.com/search?q={q}",
+    "etsy.com": "etsy.com/search?q={q}", "walmart.com": "walmart.com/search?q={q}",
+    "stackoverflow.com": "stackoverflow.com/search?q={q}", "soundcloud.com": "soundcloud.com/search?q={q}",
+    "open.spotify.com": "open.spotify.com/search/{q}", "x.com": "x.com/search?q={q}",
+}
+CRYPTO = {
+    "bitcoin": "BTC", "btc": "BTC", "ethereum": "ETH", "ether": "ETH", "eth": "ETH", "dogecoin": "DOGE", "doge": "DOGE",
+    "solana": "SOL", "sol": "SOL", "cardano": "ADA", "ada": "ADA", "ripple": "XRP", "xrp": "XRP", "litecoin": "LTC",
+    "polkadot": "DOT", "shiba inu": "SHIB", "shib": "SHIB", "tether": "USDT", "bnb": "BNB", "binance coin": "BNB",
+    "avalanche": "AVAX", "chainlink": "LINK", "tron": "TRX", "polygon": "MATIC", "toncoin": "TON", "pepe": "PEPE",
+}
+CRYPTO_SLUG = {"BTC": "bitcoin", "ETH": "ethereum", "DOGE": "dogecoin", "SOL": "solana", "ADA": "cardano", "XRP": "xrp",
+               "LTC": "litecoin", "DOT": "polkadot-new", "SHIB": "shiba-inu", "USDT": "tether", "BNB": "bnb",
+               "AVAX": "avalanche", "LINK": "chainlink", "TRX": "tron", "MATIC": "polygon", "TON": "toncoin", "PEPE": "pepe"}
+STOCKS = {
+    "apple": "AAPL", "microsoft": "MSFT", "google": "GOOGL", "alphabet": "GOOGL", "amazon": "AMZN", "tesla": "TSLA",
+    "nvidia": "NVDA", "meta": "META", "facebook": "META", "netflix": "NFLX", "intel": "INTC", "amd": "AMD",
+    "ibm": "IBM", "disney": "DIS", "nike": "NKE", "coca cola": "KO", "boeing": "BA", "walmart": "WMT",
+}
+CURRENCIES = {
+    "dollar": "USD", "dollars": "USD", "usd": "USD", "us dollars": "USD", "euro": "EUR", "euros": "EUR", "eur": "EUR",
+    "pound": "GBP", "pounds": "GBP", "gbp": "GBP", "british pounds": "GBP", "yen": "JPY", "jpy": "JPY",
+    "japanese yen": "JPY", "yuan": "CNY", "rmb": "CNY", "rupee": "INR", "rupees": "INR", "inr": "INR",
+    "franc": "CHF", "francs": "CHF", "swiss francs": "CHF", "canadian dollars": "CAD", "cad": "CAD",
+    "australian dollars": "AUD", "aud": "AUD", "peso": "MXN", "pesos": "MXN", "mexican pesos": "MXN",
+    "lira": "TRY", "turkish lira": "TRY", "won": "KRW", "ruble": "RUB", "rubles": "RUB", "real": "BRL", "reais": "BRL",
+    "krona": "SEK", "kronor": "SEK", "zloty": "PLN", "rand": "ZAR",
+}
+LANGUAGES = {"spanish": "es", "french": "fr", "german": "de", "italian": "it", "portuguese": "pt", "japanese": "ja",
+             "chinese": "zh-CN", "korean": "ko", "russian": "ru", "arabic": "ar", "turkish": "tr", "dutch": "nl",
+             "greek": "el", "hindi": "hi", "polish": "pl", "swedish": "sv", "english": "en", "hebrew": "iw",
+             "vietnamese": "vi", "thai": "th", "ukrainian": "uk", "indonesian": "id"}
+
+NUM = r"(\d+(?:[.,]\d+)?)"
+ARTICLE = r"(?:the|a|an|my|this|that|our|some)\s+"
+
+
+def norm(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s.%+#'-]", " ", text.casefold()).split())
+
+
+def strip_article(text: str) -> str:
+    return re.sub(rf"^{ARTICLE}", "", text.strip(), flags=re.I).strip()
+
+
+def url_q(text: str) -> str:
+    from urllib.parse import quote_plus
+
+    return quote_plus(text.strip())
+
+
+# --------------------------------------------------------------------------- one-step web intents (URL templates)
+
+@dataclass
+class WebIntent:
+    kind: str  # site | search | weather | convert | translate | define | directions | place | video | music | news | chart | price | wiki
+    address: str  # what product mode types into the address bar (no scheme)
+    query: str  # what strict mode types into the browser's default search
+    site: str = ""  # the site the request named (strict mode: open it through search, then its own search box)
+    site_query: str = ""  # strict mode: the text for the site's own search box
+    expect: tuple[str, ...] = ()  # words the page title or address should show once loaded
+    answer: str = ""  # what to read back for a question (temperature, amount, price, translation, definition)
+    play: bool = False  # click the first result (a video or a track)
+
+    def steps(self, strict: bool = False) -> list[Step]:
+        args = {"address": self.address, "query": self.query, "site": self.site, "site_query": self.site_query,
+                "expect": list(self.expect), "intent": self.kind, "strict": strict}
+        out = [Step("open", {"url": self.address, **args}, source=self.kind)]
+        if self.play:
+            out.append(Step("click", {"target": "first result", "first_result": True}, source="play"))
+        if self.answer:
+            out.append(Step("read", {"question": self.answer, "intent": self.kind}, source=self.kind))
+        return out
+
+
+QUESTION_WORDS = r"(?:what(?:'s| is| are| was)?|how(?:'s| is| much| many)?|is it|will it|tell me|show me|give me|check|look up|find out|find)"
+
+
+def _site_in(text: str) -> tuple[str, str]:
+    """The site a request names ("... on youtube", "... at binance"), as (spoken name, domain)."""
+    t = norm(text)
+    best = ("", "")
+    for name, domain in SITES.items():
+        if re.search(rf"\b(?:on|at|in|from|using|via|with)\s+(?:the\s+)?{re.escape(name)}(?:\.com)?\b", t) and len(name) > len(best[0]):
+            best = (name, domain)
+    return best
+
+
+def web_intent(text: str) -> WebIntent | None:
+    """A request that a well-known web page answers or shows, as a one-step plan. None when it is not one."""
+    t = norm(text)
+    t = re.sub(r"\b(?:right now|currently|today's|at the moment|please)\b", " ", t)
+    t = " ".join(t.split())
+    site_name, site = _site_in(t)
+
+    # weather
+    m = re.search(r"\b(?:weather|forecast|temperature|how (?:hot|cold|warm)|(?:going to|gonna) (?:rain|snow)|"
+                  r"is it (?:raining|snowing|sunny|cold|hot))\b(?:\s+(?:like|be|today|tomorrow|this week|forecast))*"
+                  r"(?:\s+(?:in|for|at|near)\s+(?P<place>[\w .'-]+?))?(?:\s+(?:today|tomorrow|this week|now|like))*$", t)
+    if m and not re.search(r"\b(?:app|setting|settings)\b", t):
+        place = (m.group("place") or "").strip()
+        q = f"weather {place}".strip()
+        return WebIntent("weather", f"bing.com/search?q={url_q(q)}", q, expect=("weather",) + ((place.split()[0],) if place else ()),
+                         answer="temperature" if re.search(r"\b(?:what|how|is it|will it|tell|temperature)\b", t) else "")
+
+    # currency conversion
+    cur = "|".join(sorted((re.escape(c) for c in CURRENCIES), key=len, reverse=True))
+    m = re.search(rf"\b(?:convert\s+|how much is\s+|what(?:'s| is)\s+)?{NUM}?\s*(?P<a>{cur})\s+(?:to|in|into)\s+(?P<b>{cur})\b", t)
+    if m:
+        amount = m.group(1) or "1"
+        a, b = CURRENCIES[m.group("a")], CURRENCIES[m.group("b")]
+        q = f"{amount} {a} to {b}"
+        return WebIntent("convert", f"bing.com/search?q={url_q(q)}", q, expect=(a, b) if False else (), answer="amount")
+
+    # translation
+    lang = "|".join(LANGUAGES)
+    m = (re.search(rf"\btranslate\s+(?P<x>.+?)\s+(?:in)?to\s+(?P<l>{lang})\b", t)
+         or re.search(rf"\bhow (?:do|would) (?:you|i) say\s+(?P<x>.+?)\s+in\s+(?P<l>{lang})\b", t)
+         or re.search(rf"\bwhat(?:'s| is)\s+(?P<x>.+?)\s+in\s+(?P<l>{lang})\b", t))
+    if m:
+        x, code = m.group("x").strip(" '\""), LANGUAGES[m.group("l")]
+        q = f"translate {x} to {m.group('l')}"
+        return WebIntent("translate", f"translate.google.com/?sl=auto&tl={code}&text={url_q(x)}&op=translate", q,
+                         site="google translate", site_query=x, expect=("translate",), answer="translation"
+                         if not t.startswith("translate") else "")
+
+    # definition
+    m = re.search(r"\b(?:define|definition of|what does\s+(?P<w2>[\w'-]+)\s+mean|meaning of|what is the meaning of)\s*(?P<w>[\w' -]*)$", t)
+    if m:
+        word = (m.group("w2") or m.group("w") or "").strip()
+        if word:
+            return WebIntent("define", f"merriam-webster.com/dictionary/{url_q(word)}", f"define {word}",
+                             site="merriam webster", site_query=word, expect=(word.split()[0],), answer="definition")
+
+    # directions and places
+    m = re.search(r"\b(?:directions|route|how (?:do i|to|can i) get|navigate|take me)\s+(?:from\s+(?P<a>.+?)\s+)?to\s+(?P<b>.+?)(?:\s+from\s+(?P<a2>.+?))?$", t)
+    if m and not re.search(r"\b(?:tab|folder|page|settings|section)\b", m.group("b")):
+        a, b = (m.group("a") or m.group("a2") or "").strip(), strip_article(m.group("b"))
+        addr = f"google.com/maps/dir/{url_q(a)}/{url_q(b)}" if a else f"google.com/maps/dir//{url_q(b)}"
+        return WebIntent("directions", addr, f"directions to {b}" + (f" from {a}" if a else ""), site="google maps",
+                         site_query=b, expect=("maps",))
+    m = re.search(r"\b(?:show me|find|where is|where's|locate|show)\s+(?P<p>.+?)\s+on (?:a |the )?(?:map|maps|google maps)$", t) \
+        or re.search(r"^(?:where is|where's)\s+(?P<p>.+)$", t)
+    if m:
+        p = strip_article(m.group("p"))
+        return WebIntent("place", f"google.com/maps/search/{url_q(p)}", f"{p} map", site="google maps", site_query=p,
+                         expect=("maps",))
+
+    # crypto and stock charts / prices
+    coin = "|".join(sorted((re.escape(c) for c in CRYPTO), key=len, reverse=True))
+    m = re.search(rf"\b(?P<c>{coin})\b", t)
+    if m and re.search(r"\b(?:chart|price|trading|at|worth|cost|value|graph|show|pull up|open|how much|trade)\b", t):
+        sym = CRYPTO[m.group("c")]
+        chart = bool(re.search(r"\b(?:chart|graph|trading|trade|candles?)\b", t)) or bool(site)
+        question = bool(re.search(r"\b(?:what|how much|price of|at|worth)\b", t)) and not chart
+        if site == "binance.com" or (chart and not site):
+            addr, sname = f"binance.com/en/trade/{sym}_USDT", "binance"
+        elif site == "coinbase.com":
+            addr, sname = f"coinbase.com/price/{CRYPTO_SLUG.get(sym, sym.lower())}", "coinbase"
+        elif site == "tradingview.com":
+            addr, sname = f"tradingview.com/symbols/{sym}USD/", "tradingview"
+        elif site == "kraken.com":
+            addr, sname = f"kraken.com/prices/{CRYPTO_SLUG.get(sym, sym.lower())}", "kraken"
+        else:
+            addr, sname = f"coinmarketcap.com/currencies/{CRYPTO_SLUG.get(sym, sym.lower())}/", "coinmarketcap"
+        return WebIntent("chart" if chart else "price", addr, f"{m.group('c')} price", site=sname,
+                         site_query=sym if sname == "binance" else m.group("c"), expect=(sym,),
+                         answer="price" if question else "")
+    stock = "|".join(sorted((re.escape(c) for c in STOCKS), key=len, reverse=True))
+    m = re.search(rf"\b(?P<s>{stock})\s+(?:stock|shares|share price|stock price|chart)\b|\bstock (?:price )?(?:of|for)\s+(?P<s2>{stock})\b", t)
+    if m:
+        sym = STOCKS[m.group("s") or m.group("s2")]
+        question = bool(re.search(r"\b(?:what|how much|at|trading at|worth)\b", t))
+        addr = f"tradingview.com/symbols/{sym}/" if site == "tradingview.com" else f"finance.yahoo.com/quote/{sym}/"
+        return WebIntent("chart" if not question else "price", addr, f"{sym} stock", site="yahoo finance", site_query=sym,
+                         expect=(sym,), answer="price" if question else "")
+
+    # media: play X (on a free web player)
+    m = re.search(r"^(?:play|put on|listen to|i want to (?:hear|listen to)|start playing)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
+    if m and not re.search(r"\b(?:file|song file|local|my music library|from my|the music app|in music|downloads?)\b", t):
+        x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", m.group("x")).strip()
+        if x:
+            q = x if re.search(r"\b(?:music|song|songs|playlist|album|mix|video|radio|podcast)\b", x) or len(x.split()) > 3 else f"{x} music"
+            dom = site if site in ("open.spotify.com", "soundcloud.com") else "youtube.com"
+            return WebIntent("music", SEARCH_TEMPLATES[dom].format(q=url_q(q)), f"{q} {dom.split('.')[0]}",
+                             site=site_name or "youtube", site_query=q, expect=("youtube",) if dom == "youtube.com" else (),
+                             play=True)
+
+    # videos: "search youtube for X", "find a video about X", "watch X on youtube"
+    m = re.search(r"\b(?:search|look)\s+(?:on\s+)?youtube\s+for\s+(?P<x>.+)$", t) \
+        or re.search(r"^(?:watch|find|show me|search for|look up|search)\s+(?:a\s+|some\s+)?(?:videos?\s+(?:of|about|on)\s+)?(?P<x>.+?)\s+(?:on|in)\s+youtube$", t) \
+        or re.search(r"^(?:find|show me|search for)\s+(?:a\s+|some\s+)?videos?\s+(?:of|about|on|for)\s+(?P<x>.+)$", t)
+    if m:
+        x = m.group("x").strip()
+        return WebIntent("video", SEARCH_TEMPLATES["youtube.com"].format(q=url_q(x)), f"{x} youtube", site="youtube",
+                         site_query=x, expect=("youtube",), play=t.startswith("watch"))
+
+    # news
+    m = re.search(r"\b(?:news|headlines)\b", t)
+    if m and re.search(r"^(?:show|open|what(?:'s| is| are)|read|give|get|check|go to|pull up|latest|top|tell)\b|\bnews$|headlines$", t):
+        about = re.search(r"\b(?:news|headlines)\s+(?:about|on|for|from)\s+(?P<x>.+)$", t)
+        if site and not about:
+            return WebIntent("news", site, f"{site_name} news", site=site_name, expect=(site_name.split()[0],))
+        if about:
+            x = about.group("x")
+            return WebIntent("news", SEARCH_TEMPLATES["news.google.com"].format(q=url_q(x)), f"{x} news",
+                             site="google news", site_query=x, expect=("news",))
+        return WebIntent("news", "news.google.com", "news", site="google news", expect=("news",))
+
+    # wikipedia
+    m = re.search(r"\b(?:look up|search|find|open|show me|read about)?\s*(?P<x>.+?)\s+on wikipedia$", t) \
+        or re.search(r"^wikipedia\s+(?:for\s+|article (?:on|about)\s+)?(?P<x>.+)$", t) \
+        or re.search(r"^(?:search|look up|open)\s+wikipedia\s+(?:for|about)\s+(?P<x>.+)$", t)
+    if m:
+        x = strip_article(m.group("x").strip())
+        return WebIntent("wiki", f"en.wikipedia.org/wiki/Special:Search?search={url_q(x)}&go=Go", f"{x} wikipedia",
+                         site="wikipedia", site_query=x, expect=("wikipedia",))
+
+    # site search: "search amazon for X", "search for X on reddit", "google X"
+    m = re.search(r"^(?:search|look)\s+(?:on\s+)?(?P<s>[\w .]+?)\s+for\s+(?P<x>.+)$", t)
+    if m and m.group("s") in SITES and SITES[m.group("s")] in SEARCH_TEMPLATES:
+        dom = SITES[m.group("s")]
+        return WebIntent("search", SEARCH_TEMPLATES[dom].format(q=url_q(m.group("x"))), f"{m.group('x')} {m.group('s')}",
+                         site=m.group("s"), site_query=m.group("x"), expect=(m.group("x").split()[0],))
+    m = re.search(r"^(?:search for|search|look up|find|look for)\s+(?P<x>.+?)\s+(?:on|at)\s+(?P<s>[\w .]+)$", t)
+    if m and m.group("s") in SITES and SITES[m.group("s")] in SEARCH_TEMPLATES:
+        dom = SITES[m.group("s")]
+        return WebIntent("search", SEARCH_TEMPLATES[dom].format(q=url_q(m.group("x"))), f"{m.group('x')} {m.group('s')}",
+                         site=m.group("s"), site_query=m.group("x"), expect=(m.group("x").split()[0],))
+    m = re.search(r"^(?:google|bing)\s+(?P<x>.+)$", t) or re.search(r"^(?:search the web|search online|web search)\s+for\s+(?P<x>.+)$", t)
+    if m:
+        eng = "google.com" if t.startswith("google") else "bing.com"
+        return WebIntent("search", SEARCH_TEMPLATES[eng].format(q=url_q(m.group("x"))), m.group("x"),
+                         expect=(m.group("x").split()[0],))
+
+    # open a site: "go to reddit", "open youtube.com", "take me to the bbc"
+    m = re.search(r"^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\s+(?P<s>.+?)(?:\s+(?:website|site|page|homepage|dot com))?$", t)
+    if m:
+        s = strip_article(m.group("s"))
+        if s in SITES:
+            return WebIntent("site", SITES[s], s, site=s, expect=(s.split()[0],))
+        if re.fullmatch(r"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|edu|gov|co|uk|de|fr|tv|ai|dev|app)(?:/\S*)?", s):
+            return WebIntent("site", s, s, expect=(s.split(".")[0].replace("www", "") or s,))
+    return None
+
+
+# --------------------------------------------------------------------------- clause grammar
+
+CLAUSE_VERBS = (
+    "open", "launch", "start", "go", "navigate", "switch", "bring", "click", "press", "tap", "hit", "choose", "pick",
+    "select", "type", "write", "enter", "add", "put", "append", "insert", "search", "look", "find", "turn", "enable",
+    "disable", "set", "change", "make", "increase", "decrease", "raise", "lower", "mute", "unmute", "read", "tell",
+    "what", "how", "show", "save", "rename", "close", "copy", "move", "replace", "create", "new", "delete", "check",
+    "uncheck", "toggle", "submit", "confirm", "play", "pause", "stop", "reload", "refresh", "zoom", "scroll", "empty",
+)
+SPLIT = re.compile(r"\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+then\s+|\s+then\s+|\s+and\s+|;\s*)(?=(?:" +
+                   "|".join(CLAUSE_VERBS) + r")\b)", re.I)
+
+
+def split_clauses(text: str) -> list[str]:
+    """Split on and/then/commas, but only where the next words start a new clause with a verb
+    ("add milk and eggs" stays one clause; "open notes and add milk" is two)."""
+    parts = [p.strip(" ,.") for p in SPLIT.split(text.strip()) if p and p.strip(" ,.")]
+    return parts
+
+
+def app_name(spoken: str, platform: str) -> str | None:
+    """The app a spoken name means on this platform (None: not a known app)."""
+    s = strip_article(norm(spoken)).removesuffix(" app").strip()
+    if s in APP_ALIASES:
+        mac, win = APP_ALIASES[s]
+        return (win if platform == "windows" else mac) or None
+    return None
+
+
+ON = r"(?:on|true|enable|enabled|1)"
+
+
+def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | None:
+    c = clause.strip()
+    t = norm(c)
+
+    # open / launch an app (or a site inside a desktop request)
+    m = re.match(r"^(?:open|launch|start|bring up|fire up|run|switch to|go to|bring)\s+(?:up\s+)?(?P<x>.+?)$", t)
+    if m:
+        x = m.group("x")
+        x = re.sub(r"\s+(?:app|application|window)$", "", x)
+        app = app_name(x, platform)
+        if app:
+            return [Step("open", {"app": app}, c)]
+        if prev and m.group(0).startswith(("go to", "switch to")):
+            return [Step("go_to", {"place": strip_article(x)}, c)]
+        tab = re.match(r"^(?:the\s+)?(?P<x>.+?)\s+tab$", x)
+        if tab:
+            return [Step("go_to", {"place": tab.group("x"), "tab": True}, c)]
+        if m.group(0).startswith(("go to", "switch to")):
+            return [Step("go_to", {"place": strip_article(x)}, c)]
+        if re.fullmatch(r"[a-z][\w .-]{1,30}", x) and len(x.split()) <= 3 and not prev:
+            return [Step("open", {"app": " ".join(w.capitalize() for w in strip_article(x).split())}, c)]
+        return [Step("go_to", {"place": strip_article(x)}, c)]
+
+    # browser tabs and navigation
+    m = re.match(r"^close\s+(?:the\s+|this\s+|that\s+|my\s+)?(?:(?P<x>.+?)\s+)?tab$", t)
+    if m:
+        return [Step("close_tab", {"tab": (m.group("x") or "").strip()}, c)]
+    if re.match(r"^(?:open|make)?\s*(?:a\s+)?new tab$", t):
+        return [Step("key", {"keys": "MOD+T", "expect": "new tab"}, c)]
+    if re.match(r"^(?:go back|back|previous page)$", t):
+        return [Step("key", {"keys": "ALT+LEFT" if platform == "windows" else "CMD+[", "expect": "back"}, c)]
+    if re.match(r"^(?:reload|refresh)(?: the| this)?(?: page)?$", t):
+        return [Step("key", {"keys": "MOD+R", "expect": "reload"}, c)]
+
+    # add X to Y / put X in Y
+    m = re.match(r"^(?:add|put|append|insert|write)\s+(?P<x>.+?)\s+(?:to|in|into|on|onto)\s+(?:the\s+|my\s+)?(?P<y>.+?)$", t)
+    if m:
+        x, y = _orig(c, m.group("x")), m.group("y")
+        return [Step("go_to", {"place": y}, c), Step("append", {"text": x}, c)]
+    m = re.match(r"^(?:add|append)\s+(?P<x>.+)$", t)
+    if m and prev:
+        return [Step("append", {"text": _orig(c, m.group("x"))}, c)]
+
+    # type X [in/into Y]
+    m = re.match(r"^(?:type|write|enter|input)\s+(?P<x>.+?)(?:\s+(?:in|into|in the|into the)\s+(?:the\s+)?(?P<y>[\w ]+?(?:field|box|bar|search|area))\b)?$", t)
+    if m:
+        args = {"text": _orig(c, m.group("x")), "field": m.group("y") or None}
+        return [Step("type", args, c)]
+
+    # search for X (in the current app)
+    m = re.match(r"^(?:search|look)\s+(?:for\s+)?(?P<x>.+?)$", t)
+    if m:
+        return [Step("search", {"query": _orig(c, m.group("x"))}, c)]
+
+    # toggles
+    m = (re.match(r"^(?:turn|switch|set)\s+(?P<o>on|off)\s+(?:the\s+)?(?P<x>.+)$", t)
+         or re.match(r"^(?:turn|switch|set)\s+(?:the\s+)?(?P<x>.+?)\s+(?P<o>on|off)$", t)
+         or re.match(r"^(?P<o>enable|disable|activate|deactivate)\s+(?:the\s+)?(?P<x>.+)$", t)
+         or re.match(r"^(?P<o>check|uncheck|tick|untick)\s+(?:the\s+)?(?P<x>.+?)(?:\s+(?:box|checkbox))?$", t))
+    if m:
+        on = m.group("o") in ("on", "enable", "activate", "check", "tick")
+        x = m.group("x")
+        if re.fullmatch(r"dark mode|dark theme|night mode", x):
+            return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
+        return [Step("toggle", {"setting": x, "on": on}, c)]
+    m = re.match(r"^(?:switch|change|set)\s+(?:to|it to)\s+(?P<x>dark|light)\s+(?:mode|theme|appearance)$", t) \
+        or re.match(r"^(?:use|go)\s+(?P<x>dark|light)\s+(?:mode|theme)$", t) \
+        or re.match(r"^make (?:it|everything|the screen|the computer)\s+(?P<x>dark|light)$", t)
+    if m:
+        on = m.group("x") == "dark"
+        return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
+    if re.match(r"^(?:mute|silence)(?: the)?(?: sound| volume| audio| computer)?$", t):
+        return [Step("set_value", {"control": "volume", "value": 0, "unit": "percent"}, c)]
+
+    # numeric settings: "set the volume to 20 percent", "turn the brightness down to 30%"
+    m = re.match(rf"^(?:set|turn|change|put|make|bring|move)\s+(?:the\s+|my\s+)?(?P<x>[\w ]+?)\s+(?:up\s+|down\s+)?(?:to|at)\s+(?:about\s+|around\s+)?{NUM}\s*(?P<u>%|percent|per cent|points?)?$", t) \
+        or re.match(rf"^(?:turn|bring)\s+(?:up|down)\s+(?:the\s+)?(?P<x>[\w ]+?)\s+to\s+{NUM}\s*(?P<u>%|percent|per cent)?$", t)
+    if m:
+        return [Step("set_value", {"control": m.group("x").strip(), "value": float(m.group(2)) if "." in m.group(2) else int(m.group(2)),
+                                   "unit": "percent" if m.group("u") else ""}, c)]
+    m = re.match(r"^(?:turn|crank|bring)\s+(?:the\s+)?(?P<x>volume|sound|brightness)\s+(?P<d>up|down)(?:\s+(?:a bit|a little|some))?$", t) \
+        or re.match(r"^(?P<d>increase|decrease|raise|lower)\s+(?:the\s+)?(?P<x>volume|sound|brightness)(?:\s+(?:a bit|a little|some))?$", t)
+    if m:
+        up = m.group("d") in ("up", "increase", "raise")
+        return [Step("set_value", {"control": m.group("x"), "delta": 25 if up else -25, "unit": "percent"}, c)]
+
+    # set X to Y (an option)
+    m = re.match(r"^(?:set|change|switch|make)\s+(?:the\s+|my\s+)?(?P<x>[\w ]+?)\s+(?:to|into)\s+(?P<y>.+)$", t)
+    if m:
+        return [Step("select", {"control": m.group("x"), "option": _orig(c, m.group("y"))}, c)]
+
+    # save / save as / rename
+    m = re.match(r"^save\s+(?:it|this|the (?:file|document|note))?\s*as\s+(?P<x>.+)$", t)
+    if m:
+        return [Step("save_as", {"path": _orig(c, m.group("x"))}, c)]
+    if re.match(r"^save(?:\s+(?:it|this|the (?:file|document|changes|note)))?$", t):
+        return [Step("save", {}, c)]
+    m = re.match(r"^rename\s+(?:the\s+)?(?P<x>.+?)\s+(?:to|as)\s+(?P<y>.+)$", t)
+    if m:
+        return [Step("rename", {"item": _orig(c, m.group("x")), "new_name": _orig(c, m.group("y"))}, c)]
+    m = re.match(r"^replace\s+(?P<x>.+?)\s+with\s+(?P<y>.+)$", t)
+    if m:
+        return [Step("replace", {"find": _orig(c, m.group("x")), "text": _orig(c, m.group("y"))}, c)]
+    m = re.match(r"^(?P<v>copy|move)\s+(?:the\s+)?(?P<x>.+?)\s+(?:to|into)\s+(?:the\s+)?(?P<y>.+)$", t)
+    if m:
+        return [Step(m.group("v"), {"item": _orig(c, m.group("x")), "destination": _orig(c, m.group("y"))}, c)]
+    m = re.match(r"^(?:choose|pick|use)\s+(?P<x>.+?)\s+from\s+(?:the\s+)?(?P<y>.+?)(?:\s+menu)?$", t)
+    if m:
+        return [Step("menu", {"path": [m.group("y").title(), _orig(c, m.group("x"))]}, c)]
+
+    # click / select an item
+    m = re.match(r"^(?:click|press|tap|hit|choose|pick|select)\s+(?:on\s+)?(?:the\s+)?(?P<x>.+?)(?:\s+(?:button|link|option|tab))?$", t)
+    if m:
+        return [Step("click", {"target": _orig(c, m.group("x"))}, c)]
+    if re.match(r"^(?:submit|confirm|ok|okay|done|send it|go)$", t):
+        return [Step("confirm", {}, c)]
+
+    # a question: read it off the screen
+    if re.match(r"^(?:what|how|when|where|who|which|is|are|does|do|did|can|tell me|read|show me|give me|list)\b", t):
+        return [Step("read", {"question": c}, c)]
+    return None
+
+
+def _orig(clause: str, lowered: str) -> str:
+    """The original-case words of ``lowered`` inside ``clause`` (the grammar matched on normalised text)."""
+    i = clause.casefold().find(lowered)
+    return clause[i:i + len(lowered)] if i >= 0 else lowered
+
+
+def compile_request(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
+    """(steps, path) for a request, or None when the grammar does not cover it. ``path`` is "url" for a one-step web
+    intent, "grammar" for clause steps. ``platform`` is "macos" or "windows" (the desktop the agent acts on)."""
+    clauses = split_clauses(text)
+    if len(clauses) == 1:
+        wi = web_intent(clauses[0])
+        if wi is not None:
+            return wi.steps(strict), "url"
+    steps: list[Step] = []
+    for i, clause in enumerate(clauses):
+        wi = web_intent(clause) if i == 0 or steps and steps[-1].type == "open" and steps[-1].args.get("app") in BROWSERS else None
+        if wi is not None:
+            steps += wi.steps(strict)
+            continue
+        got = parse_clause(clause, platform, steps)
+        if got is None:
+            return None
+        steps += got
+    return (steps, "grammar") if steps else None
+
+
+__all__ = ["Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]
