@@ -564,3 +564,13 @@ def test_scroll_more_pages_a_virtualized_sidebar_until_nothing_new(monkeypatch) 
     new = asyncio.run(s.scroll_more({"sidebar", "wi-fi"}))
     assert [e["label"] for e in new] == ["Users & Groups"]
     assert len(acts) == 2 and all(a["op"] == "scroll" and a["ref"] == side["ref"] for a in acts)
+
+
+def test_a_reply_to_the_question_picks_a_label() -> None:
+    s = make_session()
+    one = {"labels": ["Energy"]}
+    assert s.reply_to_ask("yes", one) == "Energy" and s.reply_to_ask("yes please", one) == "Energy"
+    assert s.reply_to_ask("no, I meant Sound", one) == "Sound"
+    assert s.reply_to_ask("I mean the energy one", {"labels": ["Battery", "Energy"]}) == "Energy"
+    assert s.reply_to_ask("yes", {"labels": ["Battery", "Energy"]}) is None
+    assert s.reply_to_ask("open the wifi settings", one) is None

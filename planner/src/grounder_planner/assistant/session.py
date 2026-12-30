@@ -342,17 +342,33 @@ class VoiceSession(SkillsSession):
 
     CONFIRM = re.compile(r"(?i)^(?:yes|yeah|yep|yup|correct|right|that's (?:it|right|the one)|that one|sure|ok(?:ay)?)"
                          r"(?:[, ]+(?:please|that one|do it))?$")
+    # "no, I meant Sound" / "I mean the Sound one": the user names the control themselves
+    NAMED = re.compile(r"(?i)^(?:no[,.!]?\s*)?(?:i meant|i mean|pick|it's|it is)\s+(?:the\s+)?(.+?)(?:\s+one)?[.!]?$")
 
-    async def answer_ask(self, result: SessionResult, pending: dict[str, Any]) -> SessionResult:
+    def reply_to_ask(self, reply: str, pending: dict[str, Any]) -> str | None:
+        """The label a reply to the open question chooses: a confirmation takes the one suggestion, a named choice
+        takes that name (one of the suggestions, or any other label: the postcondition still has to hold)."""
+        reply = reply.strip()
+        labels = [str(x) for x in pending.get("labels") or []]
+        if self.CONFIRM.match(reply):
+            return labels[0] if len(labels) == 1 else None
+        m = self.NAMED.match(reply)
+        if not m:
+            return None
+        named = m.group(1).strip()
+        return next((lab for lab in labels if same_place(lab, named)), named)
+
+    async def answer_ask(self, result: SessionResult, pending: dict[str, Any], label: str | None = None) -> SessionResult:
         """The user confirmed the suggested control of the last question ("Did you mean 'Energy'?" -> "yes"): act on
         it, then check the ORIGINAL request's postcondition with that alias. Only when it holds is the alias learned
         (phrase -> label, in that app); otherwise nothing is stored and the run says so."""
         labels = pending.get("labels") or []
-        if len(labels) != 1:
+        label = label or (labels[0] if len(labels) == 1 else None)
+        if not label:
             await self._send_done({"blocked": "Which one do you mean? Say its name."}, result)
             result.outcome = "done"
             return result
-        label, phrase, app = labels[0], str(pending.get("phrase") or ""), str(pending.get("app") or "")
+        phrase, app = str(pending.get("phrase") or ""), str(pending.get("app") or "")
         self.trace.write("voice_ask_confirmed", phrase=phrase, label=label, app=app, request=pending.get("request"))
         if app:
             await self.skill("open_app", {"app": app, "window": None})
@@ -1074,8 +1090,8 @@ class VoiceSession(SkillsSession):
             result.auto_calls += 1
             compiled = None
             pending = self.memory.pending_ask() if self.memory is not None and self.settings.learn else None
-            if pending and self.CONFIRM.match(self.request.strip()):
-                return await self.answer_ask(result, pending)
+            if pending and (self.CONFIRM.match(self.request.strip()) or self.NAMED.match(self.request.strip())):
+                return await self.answer_ask(result, pending, self.reply_to_ask(self.request, pending))
             if pending:
                 self.memory.set_pending_ask(None)  # a new request: the open question lapses
             if self.memory is not None and self.settings.learn:
