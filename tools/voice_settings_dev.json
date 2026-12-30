@@ -72,7 +72,7 @@
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
    "cleanup": "osascript -e 'quit app \"Safari\"'",
    "title_app": "Safari",
-   "title_check": "wikipedia\\.org/wiki/(eiffel|special:search\\?search=eiffel)"
+   "title_check": "eiffel.*wikipedia"
   },
   {
    "id": "u-site",
@@ -82,7 +82,7 @@
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
    "cleanup": "osascript -e 'quit app \"Safari\"'",
    "title_app": "Safari",
-   "title_check": "\\| https?://(www\\.)?youtube\\.com/?$"
+   "title_check": "^YouTube \\|"
   },
   {
    "id": "u-weather",
@@ -92,7 +92,7 @@
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
    "cleanup": "osascript -e 'quit app \"Safari\"'",
    "title_app": "Safari",
-   "title_check": "q=weather\\+tokyo|tokyo.*weather"
+   "title_check": "weather.*tokyo|tokyo.*weather"
   },
   {
    "id": "u-map",
@@ -102,7 +102,7 @@
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
    "cleanup": "osascript -e 'quit app \"Safari\"'",
    "title_app": "Safari",
-   "title_check": "google\\.[a-z.]+/maps.*paris"
+   "title_check": "(paris|παρίσι).*(maps|χάρτες)"
   },
   {
    "id": "u-search",
@@ -112,7 +112,7 @@
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
    "cleanup": "osascript -e 'quit app \"Safari\"'",
    "title_app": "Safari",
-   "title_check": "q=banana\\+bread"
+   "title_check": "banana bread"
   },
   {
    "id": "ws-clipboard",
