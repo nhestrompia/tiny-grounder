@@ -478,8 +478,96 @@ Environment:
 Until these are fixed, every macOS settings change through the grounder stops at `not_found`. The step's error says
 so ("the pane's controls are not in the accessibility tree").
 
+### voice-v1: the E4B slot-form splitter (post-hoc, commit c37c82e1, Dec 30)
+
+**What changed.** The order is now rules first, then the E4B splitter when the rules decline, then the executor. This
+follows the step-split pilot (`t3/step-split-pilot` 8ad15a14, `docs/step-split-pilot.md`): E4B zero-shot under a GBNF
+step grammar got 93.6% exact on its wild set, against 75.6% for the rules.
+
+- **Code:** `planner/src/grounder_planner/assistant/split.py` ports the pilot's schema, GBNF and conventions prompt,
+  with six abstention examples added.
+- **Call:** the splitter sends a raw `grammar`, not `response_format`.
+- **Conversion:** slot steps go back to the executor's steps; a web `open {intent, query}` goes through the
+  compiler's own URL templates.
+- **Refusals:** invented text, and a setting with no place on this OS, are refused.
+- **Abstention:** `{"steps": []}` becomes a question to the user.
+- **No autonomous planner** (`voice_planner_fallback = false`): a step that doesn't settle is an honest stop.
+- **Unchanged:** word-match picking, the postcondition done rule and learning.
+- **Config:** `planner/configs/voice-v1.toml` runs `unsloth/gemma-4-E4B-it-GGUF` Q4_K_M at revision bfc15c38, on port
+  8091 under the llama lock. E4B also does the picks and answer reads.
+
+**The json_schema bug reported by the pilot did not reproduce on voice-v0's payload.** voice-v0's `model_split`
+request returned its content:
+- on the E2B server: 1.3 s, 88 tokens, finish=stop;
+- on E4B: 0.5–0.7 s, including the pilot's full anyOf step schema;
+- with an empty `reasoning_content` every time, with or without `thinking_budget_tokens`.
+
+voice-v0's provider sends `chat_template_kwargs.enable_thinking=false` and `thinking_budget_tokens=0` with every
+schema. The E2B split's real problem was quality: `open_item` for Calculator, and invented text.
+
+**Memory (peak, M5 host and Mac VM):**
+
+| process | peak |
+|---|---|
+| E4B llama-server | 5.8 GB RSS, which counts the mmapped weights and the 32k-context KV cache; physical footprint 887 MB (peak 926 MB) |
+| Parakeet (onnx-asr, int8, CPU) | 911 MB RSS |
+| tiny-grounder MCP server (desktop, in the Mac VM) | 70 MB RSS |
+
+**Tests:** planner 780 passed, root 3416 passed and 81 skipped. They cover:
+- the conversion;
+- abstention and refusals;
+- that a raw grammar is sent, not `response_format`;
+- that an abstention asks and never runs the planner;
+- that no prompt example is within word Jaccard 0.5 of any everyday or demo benchmark text (the failure message gives
+  only a count).
+
+**Dev check (Mac, my own requests):**
+- the 20 desktop requests: 19/20, 0 false successes;
+- 7 settings requests: 4/7, 0 false successes.
+
+Both were 100% rules: E4B was never needed, because the rules cover the dev set. The dev check doesn't exercise the
+splitter.
+
+**Everyday runs, post-hoc, frozen at c37c82e1.** Both were stopped early under the stop-early rule, after 15 Mac and 10
+Windows tasks:
+
+| set | tasks | voice-v1 pass | Haiku pass, same tasks | voice-v1 false successes | Haiku claimed-but-failed | median wall (v1 / Haiku) | median tool calls (v1 / Haiku) | model calls (v1 / Haiku) | rules / E4B split / ask / stop |
+|---|---|---|---|---|---|---|---|---|---|
+| Mac desktop | 15 of 30 | 4 | 14 | 0 | 1 | 4.5 s / 16.9 s | 7 / 14 | 7 / 226 | 11 / 1 / 3 / 9 |
+| Win web, product | 10 of 23 | 1 | 5 | 1 | 5 | 3.2 s / 21.9 s | 5.5 / 13 | 2 / 155 | 9 / 1 / 0 / 9 |
+| Win settings (dev) | 4 | 0 | n/a | 0 | n/a | 9.2 s | n/a | 3 | 4 / 0 / 0 / 1 |
+
+The last column gives the path each request took. "Stop" counts the requests that ended at a step that didn't settle,
+some of them after the rules or the splitter had planned them.
+
+**Root causes.** The splitter is not what decides these numbers:
+
+1. **The splitter is rarely reached, and the rules are confidently wrong.** The rules took 11/15 Mac and 9/10 Windows
+   requests, and E4B split only one request in each set. Some of those rule plans are wrong in a way E4B never gets
+   to correct:
+   - a rename and a move kept the location in the item name ("draft file in my documents", "receipt from my
+     downloads");
+   - a chess move on a web page became a file `move`.
+
+   The pilot measured the rules at 12.8–29% confident-wrong. Rules-first ordering keeps those errors.
+2. **The executor and the done rule fail after a good plan.** On Windows web, 9 of 10 requests ended at a step that
+   didn't settle:
+   - the done rule refused a verified page open 3 times ("the goal's change could not be identified");
+   - "click the first result" changed nothing twice;
+   - the answer read found nothing on the screen.
+
+   On the Mac, set_value volume found no slider (the known AX gap) twice, and answer reads failed three times.
+3. **Without the planner there is no recovery.** There were 0 planner hand-overs. Each failed step became an honest
+   stop, which is fast (4.5 s and 3.2 s medians) but finishes nothing.
+4. **The abstentions were right.** E4B asked on 3 Mac requests (a timer, an alarm and a calendar event). None of these
+   is a step in the schema, so the agent asked instead of guessing.
+
+The false success on Windows is a rule read of a wrong number on an exchange-rate page.
+
 ## Known gaps
 
+- **voice-v1 (E4B splitter):** the splitter is rarely reached. Most losses are rule mis-parses that run first, and
+  executor or done-rule failures after a correct plan (see the voice-v1 section).
 - **Most desktop requests fall back to the E2B planner** (17/30 in the final Mac row at b87fa310). The step executor
   lacks working macros for search, rename and move on macOS.
 - **macOS System Settings controls can't be reached** through the grounder on macOS 26: a stale AX tree after a pane
