@@ -391,3 +391,47 @@ def test_a_described_setting_has_no_literal_value_to_read_back():
     intents = goal_intents("Change the body text to a font other than the document default and save.")
     assert any(i.kind == "set" and i.new == "" for i in intents)
     assert [i.new for i in goal_intents("Set the format for new documents to plain text.")] == ["plain text"]
+
+
+# ---------------------------------------------------------------- answer coverage
+
+
+def test_asked_parts_split_only_lists_of_attributes_or_question_words():
+    from grounder_planner.skills.answers import asked_parts
+    names = lambda q: [p for p, _ in asked_parts(q)]  # noqa: E731
+    assert names("Retrieve the assignment and opening date for ticket 12 from the open browser.") == ["assignment", "opening date"]
+    assert names("What is the status and the date of order 12?") == ["status", "date"]
+    assert names("Tell me who and when opened the ticket.") == ["who", "when"]
+    assert names("Report the name, price and rating of the cheapest mug.") == ["name", "price", "rating"]
+    assert names("Who is ticket 12 assigned to?") == [] and names("Find the salt and pepper shaker.") == []
+    assert names("What is the shipping status of order 12?") == []
+
+
+def test_an_answer_must_cover_each_asked_part():
+    from grounder_planner.skills.answers import asked_parts, uncovered
+    parts = asked_parts("Retrieve the assignment and opening date for ticket 12.")
+    line = "Opened Opened | 2026-07-27 (in Ticket 12: Upload stalls)"
+    assert uncovered(parts, line, [line]) == ["assignment"]  # the recorded false success: the date line alone
+    assert uncovered(parts, "Ivan Castillo, 2026-07-27", ["Assignee | Ivan Castillo", line]) == []  # by labelled value
+    assert uncovered(parts, "Assigned to Ivan Castillo; opened 2026-07-27", []) == []  # by name
+    unlabelled = ["T-12 | Upload stalls | Ivan Castillo"]  # a table row: no label shows which column is which
+    assert uncovered(parts, "Ivan Castillo, 2026-07-27", unlabelled) == ["assignment", "opening date"]
+
+
+async def test_a_partial_answer_is_refused_and_ends_blocked(tmp_path):
+    from grounder_planner.session import Limits, SessionResult, Trace
+    from grounder_planner.skills.base import SkillResult
+    from grounder_planner.skills_session import SkillsSession
+    from planner_fakes import FakeProvider
+    from test_skills import Client
+    trace = tmp_path / "t.jsonl"
+    goal = "Task: Who is ticket 12 assigned to? The user then said: Retrieve the assignment and opening date for ticket 12."
+    s = SkillsSession(Client(MiniDesktop()), FakeProvider([]), goal, "web", Limits(max_turns=4), Trace(trace))
+    s.result = SessionResult(outcome="running")
+    line = "Opened Opened | 2026-07-27 (in Ticket 12)"
+    s.history = [SkillResult(skill="read_value", args={"query": "opened"}, ok=True, verified=None, texts=[line])]
+    for _ in range(4):
+        await s._finish({"status": "answered", "answer": line}, s.result)
+    assert s.result.done_args and "blocked" in s.result.done_args["result"]
+    events = [json.loads(x) for x in trace.read_text().splitlines()]
+    assert any(e.get("type") == "answer_uncovered" and e["missing"] == ["assignment"] for e in events)

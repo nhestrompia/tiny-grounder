@@ -30,6 +30,7 @@ from .skills.base import SkillContext, SkillResult, execute
 from .skills.ranker import DefaultRanker
 from .skills.registry import FINISH, FINISH_LINE, FINISH_STATUSES, decision_schema, load, response_format
 from .skills.summary import render
+from .skills.answers import asked_parts, uncovered
 from .skills.intents import Facts, goal_intents, unmet
 from .state import CompactState, goal_core, norm
 
@@ -844,6 +845,15 @@ class SkillsSession(PlannerSession):
                 # a goal that asks for a change is finished by the change, not by an answer that names it
                 why = "the goal asks for a change, not an answer: finish completed once the change is verified"
             why = why or answer_shape_problem(self.goal, args["answer"])
+            if not why:
+                # a question (or a "retrieve X and Y" request) that asks for several parts is answered only when the answer covers each of them
+                parts = asked_parts(turns_of(core)[-1])
+                missing = uncovered(parts, str(args["answer"]), [*evidence, *result.receipts[-30:]]) if parts else []
+                if missing:
+                    why = (f"the question asks for {' and '.join(p for p, _ in parts)}, and the answer does not give "
+                           f"{' or '.join(missing)} (nothing read under that label): read each part and answer with "
+                           "all of them, or report_blocked")
+                    self.trace.write("answer_uncovered", parts=[p for p, _ in parts], missing=missing)
             if support == "derived":
                 self.trace.write("answer_derived", answer=args["answer"])
             payload = {"answered": args["answer"]}
