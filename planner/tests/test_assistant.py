@@ -592,3 +592,23 @@ def test_the_request_own_words_are_not_evidence_that_its_item_is_shown() -> None
     # a read whose query names the item, from a window that isn't the item, is not an answer from it
     assert check("what's on my travel checklist", "read_value", {"query": "what's on my travel checklist", "source": "Downloads"}, "Untitled")
     assert not check("what's on my travel checklist", "read_value", {"query": "x", "source": "Travel Checklist"}, "read 'passport'")
+
+
+def test_scroll_more_stops_on_the_page_that_shows_the_wanted_row(monkeypatch) -> None:
+    s = make_session()
+    side = {"ref": "ax-s:r1:n1", "label": "Sidebar", "role": "outline"}
+    s._last_receipt = SimpleNamespace(payload={"elements": [side, {"ref": "ax-s:r1:n2", "label": "Wi-Fi"}]})
+    pages = [[side, {"ref": "ax-s:r2:n9", "label": "Users & Groups"}], [side, {"ref": "ax-s:r3:n2", "label": "Wi-Fi"}]]
+    acts: list = []
+
+    async def fake_act(action):
+        acts.append(action)
+        return SimpleNamespace(ok=True)
+
+    async def fake_snap(**args):
+        return SimpleNamespace(payload={"elements": pages.pop(0)})
+
+    monkeypatch.setattr(s, "act", fake_act)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    asyncio.run(s.scroll_more({"sidebar", "wi-fi"}, stop=lambda e: e["label"] == "Users & Groups"))
+    assert [a["direction"] for a in acts] == ["down"]  # the row stays on screen for the click

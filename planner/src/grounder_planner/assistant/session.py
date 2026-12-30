@@ -585,10 +585,11 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_alias", phrase=phrase, app=app, expansions=out[1:])
         return out
 
-    async def scroll_more(self, seen: set[str]) -> list[dict[str, Any]]:
+    async def scroll_more(self, seen: set[str], stop: Any = None) -> list[dict[str, Any]]:
         """A virtualized list or sidebar shows only its visible rows, and it reopens where it was left: scroll it down,
         then up, reading again each page, until the list stops moving (its own scroll range; at most 6 pages down and
-        12 up)."""
+        12 up). With ``stop``, it stops on the first page showing a row that ``stop`` accepts, so that row stays on
+        screen for the click."""
         r = self._last_receipt
         side = next((e for e in elements_of(r) if norm_label(elem_label(e)) in ("sidebar", "source list") and e.get("ref")),
                     None) if r is not None else None
@@ -613,6 +614,9 @@ class VoiceSession(SkillsSession):
                 prev = labels
                 seen.update(norm_label(elem_label(e)) for e in fresh)
                 new += fresh
+                if stop is not None and any(stop(e) for e in elements_of(snap)):
+                    self.trace.write("voice_scroll_list", new=len(new), stopped=direction)
+                    return new
         self.trace.write("voice_scroll_list", new=len(new))
         return new
 
@@ -636,7 +640,8 @@ class VoiceSession(SkillsSession):
 
         hit = matches(cands)
         if not hit:
-            more = await self.scroll_more({norm_label(elem_label(e)) for e in cands})
+            more = await self.scroll_more({norm_label(elem_label(e)) for e in cands},
+                                          stop=lambda e: (not places or is_place_candidate(e)) and bool(matches([e])))
             cands += [e for e in more if not places or is_place_candidate(e)]
             hit = matches(cands)
         labels = list(dict.fromkeys(h[0] for h in hit))
