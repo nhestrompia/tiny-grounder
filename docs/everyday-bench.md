@@ -113,6 +113,11 @@ The `flaky` column of the task table has the reason per task. In short:
   but the content area stays blank and the title stays "Untitled", even after a forced restart of Safari and its
   WebKit helpers. Fixing it needs a VM reboot or a new GUI login, which this work may not do. Mac web results below
   are marked accordingly.
+- Two names changed after Haiku ran them, because the planner skills leakage guard flags years the skill code uses
+  as examples: ev-mac-new-folder's folder went from "taxes 2026" to "taxes 2027", and ev-win-find-taxes's file from
+  "taxes-2025" to "taxes-2019". The task and its checker are otherwise identical; Haiku's records are kept.
+- A transport failure (the Windows sshd dropping) is never an agent FAIL: the runner retries the task with backoff,
+  and a record that still shows one is INVALID with an `infra:` reason and is rerun.
 - Haiku's first run of the Windows dark-mode task (correctly reported as blocked by activation) was set aside with
   the task; it is not in the results.
 - The Windows VM's sshd drops connections for minutes at a time. The runner retries every copy and helper call and
