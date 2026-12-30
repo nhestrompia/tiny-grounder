@@ -166,10 +166,25 @@ class Engine:
         gen: list[int] = []
         thinking, think_n = (open_id in id_list[-3:]), 0
         finish = "length"
-        for _ in range(max_tokens):
-            nxt = int(mx.argmax(logits, axis=-1).item())
-            if think is not None and thinking and think_n >= int(think) and nxt != close_id:
-                nxt = close_id
+
+        def step(token: Any, index: int) -> Any:
+            """Queue the logits after `token` (sequence position n + index) without waiting for them."""
+            p = mx.full((3, 1, 1), n + index + delta, dtype=mx.int32)
+            nxt_logits = lm(token.reshape(1, 1), cache=cache, position_ids=p).logits[:, -1, :]
+            y = mx.argmax(nxt_logits, axis=-1)
+            mx.async_eval(y)
+            return y
+
+        y = mx.argmax(logits, axis=-1)
+        mx.async_eval(y)
+        for i in range(max_tokens):
+            last = i + 1 >= max_tokens
+            if think is not None and thinking and think_n >= int(think):
+                nxt = close_id  # budget spent: close the think block (known before reading y)
+                y_next = None if last else step(mx.array([close_id]), i)
+            else:
+                y_next = None if last else step(y, i)  # queue the next token before reading this one
+                nxt = int(y.item())
             if nxt in stop:
                 finish = "stop"
                 break
@@ -180,9 +195,9 @@ class Engine:
                 thinking = False
             elif thinking:
                 think_n += 1
-            p = mx.full((3, 1, 1), n + len(gen) - 1 + delta, dtype=mx.int32)
-            logits = lm(mx.array([[nxt]]), cache=cache, position_ids=p).logits[:, -1, :]
-            mx.eval(logits)
+            if y_next is None:
+                break
+            y = y_next
         t2 = time.perf_counter()
         prefill_tokens = n - start
         return SimpleNamespace(
