@@ -142,6 +142,7 @@ class VoiceSession(SkillsSession):
         self.memory = memory
         self.reports: list[StepReport] = []
         self.plan_steps: list[Step] = []
+        self.consent_looked = False
         self.model_calls = 0
         self.request = ""
         self.compiled_path = ""
@@ -255,7 +256,15 @@ class VoiceSession(SkillsSession):
         args = {k: v for k, v in args.items() if k in skill.properties}
         assert self.result is not None
         await self._run_skill(skill, args, self.result)
-        return self.history[-1]
+        res = self.history[-1]
+        for _ in range(2 if name == "open_app" else 0):
+            # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
+            if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
+                break
+            await asyncio.sleep(2.0)
+            await self._run_skill(skill, args, self.result)
+            res = self.history[-1]
+        return res
 
     async def skill_settled(self, name: str, args: dict[str, Any], tries: int = 3) -> SkillResult:
         """A skill whose element may not be there yet (a pane still loading after a click): look again after a
@@ -367,6 +376,19 @@ class VoiceSession(SkillsSession):
                 self.trace.write("voice_consent", label=elem_label(e))
                 await asyncio.sleep(1.0)
                 return await self.refresh(1500)
+        if self.browsing and not self.consent_looked:
+            # a consent dialog can sit outside the snapshot's budget: look for its decline button once
+            self.consent_looked = True
+            try:
+                found = await self.call("find", {"text": "Reject"}, skill="voice")
+            except MacroStop:
+                return receipt
+            for e in elements_of(found):
+                if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                    await self.act({"op": "click", "ref": e["ref"]})
+                    self.trace.write("voice_consent", label=elem_label(e), via="find")
+                    await asyncio.sleep(1.0)
+                    return await self.refresh(1500)
         return receipt
 
     def signature(self) -> str:
@@ -386,6 +408,15 @@ class VoiceSession(SkillsSession):
         for w in window_list(self._last_receipt):
             if is_browser_title(str(w.get("title") or "")):
                 return w
+        return None
+
+    ADDRESS = re.compile(r"(?i)^(?:address and search bar|address bar|search or enter (?:an )?address|"
+                         r"smart search field|search or enter website name)$")
+
+    def address_bar_ref(self) -> str | None:
+        for e in elements_of(self._last_receipt) if self._last_receipt is not None else []:
+            if e.get("ref") and self.ADDRESS.match(elem_label(e).strip()):
+                return str(e["ref"])
         return None
 
     def browser_app(self) -> str:
@@ -490,12 +521,6 @@ class VoiceSession(SkillsSession):
             await self.open_address(step, rep)
             return
         res = await self.skill("open_app", {"app": step.args["app"], "window": None})
-        for _ in range(2):
-            # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
-            if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
-                break
-            await asyncio.sleep(2.0)
-            res = await self.skill("open_app", {"app": step.args["app"], "window": None})
         if not res.ok and step.args["app"] in BROWSERS:
             await self.launch_browser()
             res = await self.skill("open_app", {"app": step.args["app"], "window": None})
@@ -552,8 +577,18 @@ class VoiceSession(SkillsSession):
         """Type ``text`` into the address bar and wait for the front window's title to change (or, when the same page
         is loaded again, for the act receipt's page_replaced and a title that shows ``expect``). The new title."""
         before = self.front_title()
-        receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
-                       {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"})
+        addr = self.address_bar_ref()
+        if addr is None:
+            await self.snap()
+            addr = self.address_bar_ref()
+        if addr is not None:
+            # by ref: a ref names its surface, so the keys reach the browser even when other surfaces are open
+            receipt = await self.act({"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
+            if receipt is None or not receipt.ok:
+                addr = None
+        if addr is None:
+            receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
+                                     {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"})
         replaced = receipt is not None and "page_replaced" in receipt.text
         title = before
         typed = text.casefold()[:40]
