@@ -66,7 +66,7 @@ def test_typed_text_comes_from_the_request() -> None:
 @pytest.mark.parametrize("text,kind,args", [
     ("switch on dark mode", "toggle", {"setting": "dark mode", "on": True}),
     ("switch to light mode", "toggle", {"setting": "dark mode", "on": False}),
-    ("disable bluetooth", "toggle", {"setting": "bluetooth", "on": False}),
+    ("disable bluetooth", "setting", {"name": "bluetooth", "on": False}),
     ("set the brightness to 40 percent", "set_value", {"control": "brightness", "value": 40}),
     ("silence the computer", "set_value", {"control": "volume", "value": 0}),
     ("rename notes.txt to ideas.txt", "rename", {"item": "notes.txt", "new_name": "ideas.txt"}),
@@ -290,7 +290,9 @@ def test_bench_configs_disable_learning() -> None:
 def test_no_benchmark_leakage_in_intent_code() -> None:
     """The intent grammar is written from general knowledge: no everyday task id or request phrasing in it."""
     tasks = json.loads((ROOT / "everyday" / "tasks.json").read_text(encoding="utf-8"))["tasks"]
-    source = "\n".join(p.read_text(encoding="utf-8").casefold() for p in PKG.glob("*.py"))
+    files = [*PKG.glob("*.py"), PKG.parent / "skills" / "intents.py", *(PKG.parent / "skills" / "library").glob("*.json"),
+             *(ROOT / "tools").glob("voice_*dev*.json")]  # intents, alias/settings data and the dev request sets too
+    source = "\n".join(p.read_text(encoding="utf-8").casefold() for p in files)
     tests = Path(__file__).read_text(encoding="utf-8").casefold()
     flat_source = " ".join(re.sub(r"[^\w\s']", " ", source).split())
     flat_tests = " ".join(re.sub(r"[^\w\s']", " ", tests).split())
@@ -506,6 +508,84 @@ def test_address_value_reads_a_field_change_in_an_act_receipt() -> None:
     assert vs.address_value(SimpleNamespace(payload={"controls": [{"ref": "a", "label": "Search", "value": "x"}]})) == ""
     assert vs.URLISH.fullmatch("en.wikipedia.org/wiki/Special:Search?search=a+b&go=Go")
     assert not vs.URLISH.fullmatch("weather tokyo")
+
+
+def test_settings_requests_compile_to_one_setting_step() -> None:
+    def steps(r, p="macos"):
+        got = compile_request(r, p)
+        return [(s.type, s.args) for s in got[0]] if got else None
+    assert steps("make the key repeat rate as fast as it goes") == [("setting", {"name": "key repeat", "value": "max"})]
+    assert steps("use 24-hour time") == [("setting", {"name": "24-hour time", "on": True})]
+    assert steps("stop using 24 hour time", "windows") == [("setting", {"name": "24-hour time", "on": False})]
+    assert steps("change the accent colour to purple") == [("setting", {"name": "accent color", "value": "Purple"})]
+    assert steps("always show the scroll bars") == [("setting", {"name": "scroll bars", "value": "Always"})]
+    assert steps("always show the scroll bars", "windows") == [("setting", {"name": "scroll bars", "on": True})]
+    assert steps("reduce motion", "windows") == [("setting", {"name": "animations", "on": False})]
+    # opening a pane is navigation, not a change; appearance keeps the measured dark-mode path
+    assert steps("open the bluetooth settings")[0] == ("open", {"app": "System Settings"})
+    assert steps("switch my computer over to the dark appearance")[0][0] == "toggle"
+    assert steps("turn on night light", "windows") == [("setting", {"name": "night light", "on": True})]
+    assert steps("turn on night light", "macos")[0][0] == "toggle"  # not in the macOS index: the generic toggle
+
+
+def _setting_session(monkeypatch, os_key, results, landed_labels=()):
+    s = make_session()
+    s.platform_key = lambda: os_key
+    calls: list = []
+
+    async def fake_skill(name, args, **kw):
+        calls.append((name, args))
+        return results.get(name, SimpleNamespace(ok=True, verified=True, evidence=f"{name} ok", error=""))
+
+    async def fake_settled(name, args, tries=3):
+        return await fake_skill(name, args)
+
+    async def fake_landed(label, tries=6):
+        return label in landed_labels
+
+    async def fake_go_to(step, rep):
+        calls.append(("go_to", step.args["place"]))
+        rep.ok = rep.verified = True
+
+    monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "skill_settled", fake_settled)
+    monkeypatch.setattr(s, "landed", fake_landed)
+    monkeypatch.setattr(s, "do_go_to", fake_go_to)
+    return s, calls
+
+
+def test_setting_step_opens_settings_goes_down_the_pane_path_then_sets_the_control(monkeypatch) -> None:
+    s, calls = _setting_session(monkeypatch, "windows", {}, landed_labels=("Personalization",))
+    rep = vs.StepReport(vs.Step("setting", {"name": "dock hiding", "on": True}).record())
+    asyncio.run(s.do_setting(vs.Step("setting", {"name": "dock hiding", "on": True}), rep))
+    assert calls == [("open_app", {"app": "Settings", "window": None}), ("go_to", "Taskbar"),
+                     ("toggle", {"target": "Automatically hide the taskbar", "checked": True})]
+    assert rep.ok and rep.verified
+
+
+def test_setting_step_kinds_and_the_macos_gap(monkeypatch) -> None:
+    s, calls = _setting_session(monkeypatch, "macos", {})
+    asyncio.run(s.do_setting(vs.Step("setting", {"name": "key repeat", "value": "max"}), vs.StepReport({})))
+    assert calls[-1] == ("select_option", {"target": "Key repeat rate", "value": "max"})
+    asyncio.run(s.do_setting(vs.Step("setting", {"name": "accent color", "value": "Purple"}), vs.StepReport({})))
+    assert calls[-1] == ("click", {"target": "Purple"})
+    missing = SimpleNamespace(ok=False, verified=None, evidence="", error="not_found: nothing here matches 'Magnification'")
+    s, calls = _setting_session(monkeypatch, "macos", {"toggle": missing})
+    rep = vs.StepReport({})
+    asyncio.run(s.do_setting(vs.Step("setting", {"name": "dock magnification", "on": True}), rep))
+    assert not rep.ok and "accessibility tree" in rep.error
+    rep = vs.StepReport({})
+    asyncio.run(s.do_setting(vs.Step("setting", {"name": "night light", "on": True}), rep))
+    assert not rep.ok and "no macos place" in rep.error
+
+
+def test_spoken_setting_requests_need_a_verified_change() -> None:
+    from grounder_planner.skills.intents import Facts, goal_intents, unmet
+    asked = goal_intents("use 24-hour time", spoken=True)
+    assert [i.kind for i in asked] == ["set"]
+    assert unmet(asked, Facts(steps=[_r("open_app", {"app": "System Settings"}, "front window 'General'")]))
+    assert unmet(asked, Facts(steps=[_r("toggle", {"target": "24-hour time", "checked": True}, "the switch reads on")])) == []
+    assert [i.kind for i in goal_intents("open the bluetooth settings", spoken=True)] == ["navigate"]
 
 
 def test_same_place_is_exact_after_normalising() -> None:

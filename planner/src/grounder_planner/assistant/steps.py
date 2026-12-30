@@ -13,11 +13,13 @@ a particular benchmark task (tests/test_assistant.py keeps benchmark ids and phr
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-STEP_TYPES = ("quit", "open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
+STEP_TYPES = ("setting", "quit", "open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
               "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab",
               "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file")
 
@@ -381,6 +383,71 @@ def app_name(spoken: str, platform: str) -> str | None:
 ON = r"(?:on|true|enable|enabled|1)"
 
 
+SETTINGS: dict[str, Any] = json.loads((Path(__file__).parent.parent / "skills" / "library" / "settings.json")
+                                      .read_text(encoding="utf-8"))["settings"]
+OFF_WORDS = re.compile(r"\b(?:off|disable|deactivate|stop|don't|dont|do not|never|no longer|uncheck|untick|hide|remove|"
+                       r"get rid of|without)\b")
+MAX_WORDS = re.compile(r"\b(?:max|maximum|fastest|quickest|highest|as fast as|all the way up|top speed)\b")
+MIN_WORDS = re.compile(r"\b(?:min|minimum|slowest|lowest|as slow as|all the way down)\b")
+
+
+def setting_match(t: str, os_key: str) -> tuple[str, str] | None:
+    """(setting name, matched phrase) of the settings index entry a normalised request names on this OS: the longest
+    phrase wins ("auto hide the taskbar" over "hide the taskbar")."""
+    best: tuple[str, str] | None = None
+    for name, spec in SETTINGS.items():
+        if os_key not in spec:
+            continue
+        for phrase in spec["words"]:
+            pw = norm(phrase)
+            if re.search(r"(?<![\w-])" + re.escape(pw) + r"(?![\w-])", t) and (best is None or len(pw) > len(best[1])):
+                best = (name, pw)
+    return best
+
+
+def setting_clause(c: str, t: str, platform: str) -> list[Step] | None:
+    """A change to a known system setting ("make the key repeat rate as fast as it goes", "use 24-hour time",
+    "always show the scroll bars"): one setting step that opens the settings app, goes to the setting's pane and sets
+    its control. Opening a pane is navigation, not a change, and stays with the pane rule."""
+    if re.match(r"^(?:open|go to|take me to|bring up|pull up|show me the|where (?:is|are))\b", t) \
+            or re.search(r"\b(?:settings|preferences|pane)$", t):
+        return None
+    os_key = "windows" if platform == "windows" else "macos"
+    hit = setting_match(t, os_key)
+    if hit is None:
+        return None
+    name, phrase = hit
+    spec, place = SETTINGS[name], SETTINGS[name][os_key]
+    rest = t.replace(phrase, " ")
+    off = bool(OFF_WORDS.search(rest))
+    if any(norm(w) in t for w in place.get("invert_words", [])):
+        off = not off
+    if name == "appearance":  # the measured dark-mode path (do_toggle -> appearance)
+        dark = "light" not in t and "auto" not in t
+        if "auto" in t:
+            return None
+        on = dark != off
+        return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
+    args: dict[str, Any] = {"name": name}
+    kind = place["kind"]
+    if kind == "toggle":
+        args["on"] = not off
+    elif kind in ("choice", "select"):
+        options = spec.get("options", {})
+        word = max((w for w in options if re.search(r"(?<![\w-])" + re.escape(norm(w)) + r"(?![\w-])", t)), key=len, default="")
+        value = options.get(word) or (spec.get("default_on") if not off else None)
+        if not value:
+            return None
+        args["value"] = value
+    elif kind == "slider":
+        n = re.search(r"\b(\d{1,3})\b", rest)
+        value = "max" if MAX_WORDS.search(rest) else "min" if MIN_WORDS.search(rest) else (n.group(1) if n else "")
+        if not value:
+            return None
+        args["value"] = value
+    return [Step("setting", args, c)]
+
+
 def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | None:
     c = clause.strip()
     t = norm(c)
@@ -405,6 +472,11 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         app = app_name(re.sub(r"\s+(?:app|application)$", "", m.group("x")), platform)
         if app:
             return [Step("quit", {"app": app}, c)]
+
+    # a change to a known system setting (skills/library/settings.json): open the app, the pane, set the control
+    setting = setting_clause(c, t, platform)
+    if setting is not None:
+        return setting
 
     # a settings pane: "show me the bluetooth settings", "bring up the displays pane", "notifications in settings"
     m = re.match(r"^(?:open|show(?: me)?|bring up|pull up|take me to|go to|get me)\s+(?:the\s+)?"

@@ -36,7 +36,7 @@ from ..skills.registry import response_format
 from ..skills_session import SkillsSession
 from ..state import CompactState, goal_core
 from .cleanup import clean
-from .steps import BROWSERS, STEP_TYPES, USER_FOLDERS, Step, compile_request
+from .steps import BROWSERS, SETTINGS, STEP_TYPES, USER_FOLDERS, Step, compile_request
 
 PICK_CANDIDATES = 48  # a whole settings sidebar (about 35 rows) fits
 
@@ -541,7 +541,7 @@ class VoiceSession(SkillsSession):
                 await handler(step, rep)
         except MacroStop as exc:
             rep.ok, rep.error = False, f"stopped: {exc}"
-        if rep.ok and rep.verified and step.type in ("toggle", "set_value", "select"):
+        if rep.ok and rep.verified and step.type in ("toggle", "set_value", "select", "setting"):
             # the step read the setting back changed: that is the verified setting change the postcondition asks for
             self.mark_verified("toggle", {k: str(v) for k, v in step.args.items()}, rep.evidence)
         if rep.ok and rep.verified:
@@ -1067,6 +1067,40 @@ class VoiceSession(SkillsSession):
             return
         await self.resolve_or_pick(rep, step, "toggle", {"target": step.args["setting"], "checked": bool(step.args.get("on", True))},
                                    "target", "control")
+
+    async def do_setting(self, step: Step, rep: StepReport) -> None:
+        """A known setting (skills/library/settings.json): open the settings app, go down the setting's pane path (each
+        place must be shown: its title or heading), then set its control by kind and read it back."""
+        os_key = "windows" if self.platform_key() == "windows" else "macos"
+        place = SETTINGS[step.args["name"]].get(os_key)
+        rep.path = "skill"
+        if place is None:
+            rep.error = f"no {os_key} place is known for {step.args['name']!r}"
+            return
+        res = await self.skill("open_app", {"app": "Settings" if os_key == "windows" else "System Settings", "window": None})
+        if not res.ok:
+            self.settle(rep, res, "skill")
+            return
+        for label in place["pane"]:
+            if await self.landed(label, tries=1):
+                continue
+            sub = StepReport(Step("go_to", {"place": label}, "setting").record())
+            await self.do_go_to(Step("go_to", {"place": label}, "setting"), sub)
+            if not (sub.ok and sub.verified):
+                rep.error = f"could not open {label!r}: {sub.error or 'not shown'}"
+                return
+        kind = place["kind"]
+        if kind == "toggle":
+            res = await self.skill_settled("toggle", {"target": place["control"], "checked": bool(step.args.get("on", True))}, tries=4)
+        elif kind == "choice":
+            res = await self.skill_settled("click", {"target": step.args["value"]}, tries=4)
+        else:
+            res = await self.skill_settled("select_option", {"target": place["control"], "value": str(step.args["value"])}, tries=4)
+        self.settle(rep, res, "skill")
+        if not res.ok and res.error.startswith("not_found") and os_key == "macos":
+            # macOS 26 System Settings: the pane is on screen but its controls are not in the AX tree after a sidebar
+            # switch (see docs/voice-v0.md, "System Settings controls on macOS 26")
+            rep.error += " (the pane's controls are not in the accessibility tree)"
 
     async def appearance(self, step: Step, rep: StepReport) -> None:
         mode = step.args.get("appearance") or ("Dark" if step.args.get("on", True) else "Light")

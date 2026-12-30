@@ -237,6 +237,10 @@ def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
     if not web and re.search(r"\b(?:dark|light) (?:mode|theme)\b|^(?:turn|switch) (?:on|off)\b|\bturn (?:it |the \w+ )?(?:on|off|up|down)\b"
                              r"|^(?:enable|disable|mute|unmute)\b", t, re.I) and not any(i.kind == "set" for i in out):
         add(Intent("set"))
+    elif not web and not any(i.kind == "set" for i in out) and _names_a_setting(t):
+        # "use 24-hour time", "make the key repeat rate as fast as it goes": a change to a known setting
+        out[:] = [i for i in out if i.kind != "navigate"]
+        add(Intent("set"))
     for i in out:
         if i.kind == "set" and i.new:
             i.new = re.sub(r"\s*(?:percent|%)$", "", i.new, flags=re.I)  # "35 percent" is shown as 35
@@ -246,6 +250,15 @@ def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
         for i in out:
             if i.kind == "navigate" and not i.target:
                 i.target = _clean(m.group("x"))
+
+
+def _names_a_setting(t: str) -> bool:
+    from ..assistant.steps import norm, setting_match  # the settings index; imported late (no import cycle)
+    n = norm(t)
+    if re.match(r"^(?:open|go to|take me to|bring up|pull up|show me the|where (?:is|are))\b", n) \
+            or re.search(r"\b(?:settings|preferences|pane)$", n):
+        return False
+    return setting_match(n, "macos") is not None or setting_match(n, "windows") is not None
 
 
 def _shown(target: str, facts: Facts, names: Iterable[str] | None = None, evidence_only: bool = False) -> bool:
