@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import shlex
+import signal
 import statistics
 import subprocess
 import sys
@@ -198,6 +199,7 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0] not in ("run", "report"):
         print(__doc__)
         return 2
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped run still cleans up and releases its lock
     if argv[0] == "report":
         report([Path(a) for a in argv[1:]])
         return 0
