@@ -397,6 +397,91 @@ def test_to_browser_opens_the_browser_surface_before_keyless_keys(monkeypatch) -
     assert asyncio.run(s.to_browser()) and len(opened) == 1  # once per session
 
 
+def test_to_browser_on_macos_opens_the_browser_by_name(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    s._last_receipt = SimpleNamespace(data={"surface": {"title": "Downloads"}}, text="", surface="ax-finder")
+    asked: list = []
+
+    async def fake_snap():
+        return s._last_receipt
+
+    async def fake_skill(name, args, **kw):
+        asked.append((name, args))
+        return SimpleNamespace(ok=True, verified=True, evidence="front window 'Start Page'", error="")
+
+    async def no_launch():
+        raise AssertionError("the Windows desktop-shortcut launch is not for macOS")
+
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "launch_browser", no_launch)
+    assert asyncio.run(s.to_browser())
+    assert asked == [("open_app", {"app": "Safari", "window": None})]
+    assert asyncio.run(s.to_browser()) is True
+
+
+def test_to_browser_on_macos_fails_when_the_browser_will_not_open(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    s._last_receipt = SimpleNamespace(data={"surface": {"title": "Downloads"}}, text="", surface="ax-finder")
+
+    async def fake_snap():
+        return s._last_receipt
+
+    async def fake_skill(name, args, **kw):
+        return SimpleNamespace(ok=False, verified=None, evidence="", error="open_failed")
+
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(s, "skill", fake_skill)
+    assert asyncio.run(s.to_browser()) is False
+
+
+def test_navigate_types_a_full_address_and_reads_the_address_field(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    field_ = {"ref": "ax-safari:r1:ax43", "label": "smart search field", "role": "textbox", "value": ""}
+    s._last_receipt = SimpleNamespace(data={"surface": {"title": "Start Page"}, "controls": [field_]}, payload={"controls": [field_]}, text="", surface="ax-safari")
+    typed: list = []
+    landed = {"surface": {"title": "Start Page"},  # the window title lags the page
+              "controls": [{**field_, "ref": "ax-safari:r2:ax42", "value": "https://www.youtube.com/"}]}
+
+    async def fake_act(*actions):
+        typed.extend(a.get("text") for a in actions if a.get("op") == "type")
+        return SimpleNamespace(ok=True, text="", data={}, payload={})
+
+    async def fake_snap():
+        s._last_receipt = SimpleNamespace(data=landed, payload=landed, text="", surface="ax-safari")
+        return s._last_receipt
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(s, "act", fake_act)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
+    s.browsing, s.browser_opened = True, True
+    async def at_browser():
+        return True
+
+    monkeypatch.setattr(s, "to_browser", at_browser)
+    step = vs.Step("open", {"url": "youtube.com", "address": "youtube.com", "expect": ["youtube"], "strict": False})
+    rep = vs.StepReport(step.record())
+    asyncio.run(s.open_address(step, rep))
+    assert typed == ["https://youtube.com"]
+    assert rep.ok and rep.verified and "youtube.com" in rep.evidence
+
+
+def test_address_value_reads_a_field_change_in_an_act_receipt() -> None:
+    change = {"state_changes": [{"ref": "ax-safari:r2:ax42", "role": "textbox", "label": "smart search field",
+                                 "changes": {"value": {"after": "https://www.bing.com/search?q=x"}}}]}
+    r = SimpleNamespace(data=change, payload=change)
+    assert vs.address_value(r) == "https://www.bing.com/search?q=x"
+    assert vs.address_value(SimpleNamespace(payload={"controls": [{"ref": "a", "label": "Search", "value": "x"}]})) == ""
+    assert vs.URLISH.fullmatch("en.wikipedia.org/wiki/Special:Search?search=a+b&go=Go")
+    assert not vs.URLISH.fullmatch("weather tokyo") and not vs.URLISH.fullmatch("https://x.com")
+
+
 def test_same_place_is_exact_after_normalising() -> None:
     assert vs.same_place("Desktop & Dock", "desktop and dock") and vs.same_place("Wi‐Fi", "wifi")
     assert vs.same_place("Displays", "display") and vs.same_place("Keyboard", "keyboard settings")

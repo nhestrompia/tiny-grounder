@@ -148,6 +148,26 @@ def extract_answer(kind: str, text: str, step: Step) -> str:
     return ""
 
 
+URLISH = re.compile(r"(?i)(?!https?://)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#]\S*)?")
+ADDRESS_LABEL = re.compile(r"(?i)^(?:address and search bar|address bar|search or enter (?:an )?address|"
+                           r"smart search field|search or enter website name)$")
+
+
+def address_value(receipt: Any) -> str:
+    """The URL a browser's address field holds in a receipt ("" when none): a listed control's value, or an act's
+    state change of that field."""
+    if receipt is None:
+        return ""
+    for e in elements_of(receipt):
+        if not ADDRESS_LABEL.match(elem_label(e).strip()):
+            continue
+        after = ((e.get("changes") or {}).get("value") or {}).get("after") if isinstance(e.get("changes"), dict) else None
+        value = after if isinstance(after, str) else e.get("value")
+        if isinstance(value, str) and "." in value and " " not in value.strip():
+            return value.strip()
+    return ""
+
+
 class VoiceSession(SkillsSession):
     """One request: compile, execute step by step, finish through the skills finish rule; else the E2B planner."""
 
@@ -764,6 +784,14 @@ class VoiceSession(SkillsSession):
         if w is None:
             await self.snap()
             w = self.browser_window()
+        if w is None and self.platform_key() == "macos":
+            # macOS lists no other apps' windows and the browser is a named app: open it by name (a desktop request
+            # like "directions to X" starts from Finder or any other app, never from a browser)
+            res = await self.skill("open_app", {"app": self.browser_app(), "window": None})
+            if res.ok:
+                self.browser_opened = True
+                return True
+            return False
         if w is None and not await self.launch_browser():
             return False
         w = self.browser_window()
@@ -780,6 +808,11 @@ class VoiceSession(SkillsSession):
         """Type ``text`` into the address bar and wait for the front window's title to change (or, when the same page
         is loaded again, for the act receipt's page_replaced and a title that shows ``expect``). The new title."""
         before = self.front_title()
+        if URLISH.fullmatch(text.strip()):
+            # a bare domain plus Enter lets the browser complete it to a history entry (youtube.com -> an old video);
+            # a full address is taken as typed
+            text = "https://" + text.strip()
+        self.last_address = ""
         addr = self.address_bar_ref()
         if addr is None:
             await self.snap()
@@ -805,6 +838,10 @@ class VoiceSession(SkillsSession):
             await asyncio.sleep(1.2)
             await self.snap()
             title = self.front_title()
+            # the address field shows where the browser is; a desktop window title can lag the page
+            self.last_address = address_value(self._last_receipt) or address_value(receipt) or self.last_address
+            if expect and self.last_address and any(e.casefold() in self.last_address.casefold() for e in expect):
+                break
             if typed and title.casefold().startswith(typed):
                 continue  # the browser shows the typed address as the title until the page has loaded
             if title and title != before and not title.startswith(("New tab", "Untitled", "Loading")):
@@ -840,10 +877,11 @@ class VoiceSession(SkillsSession):
                 await self.snap()
                 title = self.front_title()
         low = title.casefold()
-        hit = [e for e in expect if e and e in low]
-        if title and (hit if expect else True) and not low.startswith("new tab"):
+        where = str(getattr(self, "last_address", "") or "")
+        hit = [e for e in expect if e and (e in low or e in where.casefold())]
+        if title and (hit if expect else True) and (not low.startswith("new tab") or where):
             rep.ok = rep.verified = True
-            rep.evidence = f"front window title is now {title!r}"
+            rep.evidence = f"front window title is now {title!r}" + (f"; the address bar shows {where[:120]!r}" if where else "")
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
         else:
             rep.ok = bool(title)
