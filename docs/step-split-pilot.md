@@ -177,7 +177,21 @@ replied `[]`. Confident-wrong is a valid, non-empty output with wrong steps; tho
 | E4B LoRA (Opus-10) | B | 56 | 80.4 | 88.3 | 100.0 | 19.6 | 0.0 | 0.611 |
 | E4B LoRA (Opus-10) | C | 78 | 76.9 | 88.0 | 100.0 | 23.1 | 0.0 | 0.686 |
 | E4B LoRA (Opus-10) | C_haiku | 82 | 73.2 | 83.9 | 100.0 | 26.8 | 0.0 | 0.683 |
-<!-- conv rows -->
+| E4B LoRA, conventions as system prompt (`e4b-ss1-conv`) | A | 225 | 35.1 | 59.5 | 100.0 | 64.9 | 0.0 | 0.577 |
+| E4B LoRA, conventions prompt | B | 56 | 76.8 | 87.1 | 100.0 | 23.2 | 0.0 | 0.593 |
+| E4B LoRA, conventions prompt | C | 78 | 61.5 | 79.8 | 100.0 | 38.5 | 0.0 | 0.669 |
+| E4B LoRA, conventions prompt | C_haiku | 82 | 65.9 | 79.9 | 100.0 | 34.1 | 0.0 | 0.650 |
+
+**The conventions-prompt variant** is the same data trained with the full conventions text as the system prompt
+instead of the one-liner (200 iterations; 912-token examples; 47 min at 0.07 it/s). The question was whether a
+described but unseen kind survives fine-tuning. It doesn't. The LoRA pulls E4B well *below* its own zero-shot:
+
+- **C:** 61.5% against 93.6% zero-shot;
+- **A:** 35.1% against 84.0%;
+- **confident-wrong on C:** 38.5% against 6.4%.
+
+On ~750 rows from 20 families, fine-tuning overwrites the instruction following that makes the zero-shot model work,
+and it does not add to it.
 
 Rules latency is the Python compiler alone. Model latency includes the HTTP round trip, and the prompt prefix is
 cached.
@@ -344,7 +358,9 @@ would fail for any training budget. The others fail on their own as well.
   rules first, call E4B zero-shot under `schema.gbnf()` only when they decline, and add a few abstention examples to
   the prompt.
 - **E2B zero-shot is not enough** (23–41% confident-wrong). It pads plans with extra steps.
-- **A fine-tune worth trying later** would differ from this pilot in two ways:
+- **A fine-tune worth trying later** would differ from this pilot in two ways. The conventions-prompt variant above
+  shows that a small LoRA on this data costs more than it gains, so a full version would need much broader data
+  first:
   - every step kind in training, so no held-out kinds, plus explicit abstention rows;
   - the conventions kept in the prompt, so new kinds can still be described.
 
@@ -368,4 +384,10 @@ tools/step_split/with_lock.sh "<what>" zsh -c 'G=tools/step_split/gpu.sh; $G tra
 $P -m tools.step_split.evaluate table && $P -m tools.step_split.evaluate misses
 ```
 
-Wall time was about 3 h, most of it waiting for the shared GPU lock. Teacher spend was $0.42.
+Wall time was about 3 h:
+
+- ~45 min waiting for the shared GPU lock;
+- ~50 min for the conventions-prompt fine-tune;
+- the rest building data, training and evaluating.
+
+Teacher spend was $0.42.
