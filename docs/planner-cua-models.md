@@ -15,15 +15,19 @@ Offline next-action accuracy on 56 single-step items (macOS 20, Windows 20, web 
 | Mage-VL-Cowork 4B | 4-bit | 2.9G | 3.7 GB (MLX peak 4.3 GB) | 1.1 s | 10.4 | 41 | 11/56 (20%) | 31% | 20% | 10% | 10/56 (18%) | 31% | 5% | 20% |
 | Mage-VL-Cowork 4B | 8-bit | 5.0G | 4.7 GB (MLX peak 6.5 GB) | 2.3 s | 14.5 | 24 | 14/56 (25%) | 38% | 10% | 30% | 14/56 (25%) | 38% | 15% | 25% |
 | Fara1.5-4B | 4-bit | 2.9G | 3.7 GB (MLX peak 4.6 GB) | 1.1 s | 5.0 | 45 | 10/56 (18%) | 25% | 15% | 15% | 13/56 (23%) | 25% | 10% | 35% |
-| Fara1.5-4B | 8-bit | 5.0G | 5.2 GB (MLX peak 6.7 GB) | 2.3 s | 7.0 | 25 | 10/56 (18%) | 38% | 10% | 10% | 11/56 (20%) | 38% | 5% | 20% |
-| Fara1.5-9B | 4-bit | 5.6G | 6.6 GB (MLX peak 7.6 GB) | 1.5 s | 9.5 | 26 | 16/56 (29%) | 38% | 20% | 30% | — | — | — | — |
+| Fara1.5-4B | 8-bit | 4.8G | 5.2 GB (MLX peak 6.7 GB) | 2.3 s | 7.0 | 25 | 10/56 (18%) | 38% | 10% | 10% | 11/56 (20%) | 38% | 5% | 20% |
+| Fara1.5-9B | 4-bit | 5.6G | 5.4 GB (MLX peak 7.6 GB) | 1.8 s | 9.5 | 26 | 16/56 (29%) | 38% | 20% | 30% | 16/56 (29%) | 38% | 15% | 35% |
+| ScaleCUA-Qwen3.5-9B | 4-bit | 5.6G | 6.1 GB (MLX peak 7.5 GB) | 1.5 s | 10.7 | 26 | 16/56 (29%) | 50% | 5% | 35% | 17/56 (30%) | 50% | 15% | 30% |
 
-**Pending (lock yield, 2026-12-28):** Fara1.5-9B 4-bit grounded, Fara1.5-9B 8-bit (native and grounded), and
-ScaleCUA 4-bit (downloaded, still to convert and score). This table is regenerated when they finish.
+Not run: Fara1.5-9B 8-bit (by the plan, only if 9B-4bit grounded beat every model; it did not) and ScaleCUA 8-bit
+(skipped; at 9B and 8-bit it would be well over 10 s/step).
 
-- **No model uses refs.** In grounded mode no model ever answered with a ref (0 of 224 replies). The refs are an
-  add-on none of them was trained on, so the snapshot text only nudges which element they pick: +3 for Fara-4B, −1
-  for Mage-4bit, ±0 at 8-bit.
+- **Models almost never use refs.** In grounded mode only Fara1.5-9B ever answered with a ref, 6 times in 336
+  replies. The refs are an add-on none of them was trained on, so the snapshot text mostly just nudges which element
+  they pick: +3 for Fara-4B, +1 for ScaleCUA, −1 for Mage-4bit, ±0 for Fara-9B and both 8-bit models.
+- **The 9B models tie.** Fara1.5-9B and ScaleCUA both get 16/56 native. ScaleCUA is strongest on web (50%) and weakest
+  on macOS (5%). It writes about 270 tokens a step against Fara's 120, so it is 4 s slower. Its licence is also
+  unclear for commercial use.
 - **Misses are wrong choices, not drift.** Once the canvas is right, a missed click lands a median 10% of the image
   side from the gold box. That is a different element, not a near miss.
 - **8-bit costs time.** Decode drops from 41–45 to about 25 tok/s. Fara-4B gains nothing from it; Mage gains 3
@@ -139,13 +143,38 @@ rounded to multiples of 32: Mage 1920×1088 → 2040; Fara 1440×896 → 1260.
 
 - **Mage's time is decode.** Its `<think>` block runs about 300 tokens, which is 70% of the step. A smaller image
   barely helps; a shorter or skipped think block would.
-- **Fara's time splits evenly** between prefill and decode, and most of the prefill is text. Its system prompt and
-  tool schema come to about 1.6k tokens, identical at every step. Prefix caching would skip that: an estimated −1.3
-  s/step for Fara-4B and −2.5 s for Fara-9B. mlx-vlm 0.8.6 has automatic prefix caching (`APC_ENABLED=1`), but only
-  in its own server (`mlx_vlm.server`), not in the `generate()` call this repo's server uses. Moving to that server,
-  or keeping a prompt cache in `mlx_server`, is the next speed step.
+- **Fara's time splits evenly** between prefill and decode, and most of the prefill is text: the system prompt and
+  tool schema, 1,722 tokens that are the same at every step. mlx-vlm 0.8.6's automatic prefix caching cannot reuse
+  them, because it only reuses a prefix when the rest of the prompt is text, and here a new screenshot follows the
+  prefix every step. So `mlx_server --prefix-cache` keeps its own snapshot of the model state for the prompt up to
+  the first image token (the KV cache plus the recurrent state of the hybrid layers) and restores it for each
+  request. Multimodal RoPE positions come from the full prompt and are sliced at the cache offset.
+
+  Measured on Fara1.5-4B 4-bit, same 56 items, 2026-12-30. The host was busy with another agent's test suite and
+  the VMs, so the p75 is noisy.
+
+  | Fara1.5-4B 4-bit | median s/step | prefill | decode | decode tok/s | correct |
+  |---|---|---|---|---|---|
+  | uncached (mlx-vlm `generate`) | 5.04 | 2.52 s | 2.42 s | 45 | 10/56 |
+  | `--prefix-cache` | 4.99 | 1.91 s | 2.99 s | 36 | 9/56 |
+
+  - Every request after the first reused the 1,722-token prefix, and prefill dropped 0.6 s.
+  - My greedy decode loop gave the gain back. Even pipelined, it runs at 36 tok/s against 45 for mlx-vlm's.
+  - Cold and warm runs are not bit-identical. 28/56 replies match exactly and 49/56 match in the kind of the first
+    action; the rest are small coordinate shifts and a few different choices. mlx-vlm documents the same effect for
+    its own cache (different attention tile shapes for a short warm suffix than for a long cold prefill).
+
+  So in this version the cache saved prefill but was not a net win.
+
+  **`--prefix-cache` is experimental and unmeasured in its current form, and off by default.** After the run above
+  the cached path was rewritten: it now decodes with mlx-vlm's own `generate_step` on the restored cache, prefills
+  the prefix with `logits_to_keep=1`, and runs the vision encoder once (the first version computed logits for every
+  prompt token and encoded the image twice). It passes the unit tests but has not run on a model. Expected, not
+  measured: about −0.6 s/step for Fara-4B and, by the same arithmetic, about −2 s for Fara-9B. Do not enable it for
+  live runs until a 56-item check shows the s/step and the cold/warm match.
 - **Resolution.** A 1024×640 canvas would cut Fara's image from 1260 to 640 tokens: about −0.5 s (4B) or −1.0 s
-  (9B). <!-- LOWRES -->
+  (9B). It is implemented (`cua_canvas = "1024x640"` or `--canvas`) but not measured yet. The run was queued, then
+  dropped when the lock went to voice-v0.
 - **Load time is not a factor.** 1–2.3 s once per session, with the weights already in the page cache.
 
 ## The adapter
@@ -155,9 +184,8 @@ rounded to multiples of 32: Mage 1920×1088 → 2040; Fara 1440×896 → 1260.
 1. Snapshot, then each turn: take a screenshot (`max_side` 1280), fit it into the family's canvas, and send the
    goal, the action history, and (grounded) the refs.
 2. Parse the reply in the model's native format and map points back to screenshot pixels. Execute up to 5 actions:
-   - Desktop: a pixel click becomes `act click_at {x, y}` in delivered-image pixels. Double and triple clicks
-     repeat it. A right click needs a ref (`context_menu`), so a right click at a bare point is reported back to the
-     model as unavailable.
+   - Desktop: a pixel click becomes `act click_at {x, y}` (window points on macOS, delivered-image pixels on
+     Windows). Double and triple clicks pass `clicks: 2|3`; a right click passes `button: "right"`.
    - Web: a pixel click becomes the smallest element whose box holds the point. Boxes come from
      `screenshot(ref=…)` crops (capture offset and source size), cached per surface revision.
    - Type becomes `act type`. A type that names a point (Fara's harness) clicks it first; (0, 0) means "at the
@@ -190,7 +218,7 @@ Each run holds the host model lock for its whole duration, serving the model on 
 until mkdir /tmp/tg-llama.lock 2>/dev/null; do sleep 20; done
 echo "cua live <model> $(date)" > /tmp/tg-llama.lock/owner; trap 'rm -rf /tmp/tg-llama.lock' EXIT
 PYTHONPATH=planner/src ~/.cache/tg-cua-models/venv/bin/python -m grounder_planner.cua.mlx_server \
-  --model ~/.cache/tg-cua-models/mlx-fara9b-4bit --port 8095 &
+  --model ~/.cache/tg-cua-models/mlx-fara9b-4bit --port 8095 &   # no --prefix-cache: experimental, unmeasured
 until curl -sf http://127.0.0.1:8095/health; do sleep 2; done
 ```
 
@@ -220,3 +248,39 @@ one-shot: it is bound to the revision and window frame of the screenshot it came
 most one coordinate action per screenshot. On macOS it converts image pixels to window points (÷ `image.scale`);
 Windows takes delivered-image pixels as they are.
 
+### Everyday benchmark
+
+Run from a checkout that has both `everyday/` (branch `t3/everyday-bench`) and this branch's planner CUA code. It
+follows `runs/everyday/e2b.sh`: one model server under the host lock, then Mac and Windows in parallel. The
+everyday runner reuses the demo benches' tool launch, so `--allow-desktop-click-at` is already on.
+
+```
+#!/bin/zsh
+M=${M:-fara9b}                                   # or fara4b; add -grounded to the agent for grounded mode
+source runs/everyday/env.sh                      # the VM env, as for e2b.sh
+D=$PWD/runs/everyday/cua-$M; mkdir -p $D
+export PLANNER_COST_LOG=$D/cost.jsonl
+until mkdir /tmp/tg-llama.lock 2>/dev/null; do sleep 20; done
+echo "everyday cua-$M serve $(date)" > /tmp/tg-llama.lock/owner
+trap 'kill $SRV 2>/dev/null; wait $SRV 2>/dev/null; rm -f /tmp/tg-llama.lock/owner; rmdir /tmp/tg-llama.lock 2>/dev/null' EXIT INT TERM
+PYTHONPATH=planner/src ~/.cache/tg-cua-models/venv/bin/python -m grounder_planner.cua.mlx_server \
+  --model ~/.cache/tg-cua-models/mlx-$M-4bit --port 8095 > $D/serve.log 2>&1 &
+SRV=$!
+for i in {1..120}; do curl -sf http://127.0.0.1:8095/health >/dev/null && break; sleep 2; done
+PIDS=()
+for P in mac win; do
+  uv run --extra demo python -m everyday.bench run --agent planner:cua-$M --platform $P --out $D \
+    --max-minutes ${MAXMIN:-105} >> $D/run-$P.log 2>&1 &
+  PIDS+=($!)
+done
+wait $PIDS
+```
+
+## Which models to test live
+
+1. **Fara1.5-9B 4-bit**, native (`planner:cua-fara9b`). It ties for the best strict score (29%, about 63% with valid
+   alternatives counted), has a clear MIT licence, and takes 9.5 s/step.
+2. **Fara1.5-4B 4-bit** (`planner:cua-fara4b-grounded`) when speed matters: 5.0 s/step, 23% grounded. voice-v0 uses
+   it as its web fallback.
+3. Not now: ScaleCUA (same score as Fara-9B, slower, licence unclear), Mage (10–15 s/step for 20–25%), and the 8-bit
+   builds (slower, no consistent gain).

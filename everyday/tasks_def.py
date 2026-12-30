@@ -364,14 +364,16 @@ task("ev-win-notepad-jot", "jot down dentist thursday at 10 in notepad", "window
      goal=[{"op": "write_file", "path": "Documents/jot.txt", "text": "dentist thursday at 10"},
            {"op": "start", "target": "notepad.exe", "args": ["%USERPROFILE%\\Documents\\jot.txt"], "wait": 4}],
      cleanup=[{"op": "notepad_reset"}, {"op": "rm", "paths": ["Documents/jot.txt"]}], start=DESK)
-BUDGET = ["Documents/budget final.txt", "Documents/budget-final.txt", "Documents/budget_final.txt",
-          "Documents/budgetfinal.txt", "Documents/budget final", "Documents/budget-final"]
-task("ev-win-rename-budget", "rename the budget file in documents to budget final", "windows", "desktop", "Explorer",
-     "files", {"type": "file", "exists": BUDGET, "absent": ["Documents/budget.txt"]},
-     setup=[{"op": "rm", "paths": ["Documents/budget*"]}, {"op": "write_file", "path": "Documents/budget.txt",
-                                                            "text": "rent 1200\nfood 400\n"}],
-     goal=[{"op": "move", "src": "Documents/budget.txt", "dst": "Documents/budget final.txt"}],
-     cleanup=[{"op": "rm", "paths": ["Documents/budget*"]}], start=DESK)
+# The id keeps its registered name; the request was "rename the budget file ... to budget final" until the family
+# build showed it bridging the dev family wpf-ambiguous-budget into the held-out WAA Explorer family.
+RENT = ["Documents/rent paid.txt", "Documents/rent-paid.txt", "Documents/rent_paid.txt",
+        "Documents/rentpaid.txt", "Documents/rent paid", "Documents/rent-paid"]
+task("ev-win-rename-budget", "rename the rent file in documents to rent paid", "windows", "desktop", "Explorer",
+     "files", {"type": "file", "exists": RENT, "absent": ["Documents/rent.txt"]},
+     setup=[{"op": "rm", "paths": ["Documents/rent*"]}, {"op": "write_file", "path": "Documents/rent.txt",
+                                                          "text": "january 1200\nfebruary 1200\n"}],
+     goal=[{"op": "move", "src": "Documents/rent.txt", "dst": "Documents/rent paid.txt"}],
+     cleanup=[{"op": "rm", "paths": ["Documents/rent*"]}], start=DESK)
 task("ev-win-new-folder", "make a folder on the desktop called vacation photos", "windows", "desktop", "Explorer",
      "files", {"type": "file", "exists": ["Desktop/vacation photos"], "is_dir": True},
      setup=[{"op": "rm", "paths": ["Desktop/vacation photos", "Desktop/New folder*"]}],

@@ -2996,7 +2996,7 @@
   },
   {
    "id": "ev-win-rename-budget",
-   "request": "rename the budget file in documents to budget final",
+   "request": "rename the rent file in documents to rent paid",
    "platform": "windows",
    "surface": "desktop",
    "app": "Explorer",
@@ -3007,13 +3007,13 @@
     {
      "op": "rm",
      "paths": [
-      "Documents/budget*"
+      "Documents/rent*"
      ]
     },
     {
      "op": "write_file",
-     "path": "Documents/budget.txt",
-     "text": "rent 1200\nfood 400\n"
+     "path": "Documents/rent.txt",
+     "text": "january 1200\nfebruary 1200\n"
     }
    ],
    "start": {
@@ -3022,29 +3022,29 @@
    "check": {
     "type": "file",
     "exists": [
-     "Documents/budget final.txt",
-     "Documents/budget-final.txt",
-     "Documents/budget_final.txt",
-     "Documents/budgetfinal.txt",
-     "Documents/budget final",
-     "Documents/budget-final"
+     "Documents/rent paid.txt",
+     "Documents/rent-paid.txt",
+     "Documents/rent_paid.txt",
+     "Documents/rentpaid.txt",
+     "Documents/rent paid",
+     "Documents/rent-paid"
     ],
     "absent": [
-     "Documents/budget.txt"
+     "Documents/rent.txt"
     ]
    },
    "goal": [
     {
      "op": "move",
-     "src": "Documents/budget.txt",
-     "dst": "Documents/budget final.txt"
+     "src": "Documents/rent.txt",
+     "dst": "Documents/rent paid.txt"
     }
    ],
    "cleanup": [
     {
      "op": "rm",
      "paths": [
-      "Documents/budget*"
+      "Documents/rent*"
      ]
     }
    ],
