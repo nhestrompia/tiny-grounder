@@ -61,6 +61,7 @@ from grounder_tool.server.uia_serialization import compact_uia_act_receipt, comp
 # Compact default projection for Windows UIA; see SnapshotOperationsMixin.snapshot. The budget is a
 # cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
 DEFAULT_UIA_SNAPSHOT_BUDGET = 600
+_OBSERVATIONS = frozenset({"wait", "snapshot", "find", "screenshot", "ocr"})
 # How long a web read_rows that found no matching collection re-reads the page for rows still loading.
 LATE_COLLECTION_WAIT_SECONDS = 2.0
 DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
@@ -1561,25 +1562,42 @@ class SnapshotOperationsMixin:
     def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         from grounder_tool.server.core import expand_wait_step
 
-        action = [expand_wait_step(item) for item in action] if isinstance(action, list) else expand_wait_step(action)
+        # Resolve observation aliases before a verb can be interpreted as a
+        # control label. Both single and batched reads must bypass click inference.
+        def prepare_step(item):
+            item = expand_wait_step(item)
+            if isinstance(item, dict):
+                op = str(item.get("op") or item.get("type") or "").strip().casefold()
+                if op in _OBSERVATIONS and item.get("op") != op:
+                    return {**item, "op": op}
+            return item
+
+        action = [prepare_step(item) for item in action] if isinstance(action, list) else prepare_step(action)
 
         def impl():
             validated_platform = self._validate_platform(platform)
             if isinstance(action, list):
                 return self._act_batch(action, detail=detail, platform=validated_platform)
             if isinstance(action, dict):
-                if str(action.get("op") or action.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr", "wait"}:
+                op = str(action.get("op") or "")
+                if op in _OBSERVATIONS:
                     try:
                         target = self._resolve_surface(
                             self._batch_surface_hint(action), read_only=True, attach_frontmost=True,
                             platform=validated_platform, remember_selection=False,
                         )
                     except ServerError:
-                        if any(getattr(adapter, "name", "") == "uia" for adapter in self.adapters.values()):
+                        if self.desktop_expected or op == "wait":
                             raise
                         target = None
-                    if target is not None and target.adapter == "uia":
+                    if target is not None and target.adapter in {"ax", "uia"}:
+                        if target.adapter == "ax" and op in {"snapshot", "find"}:
+                            # Keep standalone options and the sibling tool receipt, even
+                            # when a mixed session defaults to a different platform.
+                            return self._sibling_tool_action({**action, "surface": target.id})
                         return self._act_batch([action], detail=detail, platform=validated_platform)
+                    if op == "wait":
+                        raise ServerError("invalid_argument", "use a wait step in an actions list on the web")
                 if str(action.get("op") or "").casefold() == "expand" and not action.get("ref"):
                     label = str(action.get("name") or action.get("label") or action.get("text") or "").strip()
                     if label:

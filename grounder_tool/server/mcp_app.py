@@ -81,7 +81,7 @@ ACTION_DESCRIPTION = (
 )
 DESKTOP_ACTION_DESCRIPTION = (
     '1-16 steps. Stop on failure. Unique button {"op":"click","exact_label":"Save"}. '
-    'Guard with {"op":"wait","text":"Ready"}. Typing focuses its target. replace=true selects all. '
+    'Wait only for text you expect to appear. Typing focuses its target. replace=true selects all. '
     'actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. '
     "Batch via actions alone. Last step may be snapshot, find(text), screenshot or ocr."
 )
