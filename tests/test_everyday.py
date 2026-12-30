@@ -253,3 +253,19 @@ def test_runner_stops_when_the_vm_is_down_instead_of_writing_invalid_records():
     assert bench.wait_reachable(object(), 0, sleep=lambda s: None, check=lambda h: False) is False
     waits = []
     assert bench.wait_reachable(object(), 5, sleep=waits.append, check=lambda h: True) is True and waits == []
+
+
+def test_agent_map_picks_the_most_specific_agent_per_task(tmp_path):
+    from everyday import bench
+    task = {"id": "ev-win-x", "platform": "windows", "surface": "desktop"}
+    assert bench.agent_for(task, "claude:claude-haiku-5-5", {}) == "claude:claude-haiku-5-5"
+    m = {"*": "planner:skills-e2b", "windows:desktop": "planner:planner/configs/voice.toml", "ev-win-x": "claude:m"}
+    assert bench.agent_for(task, "", m) == "claude:m"
+    del m["ev-win-x"]
+    assert bench.agent_for(task, "", m) == "planner:planner/configs/voice.toml"
+    with pytest.raises(SystemExit):
+        bench.agent_for(task, "", {})
+    path = tmp_path / "map.json"
+    path.write_text(json.dumps({"*": ""}))
+    with pytest.raises(SystemExit):
+        bench.load_agent_map(str(path))
