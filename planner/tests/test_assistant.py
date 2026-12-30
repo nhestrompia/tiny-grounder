@@ -1080,7 +1080,174 @@ def test_split_prompt_examples_are_far_from_benchmark_requests() -> None:
 
     bench = [words(t) for t in texts]
     enough = len(texts) > 100
-    near = sum(1 for _, req, _ in sp.FEW_SHOT if any(len(words(req) & b) / max(1, len(words(req) | b)) >= 0.5 for b in bench))
+    prompts = [req for _, req, _ in sp.FEW_SHOT] + [turn["request"] for turn, _ in sp.RECOVERY_SHOTS]
+    near = sum(1 for req in prompts if any(len(words(req) & b) / max(1, len(words(req) | b)) >= 0.5 for b in bench))
     del texts, bench  # the messages name no benchmark text, so a failure does not show it to whoever fixes it
     assert enough
     assert near == 0, f"{near} prompt example(s) are near a benchmark text"
+
+
+# ------------------------------------------------------------------ voice-v2: E4B first, recovery, executor fixes
+
+def test_rules_split_an_items_location_from_its_name() -> None:
+    from grounder_planner.assistant.steps import split_location
+
+    assert split_location("the essay outline file in my documents") == ("the essay outline", "Documents")
+    assert split_location("invoice scan from my downloads") == ("invoice scan", "Downloads")
+    assert split_location("the photo list") == ("the photo list", None)
+    got = compile_request("rename the essay outline in my documents to essay v2", "macos")[0]
+    assert [(x.type, x.args) for x in got] == [("rename", {"item": "essay outline", "from": "Documents", "new_name": "essay v2"})]
+    got = compile_request("move the invoice scan from my downloads to documents", "macos")[0]
+    assert got[0].args == {"item": "invoice scan", "from": "Downloads", "destination": "Documents"}
+    conv = sp.to_steps([{"type": "rename", "args": {"item": "the essay outline in my documents", "new_name": "essay v2"}}], "x", "macos")
+    assert conv[0].args == {"item": "essay outline", "new_name": "essay v2", "from": "Documents"}
+
+
+def test_fast_shapes_are_the_measured_ones() -> None:
+    assert sp.shape(compile_request("make a note that says call the bank", "macos")[0]) == "add_note"
+    assert "add_note" in sp.FAST_SHAPES and "setting" not in sp.FAST_SHAPES and "move" not in sp.FAST_SHAPES
+
+
+def run_plan(monkeypatch, replies, rules, outcomes, request="do it"):
+    """Run a session with a scripted model, the rules' parse and scripted step outcomes ([(ok, error)] in order)."""
+    s = make_session(GrammarProvider([json.dumps(r) for r in replies]))
+    s.goal = f"Goal: {request}"
+    s.settings = vs.VoiceSettings(splitter="grammar", planner_fallback=False)
+    sent: list[dict] = []
+    ran: list[vs.Step] = []
+    outs = list(outcomes)
+
+    async def nothing(*a, **k):
+        return None
+
+    async def send_done(payload, result):
+        sent.append(payload)
+
+    async def run_step(step):
+        ran.append(step)
+        ok, err = outs.pop(0)
+        return vs.StepReport(step.record(), ok=ok, verified=ok, path="rule", error=err, evidence="fine" if ok else "")
+
+    async def finish(payload, result):
+        sent.append({"finish": payload})
+        return "done"
+
+    async def planner(*a, **k):
+        raise AssertionError("the planner must not run")
+
+    monkeypatch.setattr(s, "snap", nothing)
+    monkeypatch.setattr(s, "_send_done", send_done)
+    monkeypatch.setattr(s, "run_step", run_step)
+    monkeypatch.setattr(s, "_finish", finish)
+    monkeypatch.setattr(vs.SkillsSession, "run", planner)
+    monkeypatch.setattr(vs, "compile_request", lambda *a, **k: rules)
+    result = asyncio.run(s.run())
+    return s, result, sent, ran
+
+
+def test_e4b_splits_first_and_rules_only_on_abstention(monkeypatch) -> None:
+    quit_ = {"steps": [{"type": "quit", "args": {"app": "Notes"}}]}
+    rules = ([vs.Step("move", {"item": "rook", "destination": "a5"})], "grammar")
+    s, result, sent, ran = run_plan(monkeypatch, [quit_], rules, [(True, "")])
+    assert s.plan_source == "e4b" and [x.type for x in ran] == ["quit"] and s.model_calls == 1
+    s, result, sent, ran = run_plan(monkeypatch, [{"steps": []}], rules, [(True, "")])
+    assert s.plan_source == "rules-fallback" and [x.type for x in ran] == ["move"]
+    s, result, sent, ran = run_plan(monkeypatch, [{"steps": []}], None, [])
+    assert s.compiled_path == "ask" and "blocked" in sent[0] and not ran
+
+
+def test_fast_shape_skips_the_model(monkeypatch) -> None:
+    rules = ([vs.Step("add_note", {"text": "call the bank"})], "grammar")
+    s, result, sent, ran = run_plan(monkeypatch, [], rules, [(True, "")])
+    assert s.plan_source == "rules" and s.model_calls == 0 and [x.type for x in ran] == ["add_note"]
+
+
+def test_recovery_replans_the_rest_and_learns_only_the_final_plan(monkeypatch) -> None:
+    first = {"steps": [{"type": "open", "args": {"app": "Notes"}}, {"type": "go_to", "args": {"place": "fruit", "tab": None}}]}
+    again = {"steps": [{"type": "go_to", "args": {"place": "Fruit & veg", "tab": None}}]}
+    learned: list = []
+    monkeypatch.setattr(vs.VoiceSession, "learn", lambda self, steps, ok: learned.append(([x.args for x in steps], ok)))
+    s, result, sent, ran = run_plan(monkeypatch, [first, again], None, [(True, ""), (False, "not_found"), (True, "")])
+    assert [x.args.get("place") for x in ran] == [None, "fruit", "Fruit & veg"] and s.replans == 1
+    assert learned == [([{"app": "Notes"}, {"place": "Fruit & veg"}], True)]  # the failed step is not part of the recipe
+    user = [e for e in s.provider.seen if "messages" in e][1]["messages"][-1]["content"]
+    assert "Failed:" in user and "not_found" in user and "Done:" in user
+
+
+def test_recovery_is_bounded_and_an_abstention_asks(monkeypatch) -> None:
+    plan = {"steps": [{"type": "click", "args": {"target": "Go"}}]}
+    other = {"steps": [{"type": "click", "args": {"target": "Start"}}]}
+    third = {"steps": [{"type": "click", "args": {"target": "Begin"}}]}
+    s, result, sent, ran = run_plan(monkeypatch, [plan, other, third], None, [(False, "x")] * 3)
+    assert s.replans == 2 and len(ran) == 3 and "blocked" in sent[-1]  # two re-plans, then an honest stop
+    s, result, sent, ran = run_plan(monkeypatch, [plan, {"steps": []}], None, [(False, "x")])
+    assert s.compiled_path == "split" and "What should I do instead" in sent[-1]["blocked"]
+    assert result.voice["steps"][-1]["path"] == "ask"
+
+
+def test_a_replan_that_repeats_the_failed_step_is_not_taken(monkeypatch) -> None:
+    plan = {"steps": [{"type": "click", "args": {"target": "Go"}}]}
+    s, result, sent, ran = run_plan(monkeypatch, [plan, plan], None, [(False, "x")])
+    assert len(ran) == 1 and "blocked" in sent[-1]
+
+
+def test_the_step_budget_caps_a_plan(monkeypatch) -> None:
+    many = {"steps": [{"type": "click", "args": {"target": f"b{i}"}} for i in range(6)]}
+    more = {"steps": [{"type": "click", "args": {"target": f"c{i}"}} for i in range(6)]}
+    s, result, sent, ran = run_plan(monkeypatch, [many, more], None, [(True, "")] * 5 + [(False, "x")] + [(True, "")] * 6)
+    assert len(ran) == 6 and "step budget" in sent[-1]["blocked"]
+
+
+def test_a_navigation_landing_that_shows_the_query_is_the_change() -> None:
+    assert vs.title_shows_query("Eiffel Tower - Wikipedia", {"site_query": "eiffel tower"})
+    assert vs.title_shows_query("lofi beats - YouTube", {"query": "lofi beats youtube"})
+    assert not vs.title_shows_query("YouTube", {"site_query": "lofi beats"})
+    s = make_session()
+    assert s._unmet([], vs.Facts(steps=[]))  # no landing: still "could not be identified"
+    s.nav_landed = "front window title is now 'Eiffel Tower - Wikipedia'"
+    assert s._unmet([], vs.Facts(steps=[])) == []
+
+
+def test_first_result_skips_the_browser_and_page_navigation() -> None:
+    data = {"navigation": [{"ref": "n1", "role": "link", "label": "Manage favorites now"},
+                           {"ref": "n2", "role": "link", "label": "A long navigation link label"}],
+            "other_controls": [{"ref": "c1", "role": "link", "label": "Sign in to your account now"},
+                               {"ref": "c2", "role": "link", "label": "Videos"},
+                               {"ref": "c3", "role": "link", "label": "Harp music for sleep and study"},
+                               {"ref": "c4", "role": "link", "label": "Relaxing harp 3 hours 1.2M views"}]}
+    receipt = vs.Receipt(tool="snapshot", text="", ok=True, data=data, payload={"data": data})
+    assert [e["ref"] for e in vs.content_links(receipt)] == ["c4", "c3"]  # a video result first, then in order
+
+
+def test_answers_come_from_the_page_text_with_the_asked_value_type() -> None:
+    body = "Tromso weather\nOvercast\n6°C\nHigh 10°"
+    assert vs.answer_problem("how warm is it in tromso", "6°C", body, "weather tromso - Search") == ""
+    assert "number" in vs.answer_problem("how much are 70 francs in lira", "Franc", "Franc\nLira", "x")
+    assert "not an answer" in vs.answer_problem("how many legs does a spider have", "text", "text", "x")
+    assert "not in the page text" in vs.answer_problem("who wrote it", "Someone", "nothing here", "Someone - Wiki")
+    title = "Acme Widgets (ACMW) Share Price, Quote & History"
+    assert vs.answer_problem("where is acme widgets trading", title, title + "\nmenu", title)
+    data = {"windows": [{"title": "Big Title"}], "navigation": [{"ref": "n", "label": "Favorites"}],
+            "other_controls": [{"ref": "x", "label": "Population 2.1 million"}]}
+    text = vs.main_text(vs.Receipt(tool="snapshot", text="", ok=True, data=data, payload={"data": data}))
+    assert "Population 2.1 million" in text and "Big Title" not in text and "Favorites" not in text
+
+
+def test_web_dev_requests_are_far_from_benchmark_requests() -> None:
+    """The Windows web dev requests are my own: word Jaccard < 0.5 against every benchmark text (a count only)."""
+    texts = [t["request"] for t in json.loads((ROOT / "everyday" / "tasks.json").read_text(encoding="utf-8"))["tasks"]]
+    for f in [ROOT / "demo" / "macapps" / "tasks.json", ROOT / "demo" / "winapps" / "tasks.json",
+              *(ROOT / "demo" / "winapps").glob("heldout_v*.json")]:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        for t in data["tasks"] if isinstance(data, dict) else data:
+            texts += [str(t.get(k)) for k in ("request", "goal", "instruction") if t.get(k)]
+
+    def words(x: str) -> set[str]:
+        return set(re.sub(r"[^\w\s']", " ", x.casefold()).split())
+
+    bench = [words(t) for t in texts]
+    dev = [t["request"] for t in json.loads((ROOT / "tools" / "voice_web_dev.json").read_text(encoding="utf-8"))["tasks"]]
+    near = sum(1 for req in dev if any(len(words(req) & b) / max(1, len(words(req) | b)) >= 0.5 for b in bench))
+    del texts, bench
+    assert len(dev) == 10
+    assert near == 0, f"{near} web dev request(s) are near a benchmark text"

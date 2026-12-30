@@ -129,6 +129,130 @@ MONEY = re.compile(r"(?:US)?\$\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?(?:USD|
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 
+STOPWORDS = frozenset("a an the my me i to of for in on at is are was what what's whats how how's much many show "
+                      "open find look up search please can you could tell give get go pull bring take some it this that "
+                      "and or with from by about who when where which does do did will be".split())
+
+
+def query_words(text: str) -> list[str]:
+    """The content words of a request or query, in order (no question words, no fillers)."""
+    words = re.findall(r"[\w'.-]+", str(text or "").casefold())
+    return [w.strip(".'-") for w in words if w.strip(".'-") and w.strip(".'-") not in STOPWORDS]
+
+
+def title_shows_query(title: str, args: dict[str, Any]) -> bool:
+    """A landed page's title shows the navigation's query: at least half of its content words (at least one), or
+    the site's name for a site open."""
+    t = title.casefold()
+    words = query_words(args.get("site_query") or args.get("query") or "")
+    words = [w for w in words if w not in ("youtube", "wikipedia", "news", "map", "maps", "music", "video", "videos")] or words
+    if not words and args.get("site"):
+        words = query_words(str(args["site"]))
+    if not words:
+        return False
+    hits = sum(1 for w in words if w in t)
+    return hits >= max(1, (len(words) + 1) // 2)
+
+
+BROWSER_CHROME = re.compile(r"(?i)\b(?:favorites?|bookmarks?|profile|sign in|tab search|search tabs|extensions?|"
+                            r"downloads|history|reading mode|collections|copilot)\b")
+RESULT_SKIP = re.compile(r"(?i)\b(?:sign in|privacy|terms of|cookies?|sponsored|ads?|learn more|install|feedback|"
+                         r"skip navigation|accessibility help)\b")
+RESULT_CONTROL = re.compile(r"(?i)^(?:home|shorts|subscriptions|history|settings|about|filters?|more|images|videos|news|"
+                            r"maps|shopping|all|accept all|reject all|next|previous|page \d+|search tools|tools)$")
+VIDEO_LABEL = re.compile(r"(?i)\b(?:views?|ago|minutes?|seconds?|hours?|\d+:\d\d)\b")
+
+
+def _refs(node: Any) -> set[str]:
+    out: set[str] = set()
+    if isinstance(node, dict):
+        if isinstance(node.get("ref"), str):
+            out.add(node["ref"])
+        for v in node.values():
+            out |= _refs(v)
+    elif isinstance(node, list):
+        for v in node:
+            out |= _refs(v)
+    return out
+
+
+def content_links(receipt: Receipt | None) -> list[dict[str, Any]]:
+    """The page-content links of a receipt, in order: links outside its navigation section (the browser's own controls
+    and the page's menus), not chrome, not the page's own controls, with a label long enough to be a result. A video
+    result (views, length) goes first when the page lists any."""
+    if receipt is None:
+        return []
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    nav = _refs(data.get("navigation"))
+    out = []
+    for e in elements_of(receipt):
+        lab = " ".join(elem_label(e).split())
+        if "link" not in str(e.get("role") or "") or str(e.get("ref")) in nav or len(lab) < 12:
+            continue
+        if BROWSER_CHROME.search(lab) or RESULT_SKIP.search(lab) or RESULT_CONTROL.match(lab):
+            continue
+        out.append(e)
+    videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
+    return videos[:1] + [e for e in out if e not in videos[:1]]
+
+
+def main_text(receipt: Receipt | None) -> str:
+    """The page's own text: element labels and row text outside the navigation section and the window list."""
+    if receipt is None:
+        return ""
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    keep = {k: v for k, v in data.items() if k not in ("navigation", "windows", "surface", "breadcrumb", "budget",
+                                                         "omitted", "continuation")}
+    lines: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in ("label", "name", "text", "value"):
+                v = node.get(key)
+                if isinstance(v, str) and v.strip() and not BROWSER_CHROME.search(v):
+                    lines.append(v.strip())
+            for k, v in node.items():
+                if k not in ("label", "name", "text", "value"):
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+        elif isinstance(node, str) and len(node) > 2 and "\n" in node:
+            lines.extend(x.strip() for x in node.splitlines() if x.strip())
+
+    walk(keep)
+    return "\n".join(dict.fromkeys(lines))
+
+
+NUMBER_ASK = re.compile(r"(?i)\b(?:how (?:much|many|far|long|old|tall|big|hot|cold|warm)|price|cost|costs|worth|convert|"
+                        r"rate|temperature|degrees|percent|%|stock|trading|score|population|exchange|"
+                        r"\d+\s*(?:[a-z]{3}|dollars?|euros?|pounds?|yen)\b|in (?:dollars|euros|pounds|yen))")
+TIME_ASK = re.compile(r"(?i)\b(?:what time|when (?:is|does|do|did|will)|sunrise|sunset|what year|what date)\b")
+GENERIC_VALUE = frozenset({"text", "link", "button", "page", "search", "results", "result", "image", "video", "menu",
+                           "home", "none", "unknown", "n/a"})
+
+
+def answer_problem(request: str, value: str, body: str, title: str) -> str:
+    """Why ``value`` is not an answer to ``request`` read from the page body ("" when it is one): it must be in the
+    page's own text (not only its title), not a generic word, and of the value type the request asks for."""
+    v = (value or "").strip()
+    if not v:
+        return "no answer in the page text"
+    if v.casefold() in GENERIC_VALUE:
+        return f"{v!r} is not an answer"
+    low = body.casefold()
+    if v.casefold() not in low:
+        return "the answer is not in the page text"
+    if title and (v.casefold() in title.casefold() or title.casefold() in v.casefold()) and low.count(v.casefold()) <= 1 \
+            and len(v) > 20:
+        return "the answer is only the page's title"
+    if NUMBER_ASK.search(request) and not re.search(r"\d", v):
+        return f"the question asks for a number and {v!r} has none"
+    if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
+        return f"the question asks for a time or date and {v!r} has none"
+    return ""
+
+
 def extract_answer(kind: str, text: str, step: Step) -> str:
     """A value for a lookup intent, copied from screen text (never computed). Empty when none is there."""
     if kind == "temperature":
@@ -198,8 +322,14 @@ class VoiceSession(SkillsSession):
             home = Path(os.environ.get("GROUNDER_VOICE_HOME", Path.home() / ".grounder-voice"))
             self.memory = RecipeStore(home / "recipes.jsonl")
         self.recipe_id = ""
+        self.plan_source = ""  # rules | e4b | rules-fallback | memory
+        self.replans = 0
+        self.nav_landed = ""  # a web navigation step landed on a page whose title shows the query's words
 
     # ------------------------------------------------------------------ model calls (choose only)
+
+    MAX_STEPS = 6  # steps executed per request, re-plans included
+    MAX_REPLANS = 2
 
     def _ask_json(self, system: str, user: str, schema: dict[str, Any]) -> Any:
         turn = self.provider.chat([{"role": "system", "content": system}, {"role": "user", "content": user}], [],
@@ -255,6 +385,80 @@ class VoiceSession(SkillsSession):
             return [], str(exc)
         self.trace.write("voice_split", slots=data["steps"], steps=[x.record() for x in steps])
         return steps, ""
+
+    async def ask_user(self, result: SessionResult, question: str, why: str) -> SessionResult:
+        """Finish with a question for the user (blocked), never a guess and never an autonomous planner."""
+        self.compiled_path = self.compiled_path or "ask"
+        if not self.reports or self.reports[-1].path != "ask":
+            self.reports.append(StepReport({"type": "ask", "args": {"reason": why[:200]}}, path="ask"))
+        self.ask = question
+        self.trace.write("voice_ask", question=question, why=why)
+        result.handback = question
+        await self._send_done({"blocked": question}, result)
+        result.outcome = "done"
+        return result
+
+    def visible_labels(self, limit: int = 30) -> list[str]:
+        """Up to ``limit`` distinct short labels of the front window (the recovery prompt's candidates)."""
+        out: list[str] = []
+        for e in elements_of(self._last_receipt) if self._last_receipt is not None else []:
+            lab = " ".join(elem_label(e).split())
+            if lab and len(lab) <= 80 and lab not in out:
+                out.append(lab)
+            if len(out) >= limit:
+                break
+        return out
+
+    async def replan(self, done: list[tuple[Step, StepReport]], failed: Step, rep: StepReport) -> tuple[list[Step], str]:
+        """The local recovery loop: E4B plans the remaining steps from here, under the same grammar. ([], "abstain")
+        means ask the user; ([], why) means the re-plan was unusable."""
+        from . import split
+
+        await self.snap()
+        platform = "windows" if self.platform_key() == "windows" else "macos"
+        done_view = [(split.slot_of(st), f"ok; {r.evidence[:100]}") for st, r in done]
+        msgs = split.recovery_messages(platform, self.request, done_view, split.slot_of(failed), (rep.error or "unverified")[:200],
+                                       self.front_title()[:120], self.visible_labels())
+        try:
+            data = await asyncio.to_thread(self._ask_grammar, msgs, split.GRAMMAR)
+        except (ProviderError, ValueError, json.JSONDecodeError) as exc:
+            self.trace.write("voice_replan_error", error=str(exc))
+            return [], f"the re-plan failed: {exc}"
+        bad = split.validate(data)
+        if bad:
+            self.trace.write("voice_replan_invalid", reason=bad, output=data)
+            return [], f"invalid re-plan: {bad}"
+        if not data["steps"]:
+            self.trace.write("voice_replan_abstain", failed=failed.record())
+            return [], "abstain"
+        try:
+            steps = split.to_steps(data["steps"], self.request, platform, self.settings.strict)
+        except split.SplitRefused as exc:
+            self.trace.write("voice_replan_refused", reason=str(exc), output=data)
+            return [], str(exc)
+        done_records = [st.record()["args"] | {"type": st.type} for st, _ in done]
+        steps = [st for st in steps if st.args | {"type": st.type} not in done_records]  # never redo a done step
+        if steps and steps[0].type == failed.type and steps[0].args == failed.args:
+            self.trace.write("voice_replan_same", step=failed.record())
+            return [], "the re-plan repeats the failed step"
+        self.trace.write("voice_replan", n=self.replans, failed=failed.record(), slots=data["steps"],
+                         steps=[x.record() for x in steps])
+        return steps, ""
+
+    def recovery_question(self, step: Step, rep: StepReport) -> str:
+        return (f"I couldn't finish \"{self.request}\": {step.label()} didn't work ({(rep.error or 'unverified')[:120]}). "
+                "What should I do instead?")
+
+    # navigation intents: showing the page is the request (the question intents are finished by their answer)
+    NAV_INTENTS = ("site", "search", "wiki", "news", "place", "directions", "video", "music", "chart")
+
+    def _unmet(self, intents: list[Any], facts: Any) -> list[str]:  # type: ignore[override]
+        if not intents and self.nav_landed:
+            # a navigation request has no goal-derived change: the verified landing on a page that shows the
+            # query's words is that change
+            self.trace.write("nav_landed_as_change", evidence=self.nav_landed)
+            return []
+        return super()._unmet(intents, facts)
 
     def split_question(self, why: str) -> str:
         return (f"I don't know how to do \"{self.request}\" with the steps I have. Could you say it as one action at a "
@@ -945,6 +1149,9 @@ class VoiceSession(SkillsSession):
             rep.ok = rep.verified = True
             rep.evidence = f"front window title is now {title!r}" + (f"; the address bar shows {where[:120]!r}" if where else "")
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
+            self.last_expect = expect
+            if step.args.get("intent") in self.NAV_INTENTS and title_shows_query(title, step.args):
+                self.nav_landed = rep.evidence
         else:
             rep.ok = bool(title)
             rep.error = f"the page title {title!r} does not show {expect}"
@@ -961,28 +1168,25 @@ class VoiceSession(SkillsSession):
                              r"skip|about|filters?|learn more|accept|reject|youtube home|more|install)\b")
 
     async def click_first_result(self, rep: StepReport) -> None:
-        """The first content link (a video or a track) of a results page: the first long link label that is not the
-        page's own navigation, by rule. The page may still be loading (or behind a consent banner): look again."""
-        before = self.front_title()
+        """The first organic result of a search page: a link in the page's content (not the browser's own controls or
+        the page's navigation), once the results page is in front and any consent banner is declined; verified by
+        the title changing."""
         rep.path = "rule"
+        expect = [e for e in getattr(self, "last_expect", []) if e]
         links: list[dict[str, Any]] = []
-        for _ in range(3):
-            r = await self.dismiss_consent(await self.refresh(1500))
-            links = [e for e in elements_of(r) if "link" in str(e.get("role") or "") and len(elem_label(e)) >= 20
-                     and not self.RESULT_SKIP.search(elem_label(e))] if r else []
+        before = ""
+        for _ in range(4):
+            r = await self.dismiss_consent(await self.refresh(3000))
+            before = self.front_title()
+            on_results = not expect or any(e in before.casefold() for e in expect)
+            links = content_links(r) if (r is not None and on_results) else []
             if links:
                 break
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(1.2)
         if not links:
-            rep.error = "no result link on the page"
+            rep.error = "no result link in the page content"
             return
-        video = re.compile(r"(?i)\b(?:views?|ago|minutes?|seconds?|hours?|\d+:\d\d)\b")
-        ads = re.compile(r"(?i)\b(?:sponsored|ad|ads)\b")
-        links = [e for e in links if not ads.search(elem_label(e))]
-        if not links:
-            rep.error = "only ads among the result links"
-            return
-        target = next((e for e in links if video.search(elem_label(e))), links[0])
+        target = links[0]
         await self.act({"op": "click", "ref": target["ref"]})
         for _ in range(6):
             await asyncio.sleep(1.2)
@@ -990,7 +1194,7 @@ class VoiceSession(SkillsSession):
             if self.front_title() != before:
                 break
         title = self.front_title()
-        if title != before:
+        if title != before and not PLACEHOLDER_TITLE.match(title):
             rep.ok = rep.verified = True
             rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}"
             self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
@@ -998,22 +1202,36 @@ class VoiceSession(SkillsSession):
             rep.error = "clicking the first result changed nothing"
 
     async def do_read(self, step: Step, rep: StepReport) -> None:
+        """An answer from the page's main text (not the window or tab title, not the browser's controls), of the value
+        type the request asks for; else a question to the user. An answer that only the title shows is not one."""
         kind = step.args.get("question") or ""
-        r = await self.dismiss_consent(await self.refresh(1500))
-        text = r.text if r is not None else ""
-        value = extract_answer(kind, text, step)
+        r = await self.dismiss_consent(await self.refresh(3000))
+        title = self.front_title()
+        body = main_text(r)
+        for word in query_words(self.request)[:2]:
+            try:
+                got = await self.call("find", {"text": word, "k": 8}, skill="voice")
+            except MacroStop:
+                got = None
+            if got is not None and got.ok:
+                body += "\n" + "\n".join(str(m.get("text") or elem_label(m)) for m in ((got.data or {}).get("matches") or [])
+                                         if isinstance(m, dict))
+        value = extract_answer(kind, body, step)
         rep.path = "rule"
         if not value:
             value = await self.model_answer(self.request if kind in ("temperature", "price", "amount", "definition",
-                                                                     "translation", "question") else kind, text)
+                                                                     "translation", "question") else kind, body)
             rep.path = "model_read"
-        if value and value.casefold() in text.casefold():
+        problem = answer_problem(self.request, value, body, title)
+        if not problem:
             rep.ok = rep.verified = True
             rep.evidence = value
             self.answer = value
-            self.mark_verified("read_value", {"query": kind, "source": self.front_title()}, f"read {value!r}", texts=[text])
+            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
         else:
-            rep.error = "the answer is not on the screen"
+            rep.error = problem
+            self.ask = (f"I couldn't read the answer to \"{self.request}\" on {title or 'the page'!r} ({problem}). "
+                        "Should I look somewhere else?")
 
     # -- desktop steps
 
@@ -1240,7 +1458,18 @@ class VoiceSession(SkillsSession):
     async def do_save_as(self, step: Step, rep: StepReport) -> None:
         await self._skill_step(rep, "save_as", {"path": step.args["path"], "menu": None, "format": None})
 
+    async def open_from(self, step: Step, rep: StepReport) -> bool:
+        """The item was said with where it is ("the essay outline in my documents"): open that folder first."""
+        sub = StepReport(Step("open_folder", {"folder": step.args["from"]}, step.source).record())
+        await self.do_open_folder(Step("open_folder", {"folder": step.args["from"]}, step.source), sub)
+        if not (sub.ok and sub.verified):
+            rep.path, rep.error = sub.path or "rule", f"could not open {step.args['from']!r}: {sub.error or 'not shown'}"
+            return False
+        return True
+
     async def do_rename(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
         await self._skill_step(rep, "rename", {"item": step.args["item"], "new_name": step.args["new_name"]})
 
     async def do_replace(self, step: Step, rep: StepReport) -> None:
@@ -1248,6 +1477,8 @@ class VoiceSession(SkillsSession):
                                                      "target": None})
 
     async def do_copy(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
         item, dest = step.args["item"], step.args["destination"]
         res = await self.skill("copy_files", {"item": item, "destination": dest})
         self.settle(rep, res, "skill")
@@ -1268,6 +1499,8 @@ class VoiceSession(SkillsSession):
                     return
 
     async def do_move(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
         item, dest = step.args["item"], step.args["destination"]
         if dest not in USER_FOLDERS.values():
             await self._skill_step(rep, "move_item", {"item": item, "destination": dest})
@@ -1482,6 +1715,8 @@ class VoiceSession(SkillsSession):
             rep.error = f"{item} did not open"
 
     async def do_duplicate(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
         item = step.args["item"]
         res = await self.front_file_browser()
         if res.ok:
@@ -1559,45 +1794,64 @@ class VoiceSession(SkillsSession):
                 if got is not None:
                     self.recipe_id = got[0]["id"]
                     compiled = (got[1], "memory")
+                    self.plan_source = "memory"
+            rules = None
             if compiled is None:
-                compiled = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
+                rules = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
             if compiled is None and self.settings.splitter == "grammar":
-                steps, why = await self.grammar_split(self.request)
-                if not steps:
-                    # the splitter abstains (or its split can't be acted on): ask, never an autonomous planner
-                    self.compiled_path = "ask"
-                    self.ask = self.split_question(why)
-                    self.trace.write("voice_ask", question=self.ask, why=why)
-                    self.reports.append(StepReport({"type": "ask", "args": {"reason": why[:200]}}, path="ask"))
-                    result.handback = self.ask
-                    await self._send_done({"blocked": self.ask}, result)
-                    result.outcome = "done"
-                    return result
-                compiled = (steps, "split")
-            if compiled is None:
-                steps = await self.model_split(self.request)
-                compiled = (steps, "split") if steps else None
+                from . import split
+
+                if rules is not None and split.shape(rules[0]) in split.FAST_SHAPES:
+                    compiled = rules  # a parse shape the rules get right (>= 98% on the pilot's sets): no model call
+                    self.plan_source = "rules"
+                else:
+                    steps, why = await self.grammar_split(self.request)
+                    if steps:
+                        compiled, self.plan_source = (steps, "split"), "e4b"
+                    elif rules is not None:
+                        # the model abstained or its output was unusable: the rules' full parse takes over
+                        compiled, self.plan_source = rules, "rules-fallback"
+                    else:
+                        return await self.ask_user(result, self.split_question(why), why)
+            elif compiled is None:
+                compiled = rules
+                if compiled is None:
+                    steps = await self.model_split(self.request)
+                    compiled = (steps, "split") if steps else None
             if compiled is None:
                 self.compiled_path = "planner"
                 return await self.hand_over(result, "the request did not compile into steps")
             steps, self.compiled_path = compiled
-            self.trace.write("voice_plan", path=self.compiled_path, steps=[s.record() for s in steps])
-            for step in steps:
+            self.trace.write("voice_plan", path=self.compiled_path, source=self.plan_source, steps=[s.record() for s in steps])
+            plan, done = list(steps), []
+            while plan:
+                step = plan.pop(0)
                 if time.monotonic() - self.started > self.limits.max_wall_seconds * 0.6:
                     return await self.hand_over(result, "out of time for the plan")
+                if len(self.reports) >= self.MAX_STEPS:
+                    return await self.hand_over(result, f"the step budget ({self.MAX_STEPS}) is used up")
                 rep = await self.run_step(step)
                 self.reports.append(rep)
-                if not (rep.ok and rep.verified):
-                    if self.ask:
-                        # none of the candidates fits: ask instead of a guess
-                        self.trace.write("voice_ask", question=self.ask)
-                        result.handback = self.ask
-                        await self._send_done({"blocked": self.ask}, result)
-                        result.outcome = "done"
-                        return result
-                    return await self.hand_over(result, f"step {step.label()} did not settle: {rep.error or 'unverified'}")
+                if rep.ok and rep.verified:
+                    done.append((step, rep))
+                    continue
+                if self.ask:
+                    # none of the candidates fits (or the answer is not on the page): ask instead of a guess
+                    return await self.ask_user(result, self.ask, "step ask")
+                if self.settings.splitter == "grammar" and self.replans < self.MAX_REPLANS:
+                    self.replans += 1
+                    more, why = await self.replan(done, step, rep)
+                    if more:
+                        plan = more
+                        continue
+                    if why == "abstain":
+                        return await self.ask_user(result, self.recovery_question(step, rep), "recovery abstained")
+                return await self.hand_over(result, f"step {step.label()} did not settle: {rep.error or 'unverified'}")
+            steps = [st for st, _ in done]
             payload = {"status": "answered", "answer": self.answer} if self.answer else {"status": "completed", "answer": None}
             self.plan_steps = list(steps)
+            if self.replans:
+                self.compiled_path = "split"  # the plan that finished came from the model: a learnable recipe
             status = await self._finish(payload, result)
             if status == "done":
                 result.outcome = "done"
@@ -1609,6 +1863,7 @@ class VoiceSession(SkillsSession):
             result = self.result or result
             result.wall_seconds = round(time.monotonic() - self.started, 3)
             result.voice = {"request": self.request, "plan_path": self.compiled_path, "model_calls": self.model_calls,
+                            "plan_source": self.plan_source, "replans": self.replans,
                             "steps": [asdict(r) for r in self.reports]}  # type: ignore[attr-defined]
             self.trace.write("voice_end", **result.voice)  # type: ignore[attr-defined]
 

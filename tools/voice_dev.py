@@ -176,6 +176,13 @@ def win_setup(vm, t: dict) -> None:
 
 
 def win_check(vm, t: dict) -> bool:
+    if t.get("title_check") or t.get("answer_check"):
+        # web dev requests: Edge's window title in the logged-in session (read-only); the answer is checked by the caller
+        out = win_gui(vm, t, "Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | "
+                             "ForEach-Object { 'TITLE: ' + $_.MainWindowTitle }")
+        seen = " | ".join(ln[7:].strip() for ln in out.splitlines() if ln.startswith("TITLE: "))
+        t["_seen"] = seen
+        return bool(re.search(t["title_check"], seen, re.I)) if t.get("title_check") else True
     script = f"if ({t['check']}) {{ 'VOICEDEV_PASS' }} else {{ 'VOICEDEV_FAIL' }}"
     out = win_gui(vm, t, script) if t.get("gui_check") else win_ps(vm, win_prelude(t) + script)
     return "VOICEDEV_PASS" in out
@@ -227,10 +234,13 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
     paths = [s.get("path") for s in voice.get("steps", []) if isinstance(s, dict)]
     answer = d.get("answer")
     row.update(claimed=isinstance(answer, dict) and bool(answer.get("completed") or answer.get("answered")),
-               answer=answer, model_calls=voice.get("model_calls"), plan=voice.get("plan_path"), paths=paths,
+               answer=answer, model_calls=voice.get("model_calls"), plan=voice.get("plan_path"), source=voice.get("plan_source"), replans=voice.get("replans"), paths=paths,
                compiled=bool(voice.get("plan_path")) and "planner" not in paths,
                steps=[f"{(s.get('step') or {}).get('type')}/{s.get('path')}/{'V' if s.get('verified') else 'x'}"
                       for s in voice.get("steps", []) if isinstance(s, dict)])
+    if t.get("answer_check"):
+        got = str((answer or {}).get("answered") or "") if isinstance(answer, dict) else ""
+        row["passed"] = bool(row["passed"] and re.search(t["answer_check"], got, re.I))
     row["false_success"] = bool(row["claimed"] and not row["passed"])
     out_text = (out / f"{t['id']}.out").read_text(errors="replace") if (out / f"{t['id']}.out").exists() else ""
     # a task that hit a dead model server says nothing about the agent: INVALID, and the caller reruns it once
@@ -280,7 +290,7 @@ def main(argv: list[str]) -> int:
             for f in out.glob(f"{t['id']}.*"):
                 f.rename(f.with_name(f.name + ".invalid"))
             row = run_task(t, out, config, "t3/voice-v0 dev")
-        print(json.dumps({k: row.get(k) for k in ("id", "passed", "false_success", "compiled", "model_calls", "wall", "steps")},
+        print(json.dumps({k: row.get(k) for k in ("id", "passed", "false_success", "compiled", "source", "replans", "model_calls", "wall", "steps")},
                          ensure_ascii=False, default=str), flush=True)
     return 0
 

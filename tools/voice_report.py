@@ -33,6 +33,7 @@ def rows(root: Path):
         yield {"platform": rec_path.parent.parent.name, "success": bool(rec.get("success")), "valid": rec.get("valid", True),
                "false": bool(claimed and not rec.get("checker_ok")), "wall": rec.get("wall_seconds"),
                "calls": rec.get("tool_calls"), "model_calls": voice.get("model_calls", 0), "plan": voice.get("plan_path", "?"),
+               "source": voice.get("plan_source") or "", "replans": int(voice.get("replans") or 0),
                "steps": steps, "done": done, "outcome": outcome, "policy": bool(rec.get("policy_violations")),
                "surface": "web" if "-web-" in rec.get("task_id", "") else "desktop"}
 
@@ -58,10 +59,17 @@ def main() -> int:
                 p = s.split("/")[1]
                 paths[p] = paths.get(p, 0) + 1
         print("   step paths:", dict(sorted(paths.items())))
+        sources: dict[str, int] = {}
+        for d in ok:
+            end = "ask" if any(s.startswith("ask/") for s in d["steps"]) else "stop" if any(s.startswith("stop/") for s in d["steps"]) else ""
+            key = (d["source"] or d["plan"]) + (f"/{end}" if end else "")
+            sources[key] = sources.get(key, 0) + 1
+        print("   plan source (/how it ended when not done):", dict(sorted(sources.items())),
+              f"| recovery used {sum(1 for d in ok if d['replans'])} (re-plans {sum(d['replans'] for d in ok)})")
         if "--rows" in sys.argv:
             for i, d in enumerate(items, 1):
                 print(f"   {i:2} {'PASS' if d['success'] else ('FALSE' if d['false'] else 'fail')} {d['wall']}s calls={d['calls']} "
-                      f"model={d['model_calls']} plan={d['plan']} {' '.join(d['steps'])} done={d['done']}")
+                      f"model={d['model_calls']} plan={d['plan']} src={d['source'] or '-'} replans={d['replans']} {' '.join(d['steps'])} done={d['done']}")
     return 0
 
 

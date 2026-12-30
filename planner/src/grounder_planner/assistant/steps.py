@@ -624,6 +624,21 @@ def _item(c: str, x: str) -> str:
     return _orig(c, x)
 
 
+def split_location(x: str) -> tuple[str, str | None]:
+    """An item said with where it is ("the essay outline in my documents", "a scan from my downloads"): (the item's words,
+    the user folder's listed name). (x, None) when no user folder ends the words."""
+    m = re.match(rf"^(?P<i>.+?)\s+(?:{FILE_NOUN}\s+)?(?:in|on|from|inside|under)\s+(?:the\s+|my\s+)?(?P<f>{FOLDER_WORDS})"
+                 rf"(?:\s+folder)?$", x.strip(), flags=re.I)
+    if not m:
+        return x, None
+    return m.group("i"), USER_FOLDERS[m.group("f").casefold()]
+
+
+def _with_location(c: str, x: str) -> dict[str, Any]:
+    item, where = split_location(x)
+    return {"item": _item(c, item), **({"from": where} if where else {})}
+
+
 def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
     browser_word = r"(?:finder|file explorer|explorer|files)"
     place = rf"(?:on|in|inside|into|to|under)\s+(?:the\s+|my\s+)?(?P<p>{FOLDER_WORDS}|here|this folder)(?:\s+folder)?"
@@ -695,12 +710,12 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
     m = re.match(r"^(?:rename|re-name)\s+(?P<x>.+?)\s+(?:to|as|into)\s+(?P<y>.+)$", t) \
         or re.match(r"^(?:change|switch)\s+the\s+name\s+of\s+(?P<x>.+?)\s+to\s+(?P<y>.+)$", t)
     if m:
-        return [Step("rename", {"item": _item(c, m.group("x")), "new_name": _orig(c, m.group("y"))}, c)]
+        return [Step("rename", {**_with_location(c, m.group("x")), "new_name": _orig(c, m.group("y"))}, c)]
 
     # a copy in place: "make a copy of the lease", "duplicate the budget"
     m = re.match(r"^(?:make|create)\s+(?:a\s+)?(?:copy|duplicate)\s+of\s+(?P<x>.+)$", t) or re.match(r"^duplicate\s+(?P<x>.+)$", t)
     if m:
-        return [Step("duplicate", {"item": _item(c, m.group("x"))}, c)]
+        return [Step("duplicate", _with_location(c, m.group("x")), c)]
 
     # move / copy: "move invoice to the desktop", "put the photo list in the archive folder"
     m = re.match(r"^(?P<v>copy|move|put|drop|stick)\s+(?P<x>.+?)\s+(?:to|into|in|onto|on)\s+(?P<y>.+)$", t)
@@ -710,7 +725,7 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
         is_folder = dest is not None or re.search(r"\bfolder$", y)
         if m.group("v") in ("copy", "move") or is_folder:
             return [Step("copy" if m.group("v") == "copy" else "move",
-                         {"item": _item(c, m.group("x")), "destination": dest or _item(c, y)}, c)]
+                         {**_with_location(c, m.group("x")), "destination": dest or _item(c, y)}, c)]
     return None
 
 

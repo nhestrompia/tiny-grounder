@@ -20,7 +20,7 @@ import json
 import re
 from typing import Any
 
-from .steps import LANGUAGES, SETTINGS, Step, app_name, strip_article, url_q, web_intent, WebIntent
+from .steps import LANGUAGES, split_location, SETTINGS, Step, app_name, strip_article, url_q, web_intent, WebIntent
 
 WEB_INTENTS = ["weather", "convert", "translate", "define", "directions", "place", "music", "video", "news", "chart",
                "price", "wiki", "search", "site"]
@@ -323,6 +323,13 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
             out.append(Step("set_value", {k: v for k, v in a.items() if v is not None}, source="split"))
         elif kind == "read":
             out.append(Step("read", {"question": request}, source="split"))
+        elif kind in ("rename", "move", "copy", "duplicate"):
+            item, where = split_location(a["item"])
+            args = {k: v for k, v in a.items() if v is not None}
+            args["item"] = strip_article(item)
+            if where:
+                args["from"] = where
+            out.append(Step(kind, args, source="split"))
         elif kind == "close_tab":
             out.append(Step("close_tab", {"tab": a.get("tab") or ""}, source="split"))
         elif kind in ("new_folder", "new_text_file", "open_item", "type"):
@@ -332,4 +339,90 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
     return out
 
 
-__all__ = ["ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]
+# --------------------------------------------------------------------------- the rules' fast path
+
+# Rule parse shapes kept ahead of the model: >= 98% exact (and at least 3 parses) on the step-split pilot's eval
+# sets A, C and C_haiku, measured with tools/voice_rule_shapes.py. Every other request goes to the model first.
+FAST_SHAPES = frozenset({"open:convert+read", "add_note", "open_item", "add_reminder", "open+go_to", "find_file",
+                         "open:site", "open_folder", "open:directions+read"})
+
+
+def shape(steps: list[Step]) -> str:
+    return "+".join(f"open:{s.args['intent']}" if s.type == "open" and "intent" in s.args else s.type for s in steps)
+
+
+# --------------------------------------------------------------------------- recovery (a step did not settle)
+
+RECOVERY = CONVENTIONS + """
+
+Recovery: a step of the plan did not work. You get the request, the steps already done, the step that failed with the
+reason, the front window and the labels visible there. Reply with the remaining steps that finish the request from
+here, using a visible label when one means what the failed step wanted. Never repeat a step that is already done.
+If nothing visible helps, or the request cannot be finished with these steps, reply {"steps": []} (the user is asked)."""
+
+
+def recovery_turn(platform: str, request: str, done: list[tuple[dict[str, Any], str]], failed: dict[str, Any],
+                  reason: str, front: str, labels: list[str]) -> str:
+    lines = [f"Platform: {platform}", f"Request: {request}", "Done:"]
+    lines += [f"- {json.dumps(st, ensure_ascii=False)} -> {outcome}" for st, outcome in done] or ["- (nothing)"]
+    lines += [f"Failed: {json.dumps(failed, ensure_ascii=False)} -> {reason}", f"Front window: {front!r}",
+              "Visible: " + ", ".join(json.dumps(x, ensure_ascii=False) for x in labels[:30])]
+    return "\n".join(lines)
+
+
+def _st(kind: str, **args: Any) -> dict[str, Any]:
+    return {"type": kind, "args": args}
+
+
+# written from general UI knowledge (no benchmark request or trace); each is (turn args, reply steps)
+RECOVERY_SHOTS: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [
+    ({"platform": "macos", "request": "in notes put kiwis on my fruit list",
+      "done": [(_st("open", app="Notes"), "ok; front window 'Notes'")],
+      "failed": _st("go_to", place="fruit list", tab=None), "reason": "not_found: nothing here matches 'fruit list'",
+      "front": "Notes", "labels": ["New Note", "Fruit & veg", "Recipes", "Work", "Search"]},
+     [_st("go_to", place="Fruit & veg", tab=None), _st("append", text="kiwis")]),
+    ({"platform": "windows", "request": "put on harp tunes for the evening",
+      "done": [(_st("open", intent="music", query="harp music"), "ok; page 'harp music - YouTube'")],
+      "failed": _st("click", target="first result"), "reason": "clicking the first result changed nothing",
+      "front": "Before you continue to YouTube", "labels": ["Sign in", "Reject all", "Accept all", "More options"]},
+     [_st("click", target="Reject all"), _st("click", target="first result")]),
+    ({"platform": "windows", "request": "could the bluetooth radio come on now",
+      "done": [], "failed": _st("setting", name="bluetooth", on=True, value=None),
+      "reason": "could not open 'Bluetooth': no control here is 'Bluetooth'",
+      "front": "Settings", "labels": ["Home", "System", "Bluetooth & devices", "Network & internet", "Personalization"]},
+     [_st("go_to", place="Bluetooth & devices", tab=None), _st("toggle", setting="Bluetooth", on=True)]),
+    ({"platform": "macos", "request": "change the name of the gig poster to gig poster old",
+      "done": [], "failed": _st("rename", item="gig poster", new_name="gig poster old"),
+      "reason": "not_found: nothing here matches 'gig poster'",
+      "front": "Recents", "labels": ["Recents", "Applications", "Desktop", "Documents", "Downloads", "Search"]},
+     [_st("open_folder", folder="Desktop"), _st("rename", item="gig poster", new_name="gig poster old")]),
+    ({"platform": "macos", "request": "open the recipe for lemon tart in notes",
+      "done": [(_st("open", app="Notes"), "ok; front window 'Notes'")],
+      "failed": _st("open_item", item="recipe for lemon tart", app="Notes"),
+      "reason": "not_found: nothing here matches 'recipe for lemon tart'",
+      "front": "Notes", "labels": ["New Note", "Shopping", "Gym plan", "Search"]},
+     []),
+]
+
+
+def recovery_messages(platform: str, request: str, done: list[tuple[dict[str, Any], str]], failed: dict[str, Any],
+                      reason: str, front: str, labels: list[str]) -> list[dict[str, str]]:
+    msgs = [{"role": "system", "content": RECOVERY}]
+    for turn, reply in RECOVERY_SHOTS:
+        msgs += [{"role": "user", "content": recovery_turn(**turn)}, {"role": "assistant", "content": dumps(reply)}]
+    return msgs + [{"role": "user", "content": recovery_turn(platform, request, done, failed, reason, front, labels)}]
+
+
+def slot_of(step: Step) -> dict[str, Any]:
+    """An executor step in slot form (for the recovery prompt): a web open keeps intent and query."""
+    a = step.args
+    if step.type == "open" and "intent" in a:
+        return _st("open", intent=a["intent"], query=a.get("site_query") or a.get("query") or "")
+    kind = step.type
+    spec = ARGS.get(kind)
+    if spec is None:
+        return _st(kind)
+    return {"type": kind, "args": {k: a.get(k) for k in spec}}
+
+
+__all__ = ["FAST_SHAPES", "RECOVERY", "recovery_messages", "shape", "slot_of", "ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]

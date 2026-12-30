@@ -1,0 +1,15 @@
+{
+ "_about": "Windows web dev requests for voice-v2, written from general knowledge of what people ask a voice assistant to look up. Not everyday-benchmark text (word Jaccard < 0.5 against every everyday, demo and held-out request: test_web_dev_requests_are_far_from_benchmark_requests). Checked by Edge's front window title in the logged-in session, and by the answer for questions. No setup; the browser is left as it is.",
+ "tasks": [
+  {"id": "wd-weather", "platform": "win", "family": "web_weather", "request": "what's it like outside in reykjavik right now", "answer_check": "\\d"},
+  {"id": "wd-convert", "platform": "win", "family": "web_convert", "request": "how many swiss francs do I get for 40 canadian dollars", "answer_check": "\\d"},
+  {"id": "wd-search", "platform": "win", "family": "web_search", "request": "search the web for sourdough starter tips", "title_check": "sourdough"},
+  {"id": "wd-site", "platform": "win", "family": "web_site", "request": "take me to github.com", "title_check": "github"},
+  {"id": "wd-play", "platform": "win", "family": "web_first_result", "request": "play some celtic fiddle tunes", "title_check": "^(?!celtic fiddle tunes)(?!.*search).*youtube"},
+  {"id": "wd-watch", "platform": "win", "family": "web_first_result", "request": "watch a video on youtube about folding a paper crane", "title_check": "^(?!folding a paper crane - youtube).*youtube"},
+  {"id": "wd-fact-height", "platform": "win", "family": "web_fact", "request": "how tall is mount kilimanjaro", "answer_check": "5[ ,.]?89\\d|19[ ,.]?3\\d\\d"},
+  {"id": "wd-fact-capital", "platform": "win", "family": "web_fact", "request": "which city is the capital of mongolia", "answer_check": "ulaanbaatar|ulan bator"},
+  {"id": "wd-define", "platform": "win", "family": "web_define", "request": "define the word petrichor", "title_check": "petrichor"},
+  {"id": "wd-map", "platform": "win", "family": "web_place", "request": "show me lake bled on a map", "title_check": "bled"}
+ ]
+}
