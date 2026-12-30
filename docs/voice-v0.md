@@ -181,6 +181,60 @@ These goals are written, not spoken ("Open the TextEdit document … and …"), 
 and voice-v0 is the E2B skills planner plus a failed first look. The pass was mainly a regression check of the new
 done rule (no false successes), not a measure of the voice path.
 
+### Desktop dev split: step-compiler coverage (Mac), commits 428b → 33da8dae
+
+`tools/voice_dev_tasks.json` holds 40 spoken desktop requests (20 macOS, 20 Windows). Each has its own setup, check
+and cleanup, and `tools/voice_dev.py` runs them one per VM lock hold.
+
+**Where the requests came from.** I wrote all 40 from everyday phrasing ("rename budget draft to budget final",
+"put the photo list in the archive folder", "remind me to water the plants"). None was copied from the everyday
+benchmark's tasks or its held-out families. I checked overlap mechanically, printing only scores and never the bench
+text. Five requests scored a word Jaccard of 0.5 or more, so I rephrased them; the highest overlap is now 0.45.
+Windows has no Reminders app, so its two reminder slots became one more new-folder request and one more open-folder
+request.
+
+**It is a dev split.** I changed the code while looking at these tasks' traces, so the "after" row measures coverage,
+not generalization. The held-out number is the single everyday Mac rerun at the end.
+
+| run | pass | false successes | handled by the step compiler (no planner) | model calls | median s |
+|---|---|---|---|---|---|
+| before (428b) | 5/20 | 0 | 9/20 (1 of them passed) | 14 | 6.9 |
+| after (33da8dae) | **20/20** | 0 | **20/20** | **0** | 3.8 |
+
+What changed:
+
+- **New step kinds:**
+  - open a user folder (Finder's Go shortcuts, else the sidebar);
+  - open an item (select it, open it, raise its window by name);
+  - find a file (the window's search; it must be the exact file, and a near name asks);
+  - new folder in a named place;
+  - duplicate;
+  - move to a user folder (copy, open the folder, paste-move);
+  - add a note or reminder (`create_new`);
+  - a new text file (`append_text` + `save_as`).
+- **Grammar:** spoken shapes such as "change the name of X to Y", "put X in the Y folder", "make a copy of X",
+  "open notes and add X" and "set up a receipts folder on my desktop".
+- **Done gate:** spoken file intents, so it checks these requests too. They are parsed from the request text, not
+  taken from the compiler's steps.
+- **Keys:** all go through one helper. A row key is batched after selecting the row. Windows never gets a keyless key.
+
+Problems the passes found in the harness, not the agent:
+
+- **Finder window state.** The first baseline attempt clicked rows without usable on-screen bounds. Its Finder
+  windows lacked the Mac bench's list view and fixed bounds. Fixed, and that attempt was discarded.
+- **Dead model server.** That attempt's planner fallbacks also hit a model server that had died. It was discarded
+  whole; 10 tasks were affected. Since then a keeper restarts the server under the llama lock if `/health` fails,
+  and the runner waits for `/health` before each task. A task that hits a dead server is scored INVALID and rerun
+  once (0 so far).
+- **Search check.** The Finder search check read `name of selection`, which errors on a list. Two right selections
+  were therefore scored as false successes, and the check was fixed.
+- **System alert.** An alert ("You can't open the application because it is not responding.") was covering Finder.
+  I dismissed it with its only button, OK.
+- **Decoy folder.** A `~/taxes 2026` folder from Dec 28 predates these runs and was left alone. It is a real-world
+  decoy, and an exact-name rule now handles it.
+
+Windows dev: still to run (the Windows VM is on hold).
+
 ### Post-hoc: Mac everyday desktop again, frozen commit 59f0
 
 The same 30 everyday Mac tasks, rerun after the done-rule and learning fixes. **Post-hoc, not held out:** these tasks
