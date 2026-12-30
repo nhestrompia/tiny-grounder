@@ -1107,7 +1107,24 @@ class VoiceSession(SkillsSession):
                                                      "target": None})
 
     async def do_copy(self, step: Step, rep: StepReport) -> None:
-        await self._skill_step(rep, "copy_files", {"item": step.args["item"], "destination": step.args["destination"]})
+        item, dest = step.args["item"], step.args["destination"]
+        res = await self.skill("copy_files", {"item": item, "destination": dest})
+        self.settle(rep, res, "skill")
+        if res.ok and not res.verified and dest in USER_FOLDERS.values():
+            # the paste lands a moment after the skill's one look at the folder: look again, bounded
+            for _ in range(6):
+                await asyncio.sleep(0.5)
+                try:
+                    got = await self.call("find", {"text": item, "k": 10}, skill="voice")
+                except MacroStop:
+                    got = None
+                hits = [m for m in ((got.data or {}).get("matches") or []) if norm_label(str(m.get("text") or "")).startswith(norm_label(item))] \
+                    if got is not None and got.ok else []
+                if hits and dest.casefold() in self.front_title().casefold():
+                    rep.ok = rep.verified = True
+                    rep.evidence = f"{hits[0].get('text')!r} is listed in {dest}"
+                    self.mark_verified("copy_files", {"item": item, "destination": dest}, rep.evidence)
+                    return
 
     async def do_move(self, step: Step, rep: StepReport) -> None:
         item, dest = step.args["item"], step.args["destination"]
@@ -1259,10 +1276,17 @@ class VoiceSession(SkillsSession):
         snap = await self.snap()
         field_ = next((e for e in (elements_of(snap) if snap is not None else []) if e.get("ref") and re.search(
             r"search|textfield|edit", str(e.get("role") or ""), re.I) and re.search(r"(?i)search", elem_label(e) or "search")), None)
-        if field_ is None:
+        if field_ is not None:
+            await self.act({"op": "type", "ref": field_["ref"], "text": name, "replace": True, "submit": True})
+        elif self.platform_key() != "windows":
+            # Finder's toolbar search field has the focus after CMD+F but isn't in the tree: type into the focus
+            typed = await self.act({"op": "type", "text": name, "submit": True})
+            if typed is None or not typed.ok:
+                rep.error = "no search field took the name"
+                return
+        else:
             rep.error = "no search field"
             return
-        await self.act({"op": "type", "ref": field_["ref"], "text": name, "replace": True, "submit": True})
         for _ in range(10):
             await asyncio.sleep(0.8)
             try:
@@ -1292,6 +1316,16 @@ class VoiceSession(SkillsSession):
         chord = "ENTER" if self.platform_key() == "windows" else "CMD+DOWN"
         await self.press(chord, self.selected_ref())
         rep.path = "skill"
+        app = step.args.get("app") or ("Notepad" if self.platform_key() == "windows" else "TextEdit") \
+            if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", item) or not re.search(r"\.\w{2,4}$", item) else step.args.get("app")
+        if app:
+            # the opened document's window, raised by its name (a plain snapshot stays on the file browser's surface)
+            stem = re.sub(r"\.\w{2,4}$", "", item)
+            for _ in range(4):
+                await asyncio.sleep(0.8)
+                got = await self.skill("open_app", {"app": app, "window": stem})
+                if got.ok and got.verified and stem.casefold() in str(got.evidence).casefold():
+                    break
         if await self.opened_item(item):
             rep.ok = rep.verified = True
             rep.evidence = f"{item} is open"

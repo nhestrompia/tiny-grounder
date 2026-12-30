@@ -119,7 +119,7 @@
     "b.txt": "y\n"
    },
    "finder": true,
-   "check": "osascript -e 'tell application \"Finder\" to get {name of front window, name of selection}' | grep -iqE 'taxes|searching'"
+   "check": "osascript -e 'tell application \"Finder\" to get name of selection' | grep -iq taxes"
   },
   {
    "id": "m-search-2",
@@ -131,7 +131,7 @@
     "c.txt": "x\n"
    },
    "finder": true,
-   "check": "osascript -e 'tell application \"Finder\" to get {name of front window, name of selection}' | grep -iqE 'lighthouse|searching'"
+   "check": "osascript -e 'tell application \"Finder\" to get name of selection' | grep -iq lighthouse"
   },
   {
    "id": "m-open-1",
@@ -334,7 +334,7 @@
    },
    "explorer": true,
    "gui_check": true,
-   "check": "$w = @((New-Object -ComObject Shell.Application).Windows()); ($w | ForEach-Object { $_.LocationName; try { $_.Document.SelectedItems() | ForEach-Object { $_.Name } } catch {} }) -match 'taxes|search'"
+   "check": "$w = @((New-Object -ComObject Shell.Application).Windows()); [bool]($w | ForEach-Object { try { $_.Document.SelectedItems() | ForEach-Object { $_.Name } } catch {} } | Where-Object { $_ -match 'taxes' })"
   },
   {
    "id": "w-search-2",
@@ -347,7 +347,7 @@
    },
    "explorer": true,
    "gui_check": true,
-   "check": "$w = @((New-Object -ComObject Shell.Application).Windows()); ($w | ForEach-Object { $_.LocationName; try { $_.Document.SelectedItems() | ForEach-Object { $_.Name } } catch {} }) -match 'lighthouse|search'"
+   "check": "$w = @((New-Object -ComObject Shell.Application).Windows()); [bool]($w | ForEach-Object { try { $_.Document.SelectedItems() | ForEach-Object { $_.Name } } catch {} } | Where-Object { $_ -match 'lighthouse' })"
   },
   {
    "id": "w-open-1",
