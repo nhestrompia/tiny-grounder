@@ -30,13 +30,14 @@ from ..procedures.macros import MacroStop, elem_label, elements_of, norm_label
 from ..providers.base import ProviderError
 from ..session import SessionResult
 from ..skills.base import SkillResult
+from ..skills.intents import Facts, goal_intents, unmet
 from ..skills.registry import response_format
 from ..skills_session import SkillsSession
 from ..state import CompactState, goal_core
 from .cleanup import clean
 from .steps import BROWSERS, STEP_TYPES, Step, compile_request
 
-PICK_CANDIDATES = 30
+PICK_CANDIDATES = 48  # a whole settings sidebar (about 35 rows) fits
 
 
 @dataclass
@@ -145,6 +146,8 @@ class VoiceSession(SkillsSession):
         self.reports: list[StepReport] = []
         self.plan_steps: list[Step] = []
         self.consent_looked = False
+        self.step_memories: list[tuple] = []  # model picks, stored only once the request's postcondition holds
+        self.ask: str = ""  # a question for the user when no candidate fits
         self.model_calls = 0
         self.request = ""
         self.compiled_path = ""
@@ -227,7 +230,8 @@ class VoiceSession(SkillsSession):
                   "required": ["pick"], "additionalProperties": False}
         listing = "\n".join(f"- {lab}" for lab in labels)
         user = (f"Request: {self.request}\nStep: {step.type} {want!r}\nControls on screen:\n{listing}\n"
-                'Which control does the step mean? Reply {"pick": "<label>"} or {"pick": "none"} if none fits.')
+                'Which control is the same thing the step names? A broader section that might contain it is not it. '
+                'Reply {"pick": "<label>"}, or {"pick": "none"} if no control here is that thing.')
         try:
             data = await asyncio.to_thread(self._ask_json, "You match a step of a request to one on-screen control.", user, schema)
         except (ProviderError, ValueError, json.JSONDecodeError) as exc:
@@ -305,24 +309,22 @@ class VoiceSession(SkillsSession):
             return scored[0][1]
         return None
 
-    def plan_covers(self, problem: str) -> bool:
-        """A postcondition problem that only says the goal's wording maps to no skill kind, while the voice plan's
-        own step of that kind verified (the plan is the goal's postcondition: every step settled on a receipt)."""
-        done = [s.type for s, r in zip(self.plan_steps, self.reports) if r.ok and r.verified]
-        if len(done) != len(self.plan_steps) or not done:
-            return False
-        if problem.startswith("the goal's change could not be identified"):
-            return True
-        if problem == "no setting change is verified":
-            return any(t in ("toggle", "set_value", "select") for t in done)
-        return False
+    def _goal_intents(self, core: str) -> list[Any]:  # type: ignore[override]
+        """The goal-derived postcondition with the spoken shapes (quit an app, open or read a named item)."""
+        return goal_intents(core, web=self.platform_key() == "web", spoken=True)
 
-    def _unmet(self, intents: list[Any], facts: Any) -> list[str]:
-        problems = super()._unmet(intents, facts)
-        kept = [p for p in problems if not self.plan_covers(p)]
-        if len(kept) != len(problems):
-            self.trace.write("voice_postcondition", covered=[p for p in problems if p not in kept])
-        return kept
+    async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:  # type: ignore[override]
+        if args.get("status") == "answered":
+            # an answer about a named item must come from that item, not from whatever window is in front
+            items = [i for i in self._goal_intents(goal_core(self.goal)) if i.kind == "answer_from"]
+            problems = unmet(items, Facts(steps=list(self.history))) if items else []
+            if problems:
+                why = "; ".join(problems)
+                result.done_refused += 1
+                self.trace.write("finish_refused", turn=result.turns, args=args, reason=why)
+                self.rejected.append(f"finish refused: {why}.")
+                return "refused"
+        return await super()._finish(args, result)
 
     def mark_verified(self, name: str, args: dict[str, Any], evidence: str, texts: list[str] | None = None) -> None:
         """A macro step that verified counts like a verified skill for the finish rule."""
@@ -439,6 +441,9 @@ class VoiceSession(SkillsSession):
                 await handler(step, rep)
         except MacroStop as exc:
             rep.ok, rep.error = False, f"stopped: {exc}"
+        if rep.ok and rep.verified and step.type in ("toggle", "set_value", "select"):
+            # the step read the setting back changed: that is the verified setting change the postcondition asks for
+            self.mark_verified("toggle", {k: str(v) for k, v in step.args.items()}, rep.evidence)
         if rep.ok and rep.verified:
             # the navigation inside a step (a pane click that was already showing) is settled by the step's own
             # verified result; it is not a change still waiting for verification
@@ -490,7 +495,7 @@ class VoiceSession(SkillsSession):
                 self.settle(rep, res, "model_pick")
                 if res.ok and res.verified and self.memory is not None and self.settings.learn:
                     ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
-                    self.memory.remember_step(sig, step.type, want, {"label": pick, "role": ctl.get("role")}, "model_pick")
+                    self.step_memories.append((sig, step.type, want, {"label": pick, "role": ctl.get("role")}, "model_pick"))
                 return res
         self.settle(rep, res, "skill" if name not in ("click", "toggle") else "rule")
         return res
@@ -505,9 +510,13 @@ class VoiceSession(SkillsSession):
                 out += elements_of(r)
             except MacroStop:
                 pass
-        r = await self.snap()
+        # the whole list or sidebar, not the first screenful: a large budget, then the omitted rest if any
+        r = await self.snap(budget=6000)
         if r is not None:
             out += elements_of(r)
+            omitted = (r.data or {}).get("omitted") if isinstance(r.data, dict) else None
+            if omitted:
+                self.trace.write("voice_candidates_omitted", omitted=omitted)
         seen, uniq = set(), []
         for e in out:
             key = norm_label(elem_label(e))
@@ -711,7 +720,7 @@ class VoiceSession(SkillsSession):
             rep.ok = rep.verified = True
             rep.evidence = value
             self.answer = value
-            self.mark_verified("read_value", {"query": kind}, f"read {value!r}", texts=[text])
+            self.mark_verified("read_value", {"query": kind, "source": self.front_title()}, f"read {value!r}", texts=[text])
         else:
             rep.error = "the answer is not on the screen"
 
@@ -743,12 +752,45 @@ class VoiceSession(SkillsSession):
         pick = await self.model_pick(step, place, cands)
         if not pick:
             rep.path, rep.error = "model_pick", f"no control here is {place!r}"
+            self.ask = f"I can't find {place!r} here. Which one do you mean?"
             return
         res = await self.skill("click", {"target": pick})
         self.settle(rep, res, "model_pick")
         if res.ok and res.verified and self.memory is not None and self.settings.learn:
             ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
-            self.memory.remember_step(self.signature(), step.type, place, {"label": pick, "role": ctl.get("role")}, "model_pick")
+            self.step_memories.append((self.signature(), step.type, place, {"label": pick, "role": ctl.get("role")}, "model_pick"))
+
+    async def do_quit(self, step: Step, rep: StepReport) -> None:
+        """Quit the app (not just its window): its quit shortcut by ref, then its surface must be gone. A save prompt
+        is the user's choice: ask, never discard."""
+        app = step.args["app"]
+        rep.path = "rule"
+        res = await self.skill("open_app", {"app": app, "window": None})
+        r = self._last_receipt
+        if not res.ok or r is None or not r.surface:
+            rep.error = res.error or f"{app} is not open"
+            return
+        surface = r.surface
+        ref = next((str(e["ref"]) for e in elements_of(r) if e.get("ref")), None)
+        chord = "ALT+F4" if self.platform_key() == "windows" else "CMD+Q"
+        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
+        for _ in range(3):
+            await asyncio.sleep(1.2)
+            try:
+                after = await self.call("snapshot", {"surface": surface}, skill="voice")
+            except MacroStop:
+                after = None
+            gone = after is None or not after.ok or (after.surface and after.surface != surface)
+            if gone:
+                rep.ok = rep.verified = True
+                rep.evidence = f"{app} quit: its window {surface} is gone"
+                self.mark_verified("quit_app", {"app": app}, rep.evidence)
+                return
+            if re.search(r"(?i)don.t save|do you want to (?:save|keep)", after.text):
+                rep.error = f"{app} asks whether to save changes"
+                self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
+                return
+        rep.error = f"{app} is still open"
 
     async def do_append(self, step: Step, rep: StepReport) -> None:
         res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": None})
@@ -929,6 +971,13 @@ class VoiceSession(SkillsSession):
                 rep = await self.run_step(step)
                 self.reports.append(rep)
                 if not (rep.ok and rep.verified):
+                    if self.ask:
+                        # none of the candidates fits: ask instead of a guess
+                        self.trace.write("voice_ask", question=self.ask)
+                        result.handback = self.ask
+                        await self._send_done({"blocked": self.ask}, result)
+                        result.outcome = "done"
+                        return result
                     return await self.hand_over(result, f"step {step.label()} did not settle: {rep.error or 'unverified'}")
             payload = {"status": "answered", "answer": self.answer} if self.answer else {"status": "completed", "answer": None}
             self.plan_steps = list(steps)
@@ -951,6 +1000,10 @@ class VoiceSession(SkillsSession):
         that was reused is promoted or demoted by how its steps ended."""
         if self.memory is None or not self.settings.learn:
             return
+        if verified:
+            for entry in self.step_memories:
+                self.memory.remember_step(*entry)
+        self.step_memories = []
         if self.recipe_id:
             self.memory.hit(self.recipe_id, verified)
         elif verified and (self.compiled_path == "split" or self.model_calls > 0):

@@ -352,17 +352,6 @@ def test_candidate_skill_after_three_requests(tmp_path) -> None:
     assert len(written) == 1 and "review" in written[0].read_text()
 
 
-def test_verified_plan_covers_only_the_kind_mismatch() -> None:
-    s = make_session(FakeProvider([]))
-    s.plan_steps = [vs.Step("toggle", {"setting": "dark mode", "state": "on"})]
-    s.reports = [vs.StepReport({}, ok=True, verified=True)]
-    assert s.plan_covers("no setting change is verified")
-    assert s.plan_covers("the goal's change could not be identified, so a completed finish cannot be checked")
-    assert not s.plan_covers("the goal asks to save, and no save is verified")
-    s.reports = [vs.StepReport({}, ok=True, verified=False)]
-    assert not s.plan_covers("no setting change is verified")
-
-
 def test_settings_pane_phrasings_open_settings_then_the_pane() -> None:
     from grounder_planner.assistant.steps import compile_request
     for text, place in [("show me the Bluetooth settings", "Bluetooth"), ("bring up the Displays pane", "Displays"),
@@ -452,3 +441,41 @@ def test_no_keyless_keys_while_a_terminal_has_focus(monkeypatch) -> None:
     monkeypatch.setattr(s, "address_bar_ref", lambda: None)
     asyncio.run(s.navigate("example.org"))
     assert sent == []
+
+
+def _r(skill, args, evidence="", texts=()):
+    r = Res(ok=True, verified=True, error="", evidence=evidence)
+    r.skill, r.args, r.texts = skill, args, list(texts)
+    return r
+
+
+def test_spoken_postcondition_open_item_needs_the_item_shown() -> None:
+    from grounder_planner.skills.intents import Facts, goal_intents, unmet
+    intents = goal_intents("open my travel checklist", spoken=True)
+    assert [(i.kind, i.target) for i in intents] == [("navigate", "my travel checklist")]
+    only_app = Facts(steps=[_r("open_app", {"app": "TextEdit"}, "front window 'Untitled' (ax-textedit)")])
+    assert unmet(intents, only_app)
+    shown = Facts(steps=[_r("open_file", {"path": "travel checklist.txt"}, "front window 'travel checklist.txt'")])
+    assert unmet(intents, shown) == []
+
+
+def test_spoken_postcondition_quit_is_not_closing_a_window() -> None:
+    from grounder_planner.skills.intents import Facts, goal_intents, unmet
+    intents = goal_intents("quit the calculator", spoken=True)
+    assert [i.kind for i in intents] == ["quit"]
+    assert unmet(intents, Facts(steps=[_r("shortcut", {"keys": "MOD+W"}, "window closed")]))
+    assert unmet(intents, Facts(steps=[_r("quit_app", {"app": "Calculator"}, "Calculator quit")])) == []
+    assert not any(i.kind == "quit" for i in goal_intents("close this tab", spoken=True))
+
+
+def test_spoken_postcondition_answer_must_come_from_the_asked_item() -> None:
+    s = make_session()
+    s.goal = "Goal: what's on my camping list"
+    s.history = [_r("read_value", {"query": "question", "source": "Untitled"}, "read 'Untitled'")]
+    assert asyncio.run(s._finish({"status": "answered", "answer": "Untitled"}, s.result)) == "refused"
+    assert "camping list" in s.rejected[-1]
+
+
+def test_skills_planner_intents_are_unchanged_by_the_spoken_shapes() -> None:
+    from grounder_planner.skills.intents import goal_intents
+    assert goal_intents("quit the calculator") == [] and goal_intents("open my travel checklist")[0].target == ""

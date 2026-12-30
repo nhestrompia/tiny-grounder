@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-STEP_TYPES = ("open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
+STEP_TYPES = ("quit", "open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
               "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab")
 
 
@@ -379,6 +379,13 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
     if m:
         on = m.group("x") == "dark"
         return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
+
+    # quit an app: "quit the calculator" (a tab or a window is not an app)
+    m = re.match(r"^(?:close|quit|exit|shut down)\s+(?P<x>.+?)$", t)
+    if m and not re.search(r"\b(?:tab|tabs|window|dialog|popup)$", m.group("x")):
+        app = app_name(re.sub(r"\s+(?:app|application)$", "", m.group("x")), platform)
+        if app:
+            return [Step("quit", {"app": app}, c)]
 
     # a settings pane: "show me the bluetooth settings", "bring up the displays pane", "notifications in settings"
     m = re.match(r"^(?:open|show(?: me)?|bring up|pull up|take me to|go to|get me)\s+(?:the\s+)?"

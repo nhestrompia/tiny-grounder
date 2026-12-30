@@ -800,6 +800,9 @@ class SkillsSession(PlannerSession):
             return "stopped"
         return "ok"
 
+    def _goal_intents(self, core: str) -> list[Any]:
+        return goal_intents(core, web=self.platform_key() == "web")
+
     def _unmet(self, intents: list[Any], facts: Facts) -> list[str]:
         return unmet(intents, facts)
 
@@ -821,7 +824,7 @@ class SkillsSession(PlannerSession):
                 status = "answered"
                 self.trace.write("completed_as_answer", answer=args["answer"])
         if status == "completed":
-            intents = goal_intents(goal_core(self.goal), web=self.platform_key() == "web")
+            intents = self._goal_intents(goal_core(self.goal))
             # a selection changes nothing the goal checks unless the goal asks for one: an unverified
             # find_and_select does not hold back a finish whose postcondition is checked below
             blocking = {k: v for k, v in self.pending.items()
@@ -844,7 +847,7 @@ class SkillsSession(PlannerSession):
             core = goal_core(self.goal)
             why = "" if support else (f"the answer {args['answer']!r} does not appear in anything read so far; "
                                       "read it first (read_value or read_rows) and copy it exactly")
-            if not ANSWER_CUE.search(core) and goal_intents(core, web=self.platform_key() == "web"):
+            if not ANSWER_CUE.search(core) and [i for i in self._goal_intents(core) if i.kind != "answer_from"]:
                 # a goal that asks for a change is finished by the change, not by an answer that names it
                 why = "the goal asks for a change, not an answer: finish completed once the change is verified"
             why = why or answer_shape_problem(self.goal, args["answer"])

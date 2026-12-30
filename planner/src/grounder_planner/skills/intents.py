@@ -51,8 +51,9 @@ def _clean(s: str) -> str:
     return s.strip().strip(".").strip()
 
 
-def goal_intents(core: str, web: bool = False) -> list[Intent]:
-    """The intents of a goal's task sentence (``goal_core``). Order follows the sentence."""
+def goal_intents(core: str, web: bool = False, spoken: bool = False) -> list[Intent]:
+    """The intents of a goal's task sentence (``goal_core``). Order follows the sentence. ``spoken`` adds the short
+    shapes people say to a voice assistant (quit an app, open a named item, read a named item, turn a setting on)."""
     g = " ".join(core.split())
     out: list[Intent] = []
 
@@ -124,6 +125,8 @@ def goal_intents(core: str, web: bool = False) -> list[Intent]:
     # display goals on the desktop: a window or file brought up
     if not web and not out and re.search(r"^(?:\w+ )?(?:show|open|bring up|switch to)\b", g, re.I):
         add(Intent("navigate"))
+    if spoken:
+        _spoken_intents(g, web, out, add)
     # web outcomes
     if web:
         if re.search(r"\badd\b[^.]*\bto (?:my |the )?cart\b|\bsend\b[^.]*\bmessage\b|\bdownload\b|\bsubmit\b|\bplace (?:the |an )?order\b", g, re.I):
@@ -131,6 +134,49 @@ def goal_intents(core: str, web: bool = False) -> list[Intent]:
         elif re.search(r"^(?:\w+ )?(?:open|find|jump to|go to|show|navigate to)\b|\bopen (?:its|the|that) page\b", g, re.I):
             add(Intent("navigate"))
     return out
+
+
+SPOKEN_GLUE = {"the", "a", "an", "my", "me", "our", "your", "this", "that", "app", "application", "window", "settings",
+               "setting", "pane", "page", "please", "up", "of", "for", "in", "on"}
+NOT_AN_APP = r"(?:tab|tabs|window|windows|dialog|it|this|that|the (?:tab|window|dialog|document|file|popup))"
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[\w'&]+", text.casefold()) if w not in SPOKEN_GLUE]
+
+
+def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
+    t = g.strip().rstrip(".!?")
+    m = re.match(r"^(?:close|quit|exit|shut down)\s+(?!" + NOT_AN_APP + r"$)(?P<x>.+?)$", t, re.I)
+    if m and not web and not re.search(r"\btab\b", t, re.I):
+        add(Intent("quit", target=_clean(m.group("x"))))
+        return
+    m = re.search(r"\b(?:what's|what is|whats|read(?: me)?|tell me what's)\s+(?:on|in)\s+(?:my|the)\s+(?P<x>[\w' ]+?)$"
+                  r"|\bwhat does (?:my|the) (?P<y>[\w' ]+?) say$", t, re.I)
+    if m:
+        add(Intent("answer_from", target=_clean(m.group("x") or m.group("y"))))
+        return
+    if not web and re.search(r"\b(?:dark|light) (?:mode|theme)\b|^(?:turn|switch) (?:on|off)\b|\bturn (?:it |the \w+ )?(?:on|off|up|down)\b"
+                             r"|^(?:enable|disable|mute|unmute)\b", t, re.I) and not any(i.kind == "set" for i in out):
+        add(Intent("set"))
+    for i in out:
+        if i.kind == "set" and i.new:
+            i.new = re.sub(r"\s*(?:percent|%)$", "", i.new, flags=re.I)  # "35 percent" is shown as 35
+            i.new = re.sub(r"\s+(?:mode|theme)$", "", i.new, flags=re.I)  # "dark mode" is shown as Dark
+    m = re.match(r"^(?:\w+ )?(?:open|show(?: me)?|bring up|pull up|take me to|go to|switch to)\s+(?P<x>.+?)$", t, re.I)
+    if m and not web:
+        for i in out:
+            if i.kind == "navigate" and not i.target:
+                i.target = _clean(m.group("x"))
+
+
+def _shown(target: str, facts: Facts, names: Iterable[str] | None = None) -> bool:
+    """Every content word of ``target`` is in what a verified step acted on or showed (its arguments and evidence)."""
+    want = _words(target)
+    seen = " ".join(" ".join(str(v) for v in r.args.values()) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
+                    for r in facts.steps if r.ok and r.verified is True and (names is None or r.skill in names))
+    have = set(_words(seen)) | {w.rstrip("s") for w in _words(seen)}
+    return bool(want) and all(w in have or w.rstrip("s") in have for w in want)
 
 
 def _verified(facts: Facts, names: Iterable[str]) -> list[Any]:
@@ -277,6 +323,15 @@ def unmet(intents: list[Intent], facts: Facts) -> list[str]:
             if not any(not it.target or it.target.casefold() in str(r.args.get("item", "")).casefold()
                        for r in _verified(facts, ("find_and_select",))):
                 why.append(f"{it.target or 'the item'} is not verified as selected (find_and_select)")
+        elif it.kind == "quit":
+            if not any(_shown(it.target, Facts(steps=[r])) for r in _verified(facts, ("quit_app",))):
+                why.append(f"{it.target!r} is not shown to have quit (closing a window is not quitting the app)")
+        elif it.kind == "answer_from":
+            if not _shown(it.target, facts, ("read_value", "read_rows")):
+                why.append(f"nothing was read from {it.target!r}: the answer must come from that item")
+        elif it.kind == "navigate" and it.target:
+            if not _shown(it.target, facts):
+                why.append(f"{it.target!r} is not shown: no verified step opened or showed it")
         elif it.kind in ("navigate", "submit"):
             if not any(str(r.evidence).startswith("navigated to") or r.skill in ("open_page", "press_buttons", "open_app", "open_file")
                        for r in facts.steps if r.ok and r.verified is True):
