@@ -706,3 +706,8 @@ def test_press_never_sends_a_keyless_key_on_windows(monkeypatch) -> None:
     asyncio.run(s.press("CTRL+V"))
     asyncio.run(s.press("CTRL+C", "uia-x:r1:n9"))
     assert sent and all(any("ref" in st for st in steps) for steps in sent)
+
+
+def test_same_file_is_the_name_with_or_without_its_extension() -> None:
+    assert vs.same_file("taxes.txt", "taxes") and vs.same_file("Taxes", "taxes") and vs.same_file("budget.txt", "budget.txt")
+    assert not vs.same_file("taxes 2026", "taxes") and not vs.same_file("taxes 2026.txt", "taxes")

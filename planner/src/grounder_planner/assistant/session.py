@@ -87,6 +87,13 @@ ALIASES: dict[str, dict[str, dict[str, list[str]]]] = {
 CONTAINER_LABELS = {"sidebar", "toolbar", "content", "window", "search", "main", "navigation", "scroll area", "group"}
 
 
+def same_file(listed: str, name: str) -> bool:
+    """A listed file IS the named one: its name, or its name without the extension ("taxes.txt" is "taxes"; "taxes
+    2026" is not)."""
+    a, b = norm_label(listed), norm_label(name)
+    return a == b or re.sub(r"\.[a-z0-9]{1,5}$", "", a) == re.sub(r"\.[a-z0-9]{1,5}$", "", b)
+
+
 def is_place_candidate(e: dict[str, Any]) -> bool:
     """A control a place can be: not a container (the Sidebar itself), not a text field."""
     label = elem_label(e).strip()
@@ -1118,7 +1125,7 @@ class VoiceSession(SkillsSession):
                     got = await self.call("find", {"text": item, "k": 10}, skill="voice")
                 except MacroStop:
                     got = None
-                hits = [m for m in ((got.data or {}).get("matches") or []) if norm_label(str(m.get("text") or "")).startswith(norm_label(item))] \
+                hits = [m for m in ((got.data or {}).get("matches") or []) if same_file(str(m.get("text") or ""), item)] \
                     if got is not None and got.ok else []
                 if hits and dest.casefold() in self.front_title().casefold():
                     rep.ok = rep.verified = True
@@ -1152,7 +1159,7 @@ class VoiceSession(SkillsSession):
                 got = await self.call("find", {"text": item, "k": 10}, skill="voice")
             except MacroStop:
                 got = None
-            hits = [m for m in ((got.data or {}).get("matches") or []) if norm_label(str(m.get("text") or "")).startswith(norm_label(item))] \
+            hits = [m for m in ((got.data or {}).get("matches") or []) if same_file(str(m.get("text") or ""), item)] \
                 if got is not None and got.ok else []
             if hits:
                 rep.ok = rep.verified = True
@@ -1293,8 +1300,14 @@ class VoiceSession(SkillsSession):
                 got = await self.call("find", {"text": name, "k": 10}, skill="voice")
             except MacroStop:
                 got = None
-            hits = [m for m in ((got.data or {}).get("matches") or []) if m.get("ref") and m.get("type") == "row"
-                    and norm_label(str(m.get("text") or "")).startswith(norm_label(name))] if got is not None and got.ok else []
+            found = [m for m in ((got.data or {}).get("matches") or []) if m.get("ref") and m.get("type") in ("row", "navigation")
+                     and norm_label(str(m.get("text") or "")).startswith(norm_label(name))] if got is not None and got.ok else []
+            hits = [m for m in found if same_file(str(m.get("text") or ""), name)]
+            if not hits and found:
+                near = list(dict.fromkeys(str(m.get("text")) for m in found))[:3]
+                self.ask = f"I can't find a file called {name!r}. Did you mean {' or '.join(repr(n) for n in near)}?"
+                rep.path, rep.error = "ask", f"no file is called {name!r}"
+                return
             if hits:
                 sel = await self.act({"op": "select", "ref": hits[0]["ref"]})
                 if sel is not None and sel.ok:
