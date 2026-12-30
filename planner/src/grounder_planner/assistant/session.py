@@ -148,6 +148,7 @@ class VoiceSession(SkillsSession):
         self.consent_looked = False
         self.step_memories: list[tuple] = []  # model picks, stored only once the request's postcondition holds
         self.ask: str = ""  # a question for the user when no candidate fits
+        self.last_pick: tuple[str, str] | None = None
         self.model_calls = 0
         self.request = ""
         self.compiled_path = ""
@@ -396,7 +397,11 @@ class VoiceSession(SkillsSession):
         return receipt
 
     def signature(self) -> str:
-        """The app and window context of a step, for step memory: the front window title's app part."""
+        """The app and window context of a step, for step memory: the app (a macOS surface is the app, while its
+        window title is the current pane), else the front window title's app part."""
+        surf = str(getattr(self._last_receipt, "surface", "") or "")
+        if surf.startswith("ax-"):
+            return surf
         title = self.front_title()
         parts = [p.strip() for p in title.split(" - ") if p.strip()]
         return parts[-1] if parts else title
@@ -756,6 +761,7 @@ class VoiceSession(SkillsSession):
             return
         res = await self.skill("click", {"target": pick})
         self.settle(rep, res, "model_pick")
+        self.last_pick = (place, pick)
         if res.ok and res.verified and self.memory is not None and self.settings.learn:
             ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
             self.step_memories.append((self.signature(), step.type, place, {"label": pick, "role": ctl.get("role")}, "model_pick"))
@@ -987,6 +993,15 @@ class VoiceSession(SkillsSession):
                 self.learn(steps, True)
                 return result
             self.learn(steps, False)
+            if self.last_pick and any("is not shown" in r for r in self.rejected):
+                # the model's pick is a guess the screen cannot confirm (a synonym, or the wrong pane): ask
+                place, pick = self.last_pick
+                question = f"I opened {pick!r}. Is that the {place} you meant?"
+                self.trace.write("voice_ask", question=question)
+                result.handback = question
+                await self._send_done({"blocked": question}, result)
+                result.outcome = "done"
+                return result
             return await self.hand_over(result, "the finish rule refused: " + "; ".join(self.rejected))
         finally:
             result = self.result or result
