@@ -40,7 +40,8 @@ WEBARENA_SPLIT = "runs/webarena/split/split.json"
 WAA_SPEC = "demo/winapps/waa.json"
 
 # External benchmarks: never trained on, never used as dev, validation or confirmation material.
-HELD_OUT_BENCHMARKS = ("webarena-test", "waa", "macosworld", "invoice-demo")
+HELD_OUT_BENCHMARKS = ("webarena-test", "waa", "macosworld", "invoice-demo", "everyday")
+EVERYDAY_SPEC = "everyday/tasks.json"
 
 STOPWORDS = frozenset(
     """a an the and or of to in on for with by from at as is are be it its this that these those then than into
@@ -328,6 +329,20 @@ def load_session_json(path: Path, rel: str, platform: str) -> Iterator[TaskSpec]
         yield TaskSpec(platform, str(item["id"]), goal, str(item.get("app", "")), rel)
 
 
+def load_everyday(path: Path, rel: str) -> Iterator[TaskSpec]:
+    """The everyday benchmark (spoken requests, held-out evaluation only). Web tasks are scoped by their site (the
+    open web when a request names none) so training data can exclude the site; desktop tasks by their app."""
+    for item in _json_tasks(path):
+        web = item.get("surface") == "web"
+        site = str(item.get("site", ""))
+        scope = (site if site not in ("", "any") else "open-web") if web else str(item.get("app", ""))
+        spec = (item.get("check") or {}).get("answer") or {}
+        # every string a contains_all answer needs, but only the canonical first one of a contains_any list: the rest
+        # are synonyms ("brief", "transient"), general vocabulary rather than values of the task
+        yield TaskSpec("web" if web else str(item["platform"]), str(item["id"]), str(item.get("request", "")), scope,
+                       rel, held_out="everyday", answers=_answers(*(spec.get("all") or spec.get("any", [])[:1])))
+
+
 def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
     """Every task spec known to the repo (plus WAA and WebArena data found in other roots). Returns the specs and
     the list of spec sources that were read."""
@@ -354,6 +369,7 @@ def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
     for rel in sorted(str(p.relative_to(REPO)) for p in (REPO / "demo/winapps").glob("*.json")):
         add(rel, load_app_json, rel, "windows")
     add(WAA_SPEC, load_app_json, WAA_SPEC, "windows", "waa")
+    add(EVERYDAY_SPEC, load_everyday, EVERYDAY_SPEC)
     dataset = find_file(WEBARENA_DATASET, roots)
     if dataset is not None:
         sources.append(WEBARENA_DATASET)

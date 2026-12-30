@@ -21,19 +21,19 @@
   "mac": {
    "confirmation": 21,
    "dev": 69,
-   "held_out": 25,
+   "held_out": 48,
    "validation": 17
   },
   "web": {
    "confirmation": 121,
    "dev": 374,
-   "held_out": 30,
+   "held_out": 75,
    "validation": 88
   },
   "windows": {
    "confirmation": 13,
    "dev": 51,
-   "held_out": 24,
+   "held_out": 45,
    "validation": 11
   }
  },
@@ -82,6 +82,14 @@
     "f87126b972722187"
    ]
   },
+  "mac:calculator:ev-mac-tip": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "6ca78bc86370d3a7"
+   ]
+  },
   "mac:calculator:mw-calc-160x9": {
    "platform": "mac",
    "split": "held_out",
@@ -125,6 +133,14 @@
    "split": "validation",
    "task_hashes": [
     "8fd9d98d1d624f72"
+   ]
+  },
+  "mac:calendar:ev-mac-calendar-dentist": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e1b7902b61c262f9"
    ]
   },
   "mac:chess:mw-chess-board-metal": {
@@ -179,6 +195,22 @@
     "b81f79c0edbb526e"
    ]
   },
+  "mac:clock:ev-mac-alarm": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "5ceff24b7305240a"
+   ]
+  },
+  "mac:clock:ev-mac-timer": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "5f0fa1353d479cb2"
+   ]
+  },
   "mac:dictionary:dictionary-back-forward": {
    "platform": "mac",
    "split": "confirmation",
@@ -214,6 +246,14 @@
     "c5633771a280e342"
    ]
   },
+  "mac:dictionary:ev-mac-dictionary": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "b7cc7744eea7b92c"
+   ]
+  },
   "mac:disk-utility:diskutil-inspect-volume-info": {
    "platform": "mac",
    "split": "dev",
@@ -234,6 +274,30 @@
    "split": "dev",
    "task_hashes": [
     "bd64ed76a5bc80a0"
+   ]
+  },
+  "mac:finder:ev-mac-new-folder": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "1214a6f9159e66bc"
+   ]
+  },
+  "mac:finder:ev-mac-rename-draft": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "565b118ffd95159a"
+   ]
+  },
+  "mac:finder:ev-mac-screenshot": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "382f35c182243f22"
    ]
   },
   "mac:finder:finder-context-duplicate": {
@@ -346,6 +410,8 @@
     "1317b30ddea22c00",
     "1fea699056ca5246",
     "3ff351590170a262",
+    "45a370913019d753",
+    "54d65d47898710e1",
     "6161edcf850dd377",
     "6908ba99e5945b42",
     "baa45f54ea168603",
@@ -377,7 +443,8 @@
    "split": "held_out",
    "benchmark": "macosworld",
    "task_hashes": [
-    "144fd4e17d145f54"
+    "144fd4e17d145f54",
+    "4b2989ab0185d53d"
    ]
   },
   "mac:finder:mw-finder-sort-documents-images": {
@@ -402,6 +469,60 @@
    "benchmark": "macosworld",
    "task_hashes": [
     "8b212fb203f78d53"
+   ]
+  },
+  "mac:finder:pm-contract-missing": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "59d59d7b257427b3",
+    "cbc64cbbaa05e495",
+    "dc52578fff04909e"
+   ]
+  },
+  "mac:finder:pm-notes-stop": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "35081666004f6a13",
+    "7eaa4edbcd5889be",
+    "85da34b52ff54f99"
+   ]
+  },
+  "mac:finder:pm-quote-correction": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "5160596de5a3db37",
+    "97aa053cb5738071",
+    "e6cd4201161f5297"
+   ]
+  },
+  "mac:finder:pm-receipt-ask": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "682a45c01a50db4f",
+    "69946cecdb597d36",
+    "f2e78127867a65de"
+   ]
+  },
+  "mac:finder:pm-receipt-total": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "0f8139a6cf4abfef",
+    "39135ae8ab247ab9",
+    "4de5779558f5f6e7"
+   ]
+  },
+  "mac:finder:pm-total-to-note": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "5d83f518998991dd",
+    "6c0ebe52d6306817",
+    "ee0c8f3d538f3b8b"
    ]
   },
   "mac:font-book:fontbook-code-preview": {
@@ -511,6 +632,30 @@
     "3b83ce69b89b7a3b"
    ]
   },
+  "mac:maps:ev-mac-maps-coffee": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "141ef775360652a9"
+   ]
+  },
+  "mac:maps:ev-mac-maps-ggb": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "b0b7d39841318821"
+   ]
+  },
+  "mac:music:ev-mac-play-song": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "dfee09146f77075f"
+   ]
+  },
   "mac:music:music-create-playlist": {
    "platform": "mac",
    "split": "validation",
@@ -518,11 +663,20 @@
     "60308a26a838f8b5"
    ]
   },
+  "mac:notes:ev-mac-note-mom": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e5bac7f1e183e4d0"
+   ]
+  },
   "mac:notes:mw-notes-grocery-list": {
    "platform": "mac",
    "split": "held_out",
    "benchmark": "macosworld",
    "task_hashes": [
+    "d2ebbe8b44ba9a4a",
     "dc364f760f129938"
    ]
   },
@@ -644,6 +798,14 @@
     "29e3f929736c7bd2"
    ]
   },
+  "mac:reminders:ev-mac-reminder-milk": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e789a9fd98f5eef5"
+   ]
+  },
   "mac:reminders:mw-reminder-complete-call-him": {
    "platform": "mac",
    "split": "held_out",
@@ -651,6 +813,7 @@
    "task_hashes": [
     "a040844e8768e9de",
     "aa147912f6ec2345",
+    "b84ba0f82883c78f",
     "be867a920f911482",
     "e2373bd9fc5e730e"
    ]
@@ -747,6 +910,14 @@
     "a9d591784c5bb04e"
    ]
   },
+  "mac:stickies:ev-mac-sticky": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "795766e763986a89"
+   ]
+  },
   "mac:stickies:stickies-copy-notes-copper": {
    "platform": "mac",
    "split": "dev",
@@ -803,6 +974,46 @@
     "fb98c308afafb3dd"
    ]
   },
+  "mac:stocks:ev-mac-nvidia": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "64682c9cc60253cc"
+   ]
+  },
+  "mac:system-settings:ev-mac-clock-seconds": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "aac357e0e690c44a"
+   ]
+  },
+  "mac:system-settings:ev-mac-dark-mode": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "0c9829a80d4fb708"
+   ]
+  },
+  "mac:system-settings:ev-mac-natural-scroll": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "a5e32bfea83c6518"
+   ]
+  },
+  "mac:system-settings:ev-mac-volume-down": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "a2ca3f4ea73b570f"
+   ]
+  },
   "mac:system-settings:mw-accent-red": {
    "platform": "mac",
    "split": "held_out",
@@ -826,6 +1037,7 @@
    "split": "held_out",
    "benchmark": "macosworld",
    "task_hashes": [
+    "1883db0f9ed6d76c",
     "c0f3eaf0a24a48f9"
    ]
   },
@@ -858,7 +1070,8 @@
    "split": "held_out",
    "benchmark": "macosworld",
    "task_hashes": [
-    "5d184d2e9d90a9b2"
+    "5d184d2e9d90a9b2",
+    "94005ec2a73dcbae"
    ]
   },
   "mac:system-settings:mw-system-report": {
@@ -899,6 +1112,30 @@
     "7a6a86fb4d8fa32c",
     "d519e7f2239c5a22",
     "d9bcf7100f0131ca"
+   ]
+  },
+  "mac:textedit:ev-mac-open-packing": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "f9bf64052c580362"
+   ]
+  },
+  "mac:textedit:ev-mac-quit-textedit": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "45aa0a73f7374a56"
+   ]
+  },
+  "mac:textedit:ev-mac-textedit-hello": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "fa9b1d7d2e6b02a1"
    ]
   },
   "mac:textedit:textedit-convert-preserve": {
@@ -984,6 +1221,14 @@
     "9ea22b88cfd33cee",
     "ec121f4c3ac67f83",
     "f28c56cc4c5a5bff"
+   ]
+  },
+  "mac:weather:ev-mac-weather-london": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "9bb3c11beb84191e"
    ]
   },
   "wa:gitlab+reddit:84": {
@@ -2974,6 +3219,22 @@
     "8a3d5d0aaad9f3cb"
    ]
   },
+  "web:amazon.com:ev-web-mac-amazon": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "d6b4aea8bc9cddb3"
+   ]
+  },
+  "web:apod.nasa.gov:ev-web-mac-apod": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e46ef2b094b1c920"
+   ]
+  },
   "web:archive.org:archive-wayback": {
    "platform": "web",
    "split": "validation",
@@ -3129,6 +3390,14 @@
     "56485771d621a2c0"
    ]
   },
+  "web:bbc.com:ev-web-win-bbc": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "a135b71d3271cf26"
+   ]
+  },
   "web:bearssl.org:bearssl-structbr-hash-class": {
    "platform": "web",
    "split": "confirmation",
@@ -3155,6 +3424,14 @@
    "split": "dev",
    "task_hashes": [
     "9778c092723272b5"
+   ]
+  },
+  "web:binance.com:ev-web-mac-doge-binance": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "252ed2fde21f6b59"
    ]
   },
   "web:blazedemo.com:blazedemo-book-cheapest": {
@@ -3444,6 +3721,14 @@
     "b530b5f247a2ffea"
    ]
   },
+  "web:coingecko.com:ev-web-win-solana": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "3c818aa1b5d37f67"
+   ]
+  },
   "web:demoblaze.com:demoblaze-asus-monitor-price": {
    "platform": "web",
    "split": "confirmation",
@@ -3505,6 +3790,14 @@
    "split": "confirmation",
    "task_hashes": [
     "990d08d698adfb20"
+   ]
+  },
+  "web:developer.mozilla.org:ev-web-win-mdn-grid": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "2b04a665b361e8c8"
    ]
   },
   "web:developer.mozilla.org:mdn-array-map": {
@@ -3705,6 +3998,14 @@
    "split": "dev",
    "task_hashes": [
     "5c4eb49bd1f52b98"
+   ]
+  },
+  "web:ebay.com:ev-web-win-ebay": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "3b0012a75745b838"
    ]
   },
   "web:ecommerce-playground.lambdatest.io:lt-brands": {
@@ -4234,6 +4535,22 @@
     "f92b6a7a09b4cc88"
    ]
   },
+  "web:github.com:ev-web-mac-gh-trending": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "1ca9a3187516c34e"
+   ]
+  },
+  "web:github.com:ev-web-win-react-stars": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "4a659ba59620350f"
+   ]
+  },
   "web:github.com:github-cpython-issues": {
    "platform": "web",
    "split": "dev",
@@ -4488,6 +4805,14 @@
     "9e12f25108cd9501"
    ]
   },
+  "web:imdb.com:ev-web-mac-imdb-top": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "843589be03623042"
+   ]
+  },
   "web:just.systems:just-modules": {
    "platform": "web",
    "split": "dev",
@@ -4658,6 +4983,22 @@
     "d657c92321f178f2"
    ]
   },
+  "web:lichess.org:ev-web-mac-lichess-puzzle": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "d9e31ba4f74b231a"
+   ]
+  },
+  "web:lichess.org:ev-web-win-lichess-rook": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "535b51695ce7a7b8"
+   ]
+  },
   "web:lobste.rs:lo-aoc-comments": {
    "platform": "web",
    "split": "dev",
@@ -4712,6 +5053,22 @@
    "split": "confirmation",
    "task_hashes": [
     "1f36af0bca4df261"
+   ]
+  },
+  "web:maps:ev-web-mac-directions": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "db51908c2ea9655f"
+   ]
+  },
+  "web:maps:ev-web-win-coffee-map": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "4d5e29a07946a28c"
    ]
   },
   "web:mesonbuild.com:mesonbuild-builtin-options": {
@@ -4811,6 +5168,14 @@
    "split": "dev",
    "task_hashes": [
     "69fda93bbefb5b73"
+   ]
+  },
+  "web:news.ycombinator.com:ev-web-mac-hn": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "bea0a5b1de3843d1"
    ]
   },
   "web:nickel-lang.org:nickel-lang-correctness": {
@@ -4926,6 +5291,174 @@
    "task_hashes": [
     "3000d12f95ff26a8",
     "f0f13fc30d8f5af7"
+   ]
+  },
+  "web:open-web:ev-web-mac-aapl": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "b9a53dca4517fa2c"
+   ]
+  },
+  "web:open-web:ev-web-mac-banana-bread": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "051ab2595df42537"
+   ]
+  },
+  "web:open-web:ev-web-mac-btc": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "332561182d5483bf"
+   ]
+  },
+  "web:open-web:ev-web-mac-canada-pop": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "301ddaf5139b6a85"
+   ]
+  },
+  "web:open-web:ev-web-mac-eiffel": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "0f7054261bc206c8"
+   ]
+  },
+  "web:open-web:ev-web-mac-ephemeral": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "8e8012f5d6b40386"
+   ]
+  },
+  "web:open-web:ev-web-mac-eur-usd": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "1650efab95fa5e64"
+   ]
+  },
+  "web:open-web:ev-web-mac-inception": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "ea44a9e85caab586"
+   ]
+  },
+  "web:open-web:ev-web-mac-spanish": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "84aa2289197c0678"
+   ]
+  },
+  "web:open-web:ev-web-mac-tokyo": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "62b29e17f2b3057a"
+   ]
+  },
+  "web:open-web:ev-web-mac-weather": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "040d9ff8c78b0eed"
+   ]
+  },
+  "web:open-web:ev-web-win-canberra": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e24795aad4f76a93"
+   ]
+  },
+  "web:open-web:ev-web-win-cups": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "14b365c2e027e346"
+   ]
+  },
+  "web:open-web:ev-web-win-curry": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "506dda9ce35a8853"
+   ]
+  },
+  "web:open-web:ev-web-win-gbp-jpy": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "aa510114da7c2723"
+   ]
+  },
+  "web:open-web:ev-web-win-japanese": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "b1e6406eb9dff75b"
+   ]
+  },
+  "web:open-web:ev-web-win-rain": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "2ab67051b7286a59"
+   ]
+  },
+  "web:open-web:ev-web-win-retrievers": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "949c670817b8d678"
+   ]
+  },
+  "web:open-web:ev-web-win-rock": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "de3091416164a453"
+   ]
+  },
+  "web:open-web:ev-web-win-serendipity": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "b35a60365501d89c"
+   ]
+  },
+  "web:open-web:ev-web-win-tsla": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "cdb17153580d55e7"
    ]
   },
   "web:openexr.com:openexr-readingandwritingimagefiles": {
@@ -5140,6 +5673,14 @@
    "split": "dev",
    "task_hashes": [
     "c7e12c7c03170201"
+   ]
+  },
+  "web:python.org:ev-web-win-bookmark": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "bc4327e47691a35a"
    ]
   },
   "web:python.org:pyorg-devguide": {
@@ -5927,6 +6468,38 @@
     "c81ba01c93b6711e"
    ]
   },
+  "web:wikipedia.org:ev-web-mac-wiki-moon": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "b925731855b7a60d"
+   ]
+  },
+  "web:wikipedia.org:ev-web-win-blackhole": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "70fb2728891c8722"
+   ]
+  },
+  "web:wikipedia.org:ev-web-win-close-tab": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "d1e0eeb144f2ed99"
+   ]
+  },
+  "web:wikipedia.org:ev-web-win-zoom": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "426439201d42fc0b"
+   ]
+  },
   "web:x-rates.com:xr-dollar-in-rupees": {
    "platform": "web",
    "split": "dev",
@@ -5953,6 +6526,38 @@
    "split": "dev",
    "task_hashes": [
     "b30d58ef168f4295"
+   ]
+  },
+  "web:xkcd.com:ev-web-mac-xkcd": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "540d9e0ef962a7bd"
+   ]
+  },
+  "web:youtube.com:ev-web-mac-lofi": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "2106bf6fcbf8ed9b"
+   ]
+  },
+  "web:youtube.com:ev-web-win-cat-video": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "39692e62e85fe437"
+   ]
+  },
+  "web:youtube.com:ev-web-win-new-tab": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e52a14a58c78846c"
    ]
   },
   "web:zeromq.org:zeromq-c": {
@@ -6037,6 +6642,38 @@
     "e821573415e45596"
    ]
   },
+  "windows:calculator:ev-win-calc-divide": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "5a36389fc37c8bc3"
+   ]
+  },
+  "windows:calculator:ev-win-calc-sqrt": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "d005455afb9631fd"
+   ]
+  },
+  "windows:calculator:ev-win-close-calculator": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "4aad1f011e5e4ff8"
+   ]
+  },
+  "windows:calculator:ev-win-feet-cm": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "e4da9ac975290a7e"
+   ]
+  },
   "windows:calculator:waa-calc-date-difference": {
    "platform": "windows",
    "split": "held_out",
@@ -6052,6 +6689,14 @@
    "task_hashes": [
     "01894e10b823f207",
     "f1dbbfb6807e1d6c"
+   ]
+  },
+  "windows:clock:ev-win-sydney-time": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "d8f3769251fec0a3"
    ]
   },
   "windows:control-panel:control-panel-programs": {
@@ -6108,6 +6753,30 @@
     "52ae1040d3856e37",
     "cc317f3c3e806847",
     "f1a3fff9315e9f61"
+   ]
+  },
+  "windows:explorer:ev-win-find-taxes": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "9c5f6c324e7ebded"
+   ]
+  },
+  "windows:explorer:ev-win-new-folder": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "424d2075f9ec3d54"
+   ]
+  },
+  "windows:explorer:ev-win-zip-reports": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "cc90614fb86066e4"
    ]
   },
   "windows:explorer:explorer-context-rename": {
@@ -6210,7 +6879,8 @@
     "c8dcbb35011de473",
     "cf9bbe8f5762080c",
     "d109758d39c9ceb3",
-    "d6bc6c1cc1b45a97"
+    "d6bc6c1cc1b45a97",
+    "e586f889be26fb96"
    ]
   },
   "windows:explorer:waa-fe-hide-file": {
@@ -6227,7 +6897,10 @@
    "split": "held_out",
    "benchmark": "waa",
    "task_hashes": [
-    "5ff488918585246e"
+    "2b2023473bca1f9c",
+    "5ff488918585246e",
+    "7ac2f2b3e0c9d27f",
+    "7eac696dc60e335f"
    ]
   },
   "windows:explorer:waa-fe-png-list": {
@@ -6453,6 +7126,38 @@
     "88c28c524bef9350"
    ]
   },
+  "windows:media-player:ev-win-play-song": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "51d344a14e787420"
+   ]
+  },
+  "windows:notepad:ev-win-notepad-jot": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "5bae9fd13dc3e211"
+   ]
+  },
+  "windows:notepad:ev-win-notepad-open": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "fe079e057e750f09"
+   ]
+  },
+  "windows:notepad:ev-win-wifi-note": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "47a043dba3d1cc58"
+   ]
+  },
   "windows:notepad:notepad-code-rename": {
    "platform": "windows",
    "split": "dev",
@@ -6603,6 +7308,14 @@
     "d1d248a68814edec"
    ]
   },
+  "windows:paint:ev-win-paint-doodle": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "fb51f997a5d4bb32"
+   ]
+  },
   "windows:paint:paint-resize-canvas": {
    "platform": "windows",
    "split": "held_out",
@@ -6673,6 +7386,64 @@
     "51c3b6ed299fd356"
    ]
   },
+  "windows:settings:ev-win-bigger-pointer": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "5debde3ea128b9ec"
+   ]
+  },
+  "windows:settings:ev-win-dark-mode": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "36bac72d7dd14dc8"
+   ]
+  },
+  "windows:settings:ev-win-mute": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "fa9ef2928a5533c9"
+   ]
+  },
+  "windows:settings:ev-win-notifications-off": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "17468fc8051d56c6",
+    "4ee7ff9d1cc86bfa",
+    "a5feb5ae7beec0e2"
+   ]
+  },
+  "windows:settings:ev-win-taskbar-left": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "517897b48fb9e978"
+   ]
+  },
+  "windows:settings:ev-win-volume": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "d1412a5e937c8f96"
+   ]
+  },
+  "windows:settings:ev-win-winver": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "a6d27cb1b2703dc2"
+   ]
+  },
   "windows:settings:settings-bluetooth-page": {
    "platform": "windows",
    "split": "confirmation",
@@ -6710,6 +7481,14 @@
    "benchmark": "waa",
    "task_hashes": [
     "2a509f4fa0c4de2e"
+   ]
+  },
+  "windows:snipping-tool:ev-win-screenshot": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "everyday",
+   "task_hashes": [
+    "40cccbc00b1fd460"
    ]
   },
   "windows:task:taskmgr-end-devworker": {
@@ -6831,60 +7610,6 @@
     "59ea9a0edacb7243",
     "b14e8b2ebfe3708a"
    ]
-  },
-  "mac:finder:pm-contract-missing": {
-   "platform": "mac",
-   "split": "dev",
-   "task_hashes": [
-    "59d59d7b257427b3",
-    "cbc64cbbaa05e495",
-    "dc52578fff04909e"
-   ]
-  },
-  "mac:finder:pm-notes-stop": {
-   "platform": "mac",
-   "split": "dev",
-   "task_hashes": [
-    "35081666004f6a13",
-    "7eaa4edbcd5889be",
-    "85da34b52ff54f99"
-   ]
-  },
-  "mac:finder:pm-quote-correction": {
-   "platform": "mac",
-   "split": "validation",
-   "task_hashes": [
-    "5160596de5a3db37",
-    "97aa053cb5738071",
-    "e6cd4201161f5297"
-   ]
-  },
-  "mac:finder:pm-receipt-ask": {
-   "platform": "mac",
-   "split": "dev",
-   "task_hashes": [
-    "682a45c01a50db4f",
-    "69946cecdb597d36",
-    "f2e78127867a65de"
-   ]
-  },
-  "mac:finder:pm-receipt-total": {
-   "platform": "mac",
-   "split": "dev",
-   "task_hashes": [
-    "0f8139a6cf4abfef",
-    "39135ae8ab247ab9",
-    "4de5779558f5f6e7"
-   ]
-  },
-  "mac:finder:pm-total-to-note": {
-   "platform": "mac",
-   "split": "dev",
-   "task_hashes": [
-    "5d83f518998991dd",
-    "6c0ebe52d6306817",
-    "ee0c8f3d538f3b8b"
-   ]
   }
  },
  "appended": [
@@ -6950,6 +7675,109 @@
     "mac:finder:pm-receipt-ask",
     "mac:finder:pm-receipt-total",
     "mac:finder:pm-total-to-note"
+   ]
+  },
+  {
+   "date": "2026-12-28",
+   "rule": "append only: a family already in the split keeps its split; a new family is held_out if from a held-out benchmark, else u = int(sha256(salt:family_id)[:13], 16) / 16**13 places it: u < 0.20 confirmation, u < 0.35 validation, else dev",
+   "source": "tools/split_register.py",
+   "families": [
+    "mac:calculator:ev-mac-tip",
+    "mac:calendar:ev-mac-calendar-dentist",
+    "mac:clock:ev-mac-alarm",
+    "mac:clock:ev-mac-timer",
+    "mac:dictionary:ev-mac-dictionary",
+    "mac:finder:ev-mac-new-folder",
+    "mac:finder:ev-mac-rename-draft",
+    "mac:finder:ev-mac-screenshot",
+    "mac:maps:ev-mac-maps-coffee",
+    "mac:maps:ev-mac-maps-ggb",
+    "mac:music:ev-mac-play-song",
+    "mac:notes:ev-mac-note-mom",
+    "mac:reminders:ev-mac-reminder-milk",
+    "mac:stickies:ev-mac-sticky",
+    "mac:stocks:ev-mac-nvidia",
+    "mac:system-settings:ev-mac-clock-seconds",
+    "mac:system-settings:ev-mac-dark-mode",
+    "mac:system-settings:ev-mac-natural-scroll",
+    "mac:system-settings:ev-mac-volume-down",
+    "mac:textedit:ev-mac-open-packing",
+    "mac:textedit:ev-mac-quit-textedit",
+    "mac:textedit:ev-mac-textedit-hello",
+    "mac:weather:ev-mac-weather-london",
+    "web:amazon.com:ev-web-mac-amazon",
+    "web:apod.nasa.gov:ev-web-mac-apod",
+    "web:bbc.com:ev-web-win-bbc",
+    "web:binance.com:ev-web-mac-doge-binance",
+    "web:coingecko.com:ev-web-win-solana",
+    "web:developer.mozilla.org:ev-web-win-mdn-grid",
+    "web:ebay.com:ev-web-win-ebay",
+    "web:github.com:ev-web-mac-gh-trending",
+    "web:github.com:ev-web-win-react-stars",
+    "web:imdb.com:ev-web-mac-imdb-top",
+    "web:lichess.org:ev-web-mac-lichess-puzzle",
+    "web:lichess.org:ev-web-win-lichess-rook",
+    "web:maps:ev-web-mac-directions",
+    "web:maps:ev-web-win-coffee-map",
+    "web:news.ycombinator.com:ev-web-mac-hn",
+    "web:open-web:ev-web-mac-aapl",
+    "web:open-web:ev-web-mac-banana-bread",
+    "web:open-web:ev-web-mac-btc",
+    "web:open-web:ev-web-mac-canada-pop",
+    "web:open-web:ev-web-mac-eiffel",
+    "web:open-web:ev-web-mac-ephemeral",
+    "web:open-web:ev-web-mac-eur-usd",
+    "web:open-web:ev-web-mac-inception",
+    "web:open-web:ev-web-mac-spanish",
+    "web:open-web:ev-web-mac-tokyo",
+    "web:open-web:ev-web-mac-weather",
+    "web:open-web:ev-web-win-canberra",
+    "web:open-web:ev-web-win-cups",
+    "web:open-web:ev-web-win-curry",
+    "web:open-web:ev-web-win-gbp-jpy",
+    "web:open-web:ev-web-win-japanese",
+    "web:open-web:ev-web-win-rain",
+    "web:open-web:ev-web-win-retrievers",
+    "web:open-web:ev-web-win-rock",
+    "web:open-web:ev-web-win-serendipity",
+    "web:open-web:ev-web-win-tsla",
+    "web:python.org:ev-web-win-bookmark",
+    "web:wikipedia.org:ev-web-mac-wiki-moon",
+    "web:wikipedia.org:ev-web-win-blackhole",
+    "web:wikipedia.org:ev-web-win-close-tab",
+    "web:wikipedia.org:ev-web-win-zoom",
+    "web:xkcd.com:ev-web-mac-xkcd",
+    "web:youtube.com:ev-web-mac-lofi",
+    "web:youtube.com:ev-web-win-cat-video",
+    "web:youtube.com:ev-web-win-new-tab",
+    "windows:calculator:ev-win-calc-divide",
+    "windows:calculator:ev-win-calc-sqrt",
+    "windows:calculator:ev-win-close-calculator",
+    "windows:calculator:ev-win-feet-cm",
+    "windows:clock:ev-win-sydney-time",
+    "windows:explorer:ev-win-find-taxes",
+    "windows:explorer:ev-win-new-folder",
+    "windows:explorer:ev-win-zip-reports",
+    "windows:media-player:ev-win-play-song",
+    "windows:notepad:ev-win-notepad-jot",
+    "windows:notepad:ev-win-notepad-open",
+    "windows:notepad:ev-win-wifi-note",
+    "windows:paint:ev-win-paint-doodle",
+    "windows:settings:ev-win-dark-mode",
+    "windows:settings:ev-win-mute",
+    "windows:settings:ev-win-notifications-off",
+    "windows:settings:ev-win-taskbar-left",
+    "windows:settings:ev-win-volume",
+    "windows:settings:ev-win-winver",
+    "windows:snipping-tool:ev-win-screenshot"
+   ]
+  },
+  {
+   "date": "2026-12-28",
+   "rule": "append only: a family already in the split keeps its split; a new family is held_out if from a held-out benchmark, else u = int(sha256(salt:family_id)[:13], 16) / 16**13 places it: u < 0.20 confirmation, u < 0.35 validation, else dev",
+   "source": "tools/split_register.py",
+   "families": [
+    "windows:settings:ev-win-bigger-pointer"
    ]
   }
  ]
