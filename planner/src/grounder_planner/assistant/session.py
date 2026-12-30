@@ -808,10 +808,6 @@ class VoiceSession(SkillsSession):
         """Type ``text`` into the address bar and wait for the front window's title to change (or, when the same page
         is loaded again, for the act receipt's page_replaced and a title that shows ``expect``). The new title."""
         before = self.front_title()
-        if URLISH.fullmatch(text.strip()):
-            # a bare domain plus Enter lets the browser complete it to a history entry (youtube.com -> an old video);
-            # a full address is taken as typed
-            text = "https://" + text.strip()
         self.last_address = ""
         addr = self.address_bar_ref()
         if addr is None:
@@ -820,8 +816,11 @@ class VoiceSession(SkillsSession):
         if addr is not None:
             # by ref: a ref names its surface, so the keys reach the browser even when other surfaces are open
             # focus first: submit's Enter goes to the focused window, which may be another app
-            receipt = await self.act({"op": "focus", "ref": addr},
-                                     {"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
+            if URLISH.fullmatch(text.strip()) and self.platform_key() == "macos":  # Windows keeps its measured path
+                receipt = await self.type_address(addr, text.strip())
+            else:
+                receipt = await self.act({"op": "focus", "ref": addr},
+                                         {"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
             if receipt is None or not receipt.ok:
                 addr = None
         if addr is None and SHELL_WINDOW.search(clean_title(active_title(self._last_receipt))):
@@ -849,6 +848,24 @@ class VoiceSession(SkillsSession):
             if replaced and expect and any(e.casefold() in title.casefold() for e in expect):
                 break
         return title
+
+    async def type_address(self, addr: str, text: str) -> Receipt | None:
+        """Type a bare address, then Enter. A browser completes a typed domain inline from its history
+        ("youtube.com" -> "youtube.com/watch?v=..."), and Enter would open that entry: when the field shows more than
+        was typed, Delete first drops the selected completion. (A typed scheme is not an option: the GUI-only benches
+        refuse http:// arguments.)"""
+        receipt = await self.act({"op": "focus", "ref": addr}, {"op": "type", "ref": addr, "text": text, "replace": True})
+        if receipt is None or not receipt.ok:
+            return receipt
+        shown = address_value(receipt)
+        bare = re.sub(r"(?i)^https?://(?:www\.)?", "", shown)
+        keys = ["RETURN"]
+        if shown and bare.casefold() != text.casefold() and bare.casefold().startswith(text.casefold()):
+            keys.insert(0, "BACKSPACE")
+            self.trace.write("voice_address_completion", typed=text, shown=shown[:200])
+        for k in keys:  # macOS only: a keyless key goes to the browser surface just typed into
+            receipt = await self.act({"op": "key", "chord": k})
+        return receipt
 
     async def open_address(self, step: Step, rep: StepReport) -> None:
         if not await self.to_browser():

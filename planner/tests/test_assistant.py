@@ -437,18 +437,21 @@ def test_to_browser_on_macos_fails_when_the_browser_will_not_open(monkeypatch) -
     assert asyncio.run(s.to_browser()) is False
 
 
-def test_navigate_types_a_full_address_and_reads_the_address_field(monkeypatch) -> None:
+def test_navigate_drops_an_inline_completion_and_reads_the_address_field(monkeypatch) -> None:
     s = make_session()
     s.platform_key = lambda: "macos"
     field_ = {"ref": "ax-safari:r1:ax43", "label": "smart search field", "role": "textbox", "value": ""}
-    s._last_receipt = SimpleNamespace(data={"surface": {"title": "Start Page"}, "controls": [field_]}, payload={"controls": [field_]}, text="", surface="ax-safari")
-    typed: list = []
+    s._last_receipt = SimpleNamespace(data={"surface": {"title": "Start Page"}, "controls": [field_]}, payload={"controls": [field_]},
+                                      text="", surface="ax-safari")
+    acts: list = []
     landed = {"surface": {"title": "Start Page"},  # the window title lags the page
               "controls": [{**field_, "ref": "ax-safari:r2:ax42", "value": "https://www.youtube.com/"}]}
+    completed = {"state_changes": [{**field_, "changes": {"value": {"after": "youtube.com/watch?v=abc"}}}]}
 
     async def fake_act(*actions):
-        typed.extend(a.get("text") for a in actions if a.get("op") == "type")
-        return SimpleNamespace(ok=True, text="", data={}, payload={})
+        acts.append(actions)
+        payload = completed if any(a.get("op") == "type" for a in actions) else {}
+        return SimpleNamespace(ok=True, text="", data=payload, payload=payload)
 
     async def fake_snap():
         s._last_receipt = SimpleNamespace(data=landed, payload=landed, text="", surface="ax-safari")
@@ -457,19 +460,37 @@ def test_navigate_types_a_full_address_and_reads_the_address_field(monkeypatch) 
     async def no_sleep(_):
         return None
 
-    monkeypatch.setattr(s, "act", fake_act)
-    monkeypatch.setattr(s, "snap", fake_snap)
-    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
-    s.browsing, s.browser_opened = True, True
     async def at_browser():
         return True
 
+    monkeypatch.setattr(s, "act", fake_act)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
     monkeypatch.setattr(s, "to_browser", at_browser)
     step = vs.Step("open", {"url": "youtube.com", "address": "youtube.com", "expect": ["youtube"], "strict": False})
     rep = vs.StepReport(step.record())
     asyncio.run(s.open_address(step, rep))
-    assert typed == ["https://youtube.com"]
+    typed = [a for batch in acts for a in batch if a.get("op") == "type"]
+    keys = [a["chord"] for batch in acts for a in batch if a.get("op") == "key"]
+    assert typed[0]["text"] == "youtube.com" and not typed[0].get("submit")  # never a scheme: the benches refuse it
+    assert keys == ["BACKSPACE", "RETURN"]
     assert rep.ok and rep.verified and "youtube.com" in rep.evidence
+
+
+def test_navigate_without_a_completion_just_presses_return(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    field_ = {"ref": "ax-safari:r1:ax43", "label": "smart search field", "role": "textbox", "value": ""}
+    plain = {"state_changes": [{**field_, "changes": {"value": {"after": "bing.com/search?q=x"}}}]}
+    acts: list = []
+
+    async def fake_act(*actions):
+        acts.append(actions)
+        return SimpleNamespace(ok=True, text="", data=plain, payload=plain)
+
+    monkeypatch.setattr(s, "act", fake_act)
+    asyncio.run(s.type_address("ax-safari:r1:ax43", "bing.com/search?q=x"))
+    assert [a["chord"] for batch in acts for a in batch if a.get("op") == "key"] == ["RETURN"]
 
 
 def test_address_value_reads_a_field_change_in_an_act_receipt() -> None:
@@ -479,7 +500,7 @@ def test_address_value_reads_a_field_change_in_an_act_receipt() -> None:
     assert vs.address_value(r) == "https://www.bing.com/search?q=x"
     assert vs.address_value(SimpleNamespace(payload={"controls": [{"ref": "a", "label": "Search", "value": "x"}]})) == ""
     assert vs.URLISH.fullmatch("en.wikipedia.org/wiki/Special:Search?search=a+b&go=Go")
-    assert not vs.URLISH.fullmatch("weather tokyo") and not vs.URLISH.fullmatch("https://x.com")
+    assert not vs.URLISH.fullmatch("weather tokyo")
 
 
 def test_same_place_is_exact_after_normalising() -> None:
