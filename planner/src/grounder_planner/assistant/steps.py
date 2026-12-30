@@ -380,6 +380,25 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         on = m.group("x") == "dark"
         return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
 
+    # a settings pane: "show me the bluetooth settings", "bring up the displays pane", "notifications in settings"
+    m = re.match(r"^(?:open|show(?: me)?|bring up|pull up|take me to|go to|get me)\s+(?:the\s+)?"
+                 r"(?P<x>[a-z][\w &'-]{1,30}?)\s+in\s+(?:system\s+)?settings$", t) \
+        or re.match(r"^(?:open|show(?: me)?|bring up|pull up|take me to|go to|get me|i need|i want)?\s*(?:the\s+|my\s+)?"
+                    r"(?P<x>[a-z][\w &'-]{1,30}?)\s+(?:settings|preferences|pane|settings pane|section)$", t)
+    if m and strip_article(m.group("x")) not in ("system", "the", "my", "all", "app", "open", "show", "show me", "launch",
+                                                  "start", "go to", "get me", "pull up", "bring up", "change", "reset"):
+        settings = "Settings" if platform == "windows" else "System Settings"
+        place = strip_article(_orig(c, m.group("x")))
+        place = re.sub(r"\band\b", "&", place) if platform != "windows" else place
+        return [Step("open", {"app": settings}, c), Step("go_to", {"place": place}, c)]
+
+    # "i need the calculator", "get me the reminders app"
+    m = re.match(r"^(?:i need|i want|get me|give me)\s+(?P<x>.+?)$", t)
+    if m:
+        app = app_name(re.sub(r"\s+(?:app|application|window)$", "", m.group("x")), platform)
+        if app:
+            return [Step("open", {"app": app}, c)]
+
     # open / launch an app (or a site inside a desktop request)
     m = re.match(r"^(?:open|launch|start|bring up|fire up|run|switch to|go to|bring)\s+(?:up\s+)?(?P<x>.+?)$", t)
     if m:

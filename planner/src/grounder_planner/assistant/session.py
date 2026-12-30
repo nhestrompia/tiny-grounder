@@ -467,6 +467,12 @@ class VoiceSession(SkillsSession):
             await self.open_address(step, rep)
             return
         res = await self.skill("open_app", {"app": step.args["app"], "window": None})
+        for _ in range(2):
+            # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
+            if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
+                break
+            await asyncio.sleep(2.0)
+            res = await self.skill("open_app", {"app": step.args["app"], "window": None})
         if not res.ok and step.args["app"] in BROWSERS:
             await self.launch_browser()
             res = await self.skill("open_app", {"app": step.args["app"], "window": None})
@@ -489,7 +495,9 @@ class VoiceSession(SkillsSession):
 
     async def to_browser(self) -> bool:
         self.browsing = True
-        if is_browser_title(self.front_title()):
+        # the window that has focus, not the browser window's title (front_title() prefers that while browsing):
+        # keys typed while the Taskbar is active go nowhere
+        if is_browser_title(clean_title(active_title(self._last_receipt))):
             return True
         w = self.browser_window()
         if w is None:

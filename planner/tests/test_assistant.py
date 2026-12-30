@@ -361,3 +361,32 @@ def test_verified_plan_covers_only_the_kind_mismatch() -> None:
     assert not s.plan_covers("the goal asks to save, and no save is verified")
     s.reports = [vs.StepReport({}, ok=True, verified=False)]
     assert not s.plan_covers("no setting change is verified")
+
+
+def test_settings_pane_phrasings_open_settings_then_the_pane() -> None:
+    from grounder_planner.assistant.steps import compile_request
+    for text, place in [("show me the Bluetooth settings", "Bluetooth"), ("bring up the Displays pane", "Displays"),
+                        ("pull up Notifications in settings", "Notifications"),
+                        ("open Desktop and Dock settings", "Desktop & Dock")]:
+        steps = compile_request(text, "macos", False)[0]
+        assert [(s.type, s.args.get("app") or s.args.get("place")) for s in steps] == [
+            ("open", "System Settings"), ("go_to", place)]
+    assert [(s.type, s.args) for s in compile_request("open settings", "macos", False)[0]] == [
+        ("open", {"app": "System Settings"})]
+    assert compile_request("get me the calculator", "macos", False)[0][0].args == {"app": "Calculator"}
+
+
+def test_to_browser_focuses_the_browser_when_the_taskbar_is_active(monkeypatch) -> None:
+    s = make_session()
+    s._last_receipt = SimpleNamespace(data={"windows": [
+        {"title": "Taskbar", "active": True, "surface": "u01"},
+        {"title": "Start page - Profile 1 - Microsoft Edge", "active": False, "surface": "u02"}]}, text="")
+    opened: list = []
+
+    async def fake_call(tool, args, skill=""):
+        opened.append((tool, args))
+        return None
+
+    monkeypatch.setattr(s, "call", fake_call)
+    assert asyncio.run(s.to_browser())
+    assert opened == [("open", {"destination": "u02"})]
