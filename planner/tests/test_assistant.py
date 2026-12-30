@@ -1679,6 +1679,8 @@ def test_a_web_landing_needs_the_querys_words_on_the_asked_site() -> None:
     assert L("wireless headphones | ShopSite", "", "", shop) == ""
     assert L("ShopSite", "results for wireless headphones", "", shop) == ""  # every word in the page's own text
     assert L("wireless headphones - Other", "", "other.com/x", shop)  # not the asked site
+    # an unread address never refuses: the window title alone often names no site
+    assert L("wireless headphones - Search - Profile 1 - Microsoft Edge", "", "", shop) == ""
     chart = {"site": "exch", "site_query": "BTC", "query": "bitcoin price", "intent": "chart", "address": "exch.com/trade/BTC"}
     assert L("BTC | Exch", "buy crypto", "", chart) and L("BTC | Exch", "61,204.55 BTC", "", chart) == ""
     assert L("Reddit - Dive in", "", "", {"site": "reddit", "site_query": "", "query": "reddit", "intent": "site",

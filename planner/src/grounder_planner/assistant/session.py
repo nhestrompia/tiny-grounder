@@ -295,8 +295,10 @@ def landing_problem(title: str, text: str, address: str, args: dict[str, Any], f
     site_words = set(query_words(str(args.get("site") or ""))) | ({site} if site else set())
     words = [w for w in query_words(args.get("site_query") or args.get("query") or "")
              if w not in INTENT_WORDS and w not in site_words and site_stem(w) not in site_words]
-    if site and site not in t.replace(" ", "") and site not in where:
-        return f"the page is not on {site!r} (title {title!r})"
+    if site and where and site not in where and site not in t.replace(" ", ""):
+        # only a known address can say the page is elsewhere: Edge's window title often names no site
+        # ("x - Search - Profile 1 - Microsoft Edge")
+        return f"the page is not on {site!r} (address {where[:80]!r})"
     if not words:
         return "" if (site or title_shows_query(title, args)) else f"the page title {title!r} does not show the query"
     shown = [w for w in words if w in t or re.search(rf"(?<![\w]){re.escape(w)}", text)]
