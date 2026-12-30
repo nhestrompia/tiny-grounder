@@ -122,6 +122,7 @@ class VoiceSession(SkillsSession):
         self.request = ""
         self.compiled_path = ""
         self.answer: str = ""
+        self.browsing = False  # a web step ran: refreshes go to the browser window
 
     # ------------------------------------------------------------------ model calls (choose only)
 
@@ -244,7 +245,43 @@ class VoiceSession(SkillsSession):
         except MacroStop:
             return None
 
+    async def refresh(self, budget: int | None = None) -> Receipt | None:
+        """A fresh tree of the front window: after a page load the cached tree is stale until the surface is opened
+        again (the window list's title is fresh first)."""
+        surface = ""
+        wins = window_list(self._last_receipt)
+        if self.browsing:
+            surface = next((str(w["surface"]) for w in wins if w.get("surface") and is_browser_title(str(w.get("title") or ""))), "")
+        if not surface:
+            surface = next((str(w["surface"]) for w in wins if w.get("active") and w.get("surface")
+                            and str(w.get("title")) not in ("Taskbar", "Program Manager")), "")
+        if surface:
+            try:
+                await self.call("open", {"destination": surface}, skill="voice")
+            except MacroStop:
+                pass
+        return await self.snap(**({"budget": budget} if budget else {}))
+
+    CONSENT = re.compile(r"(?i)^(?:reject all|reject the use of cookies|reject|decline(?: all)?|refuse all|i decline|"
+                         r"only (?:allow )?(?:essential|necessary) cookies|necessary only|απόρριψη όλων)\b")
+
+    async def dismiss_consent(self, receipt: Receipt | None) -> Receipt | None:
+        """A cookie/consent banner covers the page: decline it (the privacy-preserving choice), then refresh."""
+        if receipt is None:
+            return receipt
+        for e in elements_of(receipt):
+            if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                await self.act({"op": "click", "ref": e["ref"]})
+                self.trace.write("voice_consent", label=elem_label(e))
+                await asyncio.sleep(1.0)
+                return await self.refresh(1500)
+        return receipt
+
     def front_title(self) -> str:
+        if self.browsing:
+            w = self.browser_window()
+            if w is not None:
+                return clean_title(str(w.get("title") or ""))
         return clean_title(active_title(self._last_receipt))
 
     def browser_window(self) -> dict[str, Any] | None:
@@ -350,6 +387,7 @@ class VoiceSession(SkillsSession):
         return False
 
     async def to_browser(self) -> bool:
+        self.browsing = True
         if is_browser_title(self.front_title()):
             return True
         w = self.browser_window()
@@ -375,10 +413,13 @@ class VoiceSession(SkillsSession):
                        {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"})
         replaced = receipt is not None and "page_replaced" in receipt.text
         title = before
-        for _ in range(10):
-            await asyncio.sleep(0.7)
+        typed = text.casefold()[:40]
+        for _ in range(8):  # each look is one tool call; the bench budget is 35 calls a task
+            await asyncio.sleep(1.2)
             await self.snap()
             title = self.front_title()
+            if typed and title.casefold().startswith(typed):
+                continue  # the browser shows the typed address as the title until the page has loaded
             if title and title != before and not title.startswith(("New tab", "Untitled", "Loading")):
                 break
             if replaced and expect and any(e.casefold() in title.casefold() for e in expect):
@@ -430,23 +471,35 @@ class VoiceSession(SkillsSession):
             return
         await self.resolve_or_pick(rep, step, "click", {"target": step.args["target"]}, "target", "control")
 
+    RESULT_SKIP = re.compile(r"(?i)\b(?:sign in|privacy|terms|cookie|cookies|settings|shorts|home|subscriptions|history|"
+                             r"skip|about|filters?|learn more|accept|reject|youtube home|more|install)\b")
+
     async def click_first_result(self, rep: StepReport) -> None:
-        """The first content link (a video or a track) of a results page: the first long link label below the page's
-        own navigation, by rule."""
-        r = await self.snap()
+        """The first content link (a video or a track) of a results page: the first long link label that is not the
+        page's own navigation, by rule. The page may still be loading (or behind a consent banner): look again."""
         before = self.front_title()
-        links = [e for e in elements_of(r) if "link" in str(e.get("role") or "") and len(elem_label(e)) >= 20] if r else []
-        skip = re.compile(r"(?i)\b(?:sign in|privacy|terms|cookie|settings|shorts|home|subscriptions|history|skip|"
-                          r"about|filters?|learn more|accept|reject)\b")
-        links = [e for e in links if not skip.search(elem_label(e))]
         rep.path = "rule"
+        links: list[dict[str, Any]] = []
+        for _ in range(3):
+            r = await self.dismiss_consent(await self.refresh(1500))
+            links = [e for e in elements_of(r) if "link" in str(e.get("role") or "") and len(elem_label(e)) >= 20
+                     and not self.RESULT_SKIP.search(elem_label(e))] if r else []
+            if links:
+                break
+            await asyncio.sleep(1.0)
         if not links:
             rep.error = "no result link on the page"
             return
-        target = links[0]
+        video = re.compile(r"(?i)\b(?:views?|ago|minutes?|seconds?|hours?|\d+:\d\d)\b")
+        ads = re.compile(r"(?i)\b(?:sponsored|ad|ads)\b")
+        links = [e for e in links if not ads.search(elem_label(e))]
+        if not links:
+            rep.error = "only ads among the result links"
+            return
+        target = next((e for e in links if video.search(elem_label(e))), links[0])
         await self.act({"op": "click", "ref": target["ref"]})
-        for _ in range(8):
-            await asyncio.sleep(1.0)
+        for _ in range(6):
+            await asyncio.sleep(1.2)
             await self.snap()
             if self.front_title() != before:
                 break
@@ -460,7 +513,7 @@ class VoiceSession(SkillsSession):
 
     async def do_read(self, step: Step, rep: StepReport) -> None:
         kind = step.args.get("question") or ""
-        r = await self.snap(budget=1500)
+        r = await self.dismiss_consent(await self.refresh(1500))
         text = r.text if r is not None else ""
         value = extract_answer(kind, text, step)
         rep.path = "rule"
