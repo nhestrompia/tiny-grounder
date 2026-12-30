@@ -143,13 +143,33 @@ rounded to multiples of 32: Mage 1920×1088 → 2040; Fara 1440×896 → 1260.
 
 - **Mage's time is decode.** Its `<think>` block runs about 300 tokens, which is 70% of the step. A smaller image
   barely helps; a shorter or skipped think block would.
-- **Fara's time splits evenly** between prefill and decode, and most of the prefill is text. Its system prompt and
-  tool schema come to about 1.6k tokens, identical at every step. Prefix caching would skip that: an estimated −1.3
-  s/step for Fara-4B and −2.5 s for Fara-9B. mlx-vlm 0.8.6 has automatic prefix caching (`APC_ENABLED=1`), but only
-  in its own server (`mlx_vlm.server`), not in the `generate()` call this repo's server uses. Moving to that server,
-  or keeping a prompt cache in `mlx_server`, is the next speed step.
+- **Fara's time splits evenly** between prefill and decode, and most of the prefill is text: the system prompt and
+  tool schema, 1,722 tokens that are the same at every step. mlx-vlm 0.8.6's automatic prefix caching cannot reuse
+  them, because it only reuses a prefix when the rest of the prompt is text, and here a new screenshot follows the
+  prefix every step. So `mlx_server --prefix-cache` keeps its own snapshot of the model state for the prompt up to
+  the first image token (the KV cache plus the recurrent state of the hybrid layers) and restores it for each
+  request. Multimodal RoPE positions come from the full prompt and are sliced at the cache offset.
+
+  Measured on Fara1.5-4B 4-bit, same 56 items, 2026-12-30. The host was busy with another agent's test suite and
+  the VMs, so the p75 is noisy.
+
+  | Fara1.5-4B 4-bit | median s/step | prefill | decode | decode tok/s | correct |
+  |---|---|---|---|---|---|
+  | uncached (mlx-vlm `generate`) | 5.04 | 2.52 s | 2.42 s | 45 | 10/56 |
+  | `--prefix-cache` | 4.99 | 1.91 s | 2.99 s | 36 | 9/56 |
+
+  - Every request after the first reused the 1,722-token prefix, and prefill dropped 0.6 s.
+  - My greedy decode loop gave the gain back. Even pipelined, it runs at 36 tok/s against 45 for mlx-vlm's.
+  - Cold and warm runs are not bit-identical. 28/56 replies match exactly and 49/56 match in the kind of the first
+    action; the rest are small coordinate shifts and a few different choices. mlx-vlm documents the same effect for
+    its own cache (different attention tile shapes for a short warm suffix than for a long cold prefill).
+
+  So the cache saves prefill but is not yet a net win, and it stays off by default. The next step is to decode with
+  mlx-vlm's own `generate_step` on top of the restored cache instead of my loop. Expected: about −0.6 s/step for
+  Fara-4B and, by the same arithmetic, about −2 s for Fara-9B.
 - **Resolution.** A 1024×640 canvas would cut Fara's image from 1260 to 640 tokens: about −0.5 s (4B) or −1.0 s
-  (9B). <!-- LOWRES -->
+  (9B). It is implemented (`cua_canvas = "1024x640"` or `--canvas`) but not measured yet. The run was queued, then
+  dropped when the lock went to voice-v0.
 - **Load time is not a factor.** 1–2.3 s once per session, with the weights already in the page cache.
 
 ## The adapter
