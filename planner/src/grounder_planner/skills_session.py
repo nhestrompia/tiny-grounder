@@ -19,10 +19,10 @@ import json
 import re
 import time
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Iterable
 
 from .client import GrounderError, Receipt
-from .procedures.macros import MacroStop
+from .procedures.macros import MacroStop, elem_label, elements_of
 from .providers.base import ProviderError
 from .session import PlannerSession, SessionResult
 from .skills.grounding import ungrounded
@@ -30,6 +30,7 @@ from .skills.base import SkillContext, SkillResult, execute
 from .skills.ranker import DefaultRanker
 from .skills.registry import FINISH, FINISH_LINE, FINISH_STATUSES, decision_schema, load, response_format
 from .skills.summary import render
+from .skills.answers import asked_parts, uncovered
 from .skills.intents import Facts, goal_intents, unmet
 from .state import CompactState, goal_core, norm
 
@@ -205,6 +206,84 @@ def asks(core: str) -> bool:
 def changes(core: str, web: bool) -> list[Any]:
     """The goal's change intents; navigation only reaches the place an answer or change is read or made."""
     return [i for i in goal_intents(core, web=web) if i.kind != "navigate"]
+
+
+LATER = re.compile(r"\bthe user then said:\s*", re.I)
+STOP_TURN = re.compile(r"\b(?:never ?mind|cancel (?:that|it|this|everything)|forget (?:it|that)|stop (?:there|now|that))\b", re.I)
+DONT = re.compile(r"\b(?:don['\u2019]?t|do not|never)\s+([a-z]{3,})\b", re.I)
+HOLD = re.compile(r"\b(?:wait|go-?ahead|confirm|ask)\b[^.]*?\bbefore\s+(?:pressing|clicking|hitting|submitting|tapping)\s+"
+                  r"(?:the\s+)?[\"'\u2018\u201c]?([a-z]{3,})", re.I)
+GRANT = re.compile(r"\b(?:go ahead|go-ahead given|you can (?:now )?\w+|proceed|confirmed|yes,? (?:book|submit|send|press))\b", re.I)
+NOT_ACTIONS = {"know", "have", "need", "want", "see", "think", "worry", "forget", "mind", "change", "touch"}
+LABEL_ARGS = ("target", "button", "buttons", "item", "menu", "path", "value")
+
+
+def turns_of(core: str) -> list[str]:
+    """The user's turns, oldest first (a follow-up is appended as "The user then said: ...")."""
+    return [t.strip() for t in LATER.split(core) if t.strip()]
+
+
+def forbidden(core: str) -> tuple[str, set[str]]:
+    """What the user's words forbid now: a stop request in the latest turn (no more actions at all), and the verbs
+    the user said not to do or to wait for a go-ahead on ("don't book", "before pressing Book"); a later turn that
+    gives the go-ahead lifts a hold."""
+    turns = turns_of(core)
+    # only a follow-up can call the request off ("Start a timer, then cancel it" asks for the cancel)
+    stop = next((m.group(0) for m in [STOP_TURN.search(turns[-1])] if m), "") if len(turns) > 1 else ""
+    verbs: set[str] = set()
+    for i, turn in enumerate(turns):
+        held = {m.group(1).casefold() for m in HOLD.finditer(turn)}
+        if held and not any(GRANT.search(t) for t in turns[i + 1:]):
+            verbs |= held
+        said = DONT.sub(" ", turn)  # the turn without its negations: a verb it also commands stays allowed
+        verbs |= {v for v in (m.group(1).casefold() for m in DONT.finditer(turn))
+                  if v not in NOT_ACTIONS and not re.search(rf"\b{re.escape(v)}", said, re.I)}
+    return stop, verbs
+
+
+DONT_OBJECT = re.compile(r"\b(?:don['\u2019]?t|do not|never)\s+([a-z]{3,})\s+(?:(?:any|the|a|an|other|more|some|its|their)\s+)?"
+                         r"([a-z]+(?:\s+[a-z]+)?)", re.I)
+WILDCARDS = {"anything", "everything", "it", "them", "this", "that", "nothing", "or", "and", "until", "unless", "before",
+             "yet", "without", "anyone", "any"}
+PREPOSITIONS = {"to", "into", "from", "in", "on", "onto", "with", "for", "at", "by"}
+CREATING = re.compile(r"\b(?:create|make|new|start|set up)\b", re.I)
+
+
+def dont_objects(core: str) -> dict[str, set[str]]:
+    """The thing each "do not VERB ..." names ("do not add any tracks" -> tracks); a verb with no concrete thing
+    ("don't book anything", "don't send it") maps to an empty set: every control it labels is refused."""
+    out: dict[str, set[str]] = {}
+    for m in DONT_OBJECT.finditer(core):
+        words = [w.casefold() for w in m.group(2).split()]
+        concrete = [w for w in words[:1] if w not in WILDCARDS]
+        out.setdefault(m.group(1).casefold(), set()).update(concrete)
+    return out
+
+
+def _stem_hit(word: str, others: Iterable[str]) -> bool:
+    return any(word[:4] == o[:4] and min(len(word), len(o)) >= 4 for o in others)
+
+
+def created_here(label_rest: list[str], verb: str, core: str) -> bool:
+    """A control "VERB <thing>" where <thing> is what the goal creates ("create a new empty playlist" makes "Add
+    playlist" the creation), and not the forbidden thing nor a target ("Add to Playlist" adds something to it)."""
+    objects = dont_objects(core).get(verb)
+    if not objects or not label_rest or label_rest[0] in PREPOSITIONS:
+        return False
+    if any(_stem_hit(w, objects) for w in label_rest):
+        return False
+    positive = DONT_OBJECT.sub(" ", core)
+    sentences = [x for x in re.split(r"(?<=[.!?;])\s+", positive) if CREATING.search(x)]
+    words = {w.casefold() for x in sentences for w in re.findall(r"[a-z]+", x, re.I)}
+    return any(_stem_hit(w, words) for w in label_rest)
+
+
+def labels_in(args: dict[str, Any]) -> list[str]:
+    out = []
+    for key in LABEL_ARGS:
+        value = args.get(key)
+        out += [str(v) for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v]
+    return out
 
 
 def read_lines(data: dict[str, Any]) -> str:
@@ -502,12 +581,30 @@ class SkillsSession(PlannerSession):
             return f"{self.must_ask}; after an ambiguous match only ask_user (naming the candidates) or report_blocked may follow"
         problem = skill.validate(args)
         if not problem and skill.kind == "act":
+            problem = self.consent(args)
+        if not problem and skill.kind == "act":
             problem = truncated_arg(args)
         if not problem and skill.kind == "act":
             # an item this run created but could not name (created_unnamed) is the run's own: rename may name it
             created = any(r.skill == "create_new" and r.error.startswith("created_unnamed") for r in self.history)
             problem = ungrounded(name, args, self.goal, self.seen_texts(), own_items=created)
         return problem
+
+    def consent(self, args: dict[str, Any]) -> str:
+        """An act the user's words forbid: anything after a stop request, or a control named by a held verb."""
+        stop, verbs = forbidden(goal_core(self.goal))
+        if stop:
+            return (f"the user said {stop!r}: take no further action on the page; finish with report_blocked "
+                    "saying the request was cancelled")
+        for label in labels_in(args):
+            words = re.findall(r"[a-z]+", label.casefold())
+            core = goal_core(self.goal)
+            hit = next((v for v in verbs if words and (words[0].startswith(v) or v.startswith(words[0]) and len(words[0]) >= 4)
+                        and not created_here(words[1:], v, core)), "")
+            if hit:
+                return (f"the user said not to {hit} without their go-ahead, and {label!r} would {hit}: leave it; "
+                        "fill in the rest, then finish (completed if the rest is verified)")
+        return ""
 
     async def facts(self, intents: list[Any]) -> Facts:
         """The run's verified steps and the document text before the first change and now (read once, at finish,
@@ -517,7 +614,7 @@ class SkillsSession(PlannerSession):
             before = next((strip_tab(r.data["text"]) for r in self.history
                            if r.ok and r.skill == "read_value" and r.data.get("editor") and isinstance(r.data.get("text"), str)), None)
         after = None
-        if self.platform_key() != "web" and any(i.kind in ("replace", "type", "append", "compute") for i in intents):
+        if self.platform_key() != "web" and any(i.kind in ("replace", "type", "append", "prepend", "compute") for i in intents):
             self._skill_name = "postcondition"
             try:
                 res = await execute(self.registry.get("read_value"), self.context(), {})
@@ -529,7 +626,21 @@ class SkillsSession(PlannerSession):
                 # an editor whose text the tree hides: the latest document text a verified change read back
                 after = next((r.data["after"] for r in reversed(self.history)
                               if r.ok and r.verified is True and isinstance(r.data.get("after"), str)), None)
-        return Facts(steps=list(self.history), doc_before=before, doc_after=after, web=self.platform_key() == "web")
+        screen = dialog_open = None
+        if self.platform_key() != "web" and any(i.kind == "set" for i in intents) and "snapshot" in self.client.tools:
+            # a setting is read back from the screen as it is now: a fresh snapshot after the last act
+            self._skill_name = "postcondition"
+            try:
+                receipt = await self.call("snapshot", {}, skill="postcondition")
+                now = elements_of(receipt) if receipt.ok else []
+                title = str(getattr(self.cstate, "title", "") or "")
+                screen = [title, receipt.text] + [str(e.get(k) or "") for e in now for k in ("label", "name", "value")]
+                buttons = {norm(elem_label(e)) for e in now if str(e.get("role") or "").casefold() == "button"}
+                dialog_open = "ok" in buttons and "cancel" in buttons
+            except MacroStop:
+                screen = dialog_open = None
+        return Facts(steps=list(self.history), doc_before=before, doc_after=after, web=self.platform_key() == "web",
+                     screen=screen, dialog_open=dialog_open)
 
     def changed_since(self, prior: Any, name: str, args: dict[str, Any]) -> bool:
         """A save that already worked is worth redoing after a verified change of another kind made since."""
@@ -734,6 +845,15 @@ class SkillsSession(PlannerSession):
                 # a goal that asks for a change is finished by the change, not by an answer that names it
                 why = "the goal asks for a change, not an answer: finish completed once the change is verified"
             why = why or answer_shape_problem(self.goal, args["answer"])
+            if not why:
+                # a question (or a "retrieve X and Y" request) that asks for several parts is answered only when the answer covers each of them
+                parts = asked_parts(turns_of(core)[-1])
+                missing = uncovered(parts, str(args["answer"]), [*evidence, *result.receipts[-30:]]) if parts else []
+                if missing:
+                    why = (f"the question asks for {' and '.join(p for p, _ in parts)}, and the answer does not give "
+                           f"{' or '.join(missing)} (nothing read under that label): read each part and answer with "
+                           "all of them, or report_blocked")
+                    self.trace.write("answer_uncovered", parts=[p for p, _ in parts], missing=missing)
             if support == "derived":
                 self.trace.write("answer_derived", answer=args["answer"])
             payload = {"answered": args["answer"]}

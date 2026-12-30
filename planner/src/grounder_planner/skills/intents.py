@@ -43,6 +43,8 @@ class Facts:
     doc_before: str | None = None
     doc_after: str | None = None
     web: bool = False
+    screen: list[str] | None = None  # the texts a fresh snapshot at finish shows (None: not taken)
+    dialog_open: bool | None = None  # that snapshot shows a dialog waiting for OK or Cancel
 
 
 def _clean(s: str) -> str:
@@ -68,18 +70,26 @@ def goal_intents(core: str, web: bool = False) -> list[Intent]:
     if re.search(r"\breplace\b", g, re.I) and not any(i.kind == "replace" for i in out) \
             and not re.search(r"\bmust replace\b|\bto replace\b", g, re.I):
         add(Intent("replace"))
-    # typing and appending text
+    # typing, prepending and appending text
     for m in re.finditer(r"\btype (?:exactly )?" + QUOTED, g, re.I):
         add(Intent("type", new=m.group(1)))
-    for m in re.finditer(r"\b(?:append|add) (?:the |a |one )?(?:line|sentence|text) " + QUOTED, g, re.I):
-        add(Intent("append", new=m.group(1)))
-    if re.search(r"\bappend\b|\badd (?:a|the|one) (?:new )?line\b", g, re.I) and not any(i.kind == "append" for i in out):
-        add(Intent("append"))
+    at_start = r"(?:at the (?:very )?(?:top|start|beginning)(?: of [\w.-]+)?|as the (?:new )?first line|before the first line|above the first line)"
+    for m in re.finditer(r"\bprepend (?:the line |the text |a line |the )?(?:" + QUOTED + r"|(.+?))(?= to\b| at\b| in\b|[,;]|\s*$|\.\s|\.$)", g, re.I):
+        add(Intent("prepend", new=_clean(m.group(1) or m.group(2) or "")))
+    for m in re.finditer(r"\b(?:add|insert|put|write) (?:the line |the text |a (?:new )?line |the )?(?:" + QUOTED + r"|(.+?)) " + at_start, g, re.I):
+        add(Intent("prepend", new=_clean(m.group(1) or m.group(2) or "")))
+    if re.search(r"\bprepend\b|\b(?:add|insert|put|write)\b[^.]*?" + at_start, g, re.I) and not any(i.kind == "prepend" for i in out):
+        add(Intent("prepend"))
+    if not any(i.kind == "prepend" for i in out):  # a line added at the start is a prepend, not an append
+        for m in re.finditer(r"\b(?:append|add) (?:the |a |one )?(?:line|sentence|text) " + QUOTED, g, re.I):
+            add(Intent("append", new=m.group(1)))
+        if re.search(r"\bappend\b|\badd (?:a|the|one) (?:new )?line\b", g, re.I) and not any(i.kind == "append" for i in out):
+            add(Intent("append"))
     if re.search(r"\bwrite (?:them|it|the \w+)? ?into\b", g, re.I):
         add(Intent("type"))
     # a computed value written into the document
     if re.search(r"\badd up\b|\bthe sum\b|\bsum of\b|\btotal of\b|\bthe difference\b|\bcount (?:of|the)\b.*\b(?:write|replace|type)\b", g, re.I) \
-            and any(i.kind in ("replace", "type", "append") for i in out):
+            and any(i.kind in ("replace", "type", "append", "prepend") for i in out):
         add(Intent("compute"))
     # items
     for m in re.finditer(r"\brename (?:the )?(.+?) to " + FILE, g, re.I):
@@ -104,7 +114,11 @@ def goal_intents(core: str, web: bool = False) -> list[Intent]:
     # settings
     if not web and re.search(r"\b(?:change|set|move|switch|turn)\b[^.]*\bto\b(?! the folder)", g, re.I) and not any(
             i.kind in ("rename", "copy", "move", "replace", "save_as") for i in out):
-        add(Intent("set"))
+        to = re.search(r"\b(?:change|set|switch|turn)\b[^.]*?\bto\s+(?:" + QUOTED + r"|(.+?))" + SENTENCE_END, g, re.I)
+        value = _clean((to.group(1) or to.group(2) or "")) if to else ""
+        # a description ("a font other than the default") is no value the screen can show
+        literal = 0 < len(value) <= 40 and not re.match(r"(?:a|an|any|another|some|the|one|its|their)\b", value, re.I)
+        add(Intent("set", new=value if literal else ""))
     if not web and re.search(r"\bwith a (?:due )?date\b|\bdue date\b|\bfor \d{1,2}:\d{2}\b", g, re.I):
         add(Intent("set"))
     # display goals on the desktop: a window or file brought up
@@ -184,6 +198,23 @@ def unmet(intents: list[Intent], facts: Facts) -> list[str]:
                 why.append(f"no verified {'typing' if it.kind == 'type' else 'append'} into the document")
             elif it.new and (doc is None or it.new.casefold() not in doc.casefold()):
                 why.append(f"the document does not contain {it.new!r}")
+        elif it.kind == "prepend":
+            if not text_changes:
+                why.append("no verified change puts the text at the start of the document")
+            elif doc is None:
+                why.append("the document could not be read to confirm the new first line")
+            else:
+                after = _lines(doc)
+                new = _lines(it.new) if it.new else []
+                if new and [ln.casefold() for ln in after[:len(new)]] != [ln.casefold() for ln in new]:
+                    why.append(f"the document does not start with {it.new!r} (its first line is "
+                               f"{(after[0] if after else '')[:60]!r})")
+                elif facts.doc_before is not None:
+                    before = _lines(facts.doc_before)
+                    rest = after[len(new):] if new else after[len(after) - len(before):]
+                    if [ln.casefold() for ln in rest] != [ln.casefold() for ln in before] or (not new and len(after) <= len(before)):
+                        why.append("the original lines did not stay unchanged below the new first line "
+                                   f"({len(before)} before, {len(rest)} below it now)")
         elif it.kind == "compute":
             results = [str(r.data.get("result")) for r in facts.steps if r.skill == "compute" and r.ok and "result" in r.data]
             if not results:
@@ -225,8 +256,23 @@ def unmet(intents: list[Intent], facts: Facts) -> list[str]:
             if not named:
                 why.append(f"no verified new item named {it.new!r}")
         elif it.kind == "set":
+            sets = [i for i, r in enumerate(facts.steps) if r.ok and r.verified is True
+                    and r.skill in ("select_option", "toggle", "type_into", "press_buttons", "click")]
             if not _verified(facts, ("select_option", "toggle", "type_into", "press_buttons")):
                 why.append("no setting change is verified")
+            elif facts.dialog_open:
+                why.append("a dialog is still open (OK and Cancel): press OK to commit the setting, then read it back")
+            elif it.new and facts.screen is not None:
+                # the value must be read back after the dialog that held it closed, not inside it
+                closed = max([i for i, r in enumerate(facts.steps) if r.ok and i > sets[-1] and r.skill in ("click", "press_buttons")
+                              and re.search(r"\b(?:ok|apply|cancel|close|save|done)\b", " ".join(
+                                  str(v) for v in r.args.values() if isinstance(v, (str, list))), re.I)], default=sets[-1])
+                reads = [t for r in facts.steps[closed + 1:] if r.ok and r.skill in ("read_value", "read_rows")
+                         for t in (*getattr(r, "texts", []), str(r.evidence))]
+                want = it.new.casefold()
+                if not any(want in str(t).casefold() for t in [*facts.screen, *reads]):
+                    why.append(f"{it.new!r} is not shown after the setting was committed: read the setting back "
+                               "(read_value or read_rows) once its dialog is closed, then finish")
         elif it.kind == "select":
             if not any(not it.target or it.target.casefold() in str(r.args.get("item", "")).casefold()
                        for r in _verified(facts, ("find_and_select",))):

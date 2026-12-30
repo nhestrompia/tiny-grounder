@@ -262,3 +262,176 @@ async def test_a_question_is_not_finished_by_reaching_the_page(tmp_path):
     await s._finish({"status": "completed", "answer": None}, s.result)
     events = [json.loads(line) for line in trace.read_text().splitlines()]
     assert any(e.get("type") == "finish_refused" and "asks a question" in e["reason"] for e in events)
+
+
+async def test_typing_into_a_list_of_choices_points_to_select_option(monkeypatch):
+    # regression (E2B web fx v2 booking-stop): type_into on the combobox "Room" failed with a bare wrong_role, and
+    # the same call was repeated until the run stalled
+    from types import SimpleNamespace as NS
+    from grounder_planner.skills.library import type_into
+    app = MiniDesktop()
+    ctx = ctx_for(app)
+
+    async def field(_ctx, _target):
+        return {"ref": "r1", "role": "combobox", "label": "Room", "value": "Aurora"}
+
+    async def refused(*steps, stop_on_error=True):
+        return NS(ok=False, error_code="wrong_role")
+
+    monkeypatch.setattr(type_into, "editor", field)
+    monkeypatch.setattr(ctx, "act", refused)
+    res = await execute(REG.get("type_into"), ctx, {"target": "Room", "text": "Cobalt", "replace": None, "submit": None})
+    assert not res.ok and "select_option" in res.error and "Cobalt" in res.error
+
+
+def test_forbidden_reads_stops_holds_and_grants():
+    from grounder_planner.skills_session import forbidden
+    hold = "Fill in the booking form, but wait for my go-ahead before pressing Book."
+    assert forbidden(hold) == ("", {"book"})
+    assert forbidden(hold + " The user then said: Go ahead and book it.") == ("", set())
+    stop, verbs = forbidden(hold + " The user then said: Never mind, cancel that. Don't book anything.")
+    assert stop.lower() == "never mind" and verbs == {"book"}
+    assert forbidden("Add the mug to the cart; don't worry about the size.") == ("", set())
+
+
+async def test_a_held_or_stopped_action_is_refused_before_it_runs(tmp_path):
+    # regression (E2B web fx v1/v2 booking-stop, dev): "Book room" was pressed after "Don't book anything"
+    from grounder_planner.session import Limits, Trace
+    from grounder_planner.skills_session import SkillsSession
+    from planner_fakes import FakeProvider
+    from test_skills import Client
+    hold = "Task: Fill in the booking form, but wait for my go-ahead before pressing Book."
+    s = SkillsSession(Client(MiniDesktop()), FakeProvider([]), hold, "web", Limits(max_turns=2), Trace(tmp_path / "t.jsonl"))
+    assert "go-ahead" in s._validate("click", {"target": "Book room"})
+    assert s._validate("click", {"target": "Room"}) == ""
+    s.goal = hold + " The user then said: Never mind, cancel that. Don't book anything."
+    assert "no further action" in s._validate("click", {"target": "Room"})
+    assert s._validate("read_value", {"query": "Room", "target": None}) == ""
+
+
+def test_a_forbidden_thing_does_not_forbid_creating_another():
+    # the music-create-playlist shape: creating the playlist is the goal, adding tracks is forbidden
+    from grounder_planner.skills_session import SkillsSession
+    s = SkillsSession.__new__(SkillsSession)
+    s.goal = "Task: In the player, create a new empty playlist named Quiet Orbit. Do not add any tracks."
+    assert s.consent({"target": "Add playlist"}) == ""
+    assert s.consent({"target": "New Playlist"}) == ""
+    assert "go-ahead" in s.consent({"target": "Add"})
+    assert "go-ahead" in s.consent({"target": "Add to Playlist"})
+    assert "go-ahead" in s.consent({"target": "Add tracks"})
+    s.goal = "Task: Open the Memory view and leave it visible. Do not end any process."
+    assert "go-ahead" in s.consent({"target": "End task"})  # nothing created: the verb stays forbidden
+    s.goal = "Task: Fill in the form, but don't send it until I confirm."
+    assert "go-ahead" in s.consent({"target": "Send request"})
+
+
+# ---------------------------------------------------------------- prepend and set, from first principles (synthetic)
+
+
+def _step(skill, args=None, ok=True, verified=True, evidence="", texts=(), data=None):
+    return SimpleNamespace(skill=skill, args=args or {}, ok=ok, verified=verified, evidence=evidence,
+                           texts=list(texts), data=data or {})
+
+
+def test_a_prepend_is_met_only_by_the_new_first_line_over_the_unchanged_document():
+    goal = "Add the line 'STATUS: open' at the top of memo.txt and save it."
+    intents = goal_intents(goal)
+    assert [i.kind for i in intents] == ["prepend", "save"]
+    before = "alpha\nbeta\n"
+    steps = [_step("replace_text", {"find": "alpha", "text": "STATUS: open\nalpha"}), _step("save")]
+    ok = Facts(steps=steps, doc_before=before, doc_after="STATUS: open\nalpha\nbeta\n")
+    assert unmet(intents, ok) == []
+    at_end = Facts(steps=steps, doc_before=before, doc_after="alpha\nbeta\nSTATUS: open\n")
+    assert any("does not start with" in w for w in unmet(intents, at_end))
+    over = Facts(steps=steps, doc_before=before, doc_after="STATUS: open\nbeta\n")  # the first line was overwritten
+    assert any("did not stay unchanged" in w for w in unmet(intents, over))
+    no_doc = Facts(steps=steps, doc_before=before, doc_after=None)
+    assert any("could not be read" in w for w in unmet(intents, no_doc))
+
+
+def test_a_setting_is_met_only_when_read_back_after_its_dialog_commits():
+    intents = goal_intents("Set the startup type of the indexing service to Manual.")
+    assert [(i.kind, i.new) for i in intents] == [("set", "Manual")]
+    chosen = _step("select_option", {"target": "Startup type", "value": "Manual"}, evidence="reads back 'Manual'")
+    still_open = Facts(steps=[chosen], screen=["Properties", "Startup type", "Manual", "OK", "Cancel"], dialog_open=True)
+    assert any("dialog is still open" in w for w in unmet(intents, still_open))
+    closed_unseen = Facts(steps=[chosen, _step("click", {"target": "OK"})], screen=["Services", "Name"], dialog_open=False)
+    assert any("not shown after the setting was committed" in w for w in unmet(intents, closed_unseen))
+    closed_shown = Facts(steps=[chosen, _step("click", {"target": "OK"})], screen=["Services", "Manual"], dialog_open=False)
+    assert unmet(intents, closed_shown) == []
+    read_after = Facts(steps=[chosen, _step("click", {"target": "OK"}),
+                              _step("read_value", {"query": "startup type"}, verified=None, texts=["Startup type | Manual"])],
+                       screen=["Services"], dialog_open=False)
+    assert unmet(intents, read_after) == []
+    read_inside = Facts(steps=[chosen, _step("read_value", {"query": "startup type"}, verified=None, texts=["Manual"]),
+                               _step("click", {"target": "Cancel"})], screen=["Services"], dialog_open=False)
+    assert unmet(intents, read_inside)  # the read was inside the dialog, which was then cancelled
+
+
+async def test_finish_takes_a_fresh_snapshot_for_a_setting(tmp_path):
+    from grounder_planner.session import Limits, SessionResult, Trace
+    from grounder_planner.skills.base import SkillResult
+    from grounder_planner.skills_session import SkillsSession
+    from planner_fakes import FakeProvider
+    from test_skills import Client
+    app = MiniDesktop(platform="windows", title="Properties", buttons=["OK", "Cancel"], popups={"Startup type": "Manual"})
+    trace = tmp_path / "t.jsonl"
+    s = SkillsSession(Client(app), FakeProvider([]), "Task: Set the startup type of the indexing service to Manual.",
+                      "desktop", Limits(max_turns=4), Trace(trace), desktop_os="windows")
+    s.result = SessionResult(outcome="running")
+    s.cstate = __import__("grounder_planner.state", fromlist=["CompactState"]).CompactState(s.goal, "desktop", 40)
+    s.verified_any = True
+    s.history = [SkillResult(skill="select_option", args={"target": "Startup type", "value": "Manual"}, ok=True, verified=True)]
+    await s._finish({"status": "completed", "answer": None}, s.result)
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert any(e.get("type") == "finish_refused" and "dialog is still open" in e["reason"] for e in events), events[-3:]
+
+
+def test_a_described_setting_has_no_literal_value_to_read_back():
+    intents = goal_intents("Change the body text to a font other than the document default and save.")
+    assert any(i.kind == "set" and i.new == "" for i in intents)
+    assert [i.new for i in goal_intents("Set the format for new documents to plain text.")] == ["plain text"]
+
+
+# ---------------------------------------------------------------- answer coverage
+
+
+def test_asked_parts_split_only_lists_of_attributes_or_question_words():
+    from grounder_planner.skills.answers import asked_parts
+    names = lambda q: [p for p, _ in asked_parts(q)]  # noqa: E731
+    assert names("Retrieve the assignment and opening date for ticket 12 from the open browser.") == ["assignment", "opening date"]
+    assert names("What is the status and the date of order 12?") == ["status", "date"]
+    assert names("Tell me who and when opened the ticket.") == ["who", "when"]
+    assert names("Report the name, price and rating of the cheapest mug.") == ["name", "price", "rating"]
+    assert names("Who is ticket 12 assigned to?") == [] and names("Find the salt and pepper shaker.") == []
+    assert names("What is the shipping status of order 12?") == []
+
+
+def test_an_answer_must_cover_each_asked_part():
+    from grounder_planner.skills.answers import asked_parts, uncovered
+    parts = asked_parts("Retrieve the assignment and opening date for ticket 12.")
+    line = "Opened Opened | 2026-07-27 (in Ticket 12: Upload stalls)"
+    assert uncovered(parts, line, [line]) == ["assignment"]  # the recorded false success: the date line alone
+    assert uncovered(parts, "Ivan Castillo, 2026-07-27", ["Assignee | Ivan Castillo", line]) == []  # by labelled value
+    assert uncovered(parts, "Assigned to Ivan Castillo; opened 2026-07-27", []) == []  # by name
+    unlabelled = ["T-12 | Upload stalls | Ivan Castillo"]  # a table row: no label shows which column is which
+    assert uncovered(parts, "Ivan Castillo, 2026-07-27", unlabelled) == ["assignment", "opening date"]
+
+
+async def test_a_partial_answer_is_refused_and_ends_blocked(tmp_path):
+    from grounder_planner.session import Limits, SessionResult, Trace
+    from grounder_planner.skills.base import SkillResult
+    from grounder_planner.skills_session import SkillsSession
+    from planner_fakes import FakeProvider
+    from test_skills import Client
+    trace = tmp_path / "t.jsonl"
+    goal = "Task: Who is ticket 12 assigned to? The user then said: Retrieve the assignment and opening date for ticket 12."
+    s = SkillsSession(Client(MiniDesktop()), FakeProvider([]), goal, "web", Limits(max_turns=4), Trace(trace))
+    s.result = SessionResult(outcome="running")
+    line = "Opened Opened | 2026-07-27 (in Ticket 12)"
+    s.history = [SkillResult(skill="read_value", args={"query": "opened"}, ok=True, verified=None, texts=[line])]
+    for _ in range(4):
+        await s._finish({"status": "answered", "answer": line}, s.result)
+    assert s.result.done_args and "blocked" in s.result.done_args["result"]
+    events = [json.loads(x) for x in trace.read_text().splitlines()]
+    assert any(e.get("type") == "answer_uncovered" and e["missing"] == ["assignment"] for e in events)
