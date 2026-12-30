@@ -137,13 +137,15 @@ def goal_intents(core: str, web: bool = False, spoken: bool = False) -> list[Int
     return out
 
 
+REQUEST_ARGS = {"app", "query", "question", "goal"}
 SPOKEN_GLUE = {"the", "a", "an", "my", "me", "our", "your", "this", "that", "app", "application", "window", "settings",
                "setting", "pane", "page", "please", "up", "of", "for", "in", "on"}
 NOT_AN_APP = r"(?:tab|tabs|window|windows|dialog|it|this|that|the (?:tab|window|dialog|document|file|popup))"
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[\w'&]+", text.casefold()) if w not in SPOKEN_GLUE]
+    words = (w.strip("'") for w in re.findall(r"[\w'&]+", text.casefold().replace("\u2019", "'")))
+    return [w for w in words if w and w not in SPOKEN_GLUE]
 
 
 def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
@@ -172,9 +174,11 @@ def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
 
 
 def _shown(target: str, facts: Facts, names: Iterable[str] | None = None) -> bool:
-    """Every content word of ``target`` is in what a verified step acted on or showed (its arguments and evidence)."""
+    """Every content word of ``target`` is in what a verified step acted on or showed (its arguments and evidence).
+    Arguments that only repeat the request (the app it named, the question it asked) are not evidence: an open of
+    "my X" that lands on another window, or a read whose query names X, shows nothing about X."""
     want = _words(target)
-    seen = " ".join(" ".join(str(v) for v in r.args.values()) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
+    seen = " ".join(" ".join(str(v) for k, v in r.args.items() if k not in REQUEST_ARGS) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
                     for r in facts.steps if r.ok and r.verified is True and (names is None or r.skill in names))
     have = set(_words(seen)) | {w.rstrip("s") for w in _words(seen)}
     if not want:

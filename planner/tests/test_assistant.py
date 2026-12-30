@@ -574,3 +574,18 @@ def test_a_reply_to_the_question_picks_a_label() -> None:
     assert s.reply_to_ask("I mean the energy one", {"labels": ["Battery", "Energy"]}) == "Energy"
     assert s.reply_to_ask("yes", {"labels": ["Battery", "Energy"]}) is None
     assert s.reply_to_ask("open the wifi settings", one) is None
+
+
+def test_the_request_own_words_are_not_evidence_that_its_item_is_shown() -> None:
+    from grounder_planner.skills.intents import Facts, goal_intents, unmet
+    from grounder_planner.skills_session import SkillResult
+
+    def check(goal, skill, args, evidence):
+        return unmet(goal_intents(goal, spoken=True), Facts(steps=[SkillResult(skill, args, ok=True, verified=True, evidence=evidence)]))
+
+    # an open of "my X" that landed on some other window shows nothing about X
+    assert check("open my travel checklist", "open_app", {"app": "Travel Checklist"}, "front window 'Downloads' (ax-finder)")
+    assert not check("open my travel checklist", "open_app", {"app": "Travel Checklist"}, "front window 'Travel Checklist' (ax-notes)")
+    # a read whose query names the item, from a window that isn't the item, is not an answer from it
+    assert check("what's on my travel checklist", "read_value", {"query": "what's on my travel checklist", "source": "Downloads"}, "Untitled")
+    assert not check("what's on my travel checklist", "read_value", {"query": "x", "source": "Travel Checklist"}, "read 'passport'")
