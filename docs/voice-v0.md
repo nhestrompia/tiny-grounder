@@ -251,7 +251,64 @@ The 2 false successes were both done-rule gaps, and both were fixed in ceef1c31:
 - a read answered with a window title.
 
 In each case the request's own words, carried in a step's arguments, counted as proof that the item was shown. Since
-ceef1c31 only what a verified step showed counts. A rerun of this table at the final commit is still to do.
+ceef1c31 only what a verified step showed counts.
+
+### Post-hoc: Mac everyday desktop, final frozen row, commit b87fa310
+
+The single final post-hoc Mac row. It ran on a frozen worktree at **b87fa310**. That commit is docs only on top of
+33da8dae, so the code is that of the desktop dev split's "after" run. Learning was off and each task ran as a fresh
+process. The same 30 tasks were used, so this row is post-hoc, not held out. No Mac-path code was changed from its
+traces.
+
+| run | pass | false successes | median s | handled by the compiler (no model call, no planner) | handed to the E2B planner | E2B calls (total) |
+|---|---|---|---|---|---|---|
+| voice-v0 b87fa310 (post-hoc) | 4/30 | 1 | 13.7 | 4 | 17 | 21 |
+| voice-v0 59f0 (post-hoc) | 1/30 | 2 | 8.0 | 2 | 27 | — |
+| Haiku (reused, shared tasks) | 26/30 | 2 | 16.3 | — | — | — |
+
+- **What passed:** the 4 passes were all compiled steps: a note, a quit, a reminder and opening a folder, in 1.1–9.7 s.
+- **The false success:** a web fact read, where E2B's read gave the wrong answer.
+- **The model server:** it never died during the run, so no task was invalid and nothing was rerun.
+- **Against the dev split:** its 20/20 does not carry over. The macros match the dev phrasings far better than
+  held-out ones.
+
+Bugs this row showed, written down and **not fixed** (fixing them would make the row a tuning set):
+
+1. URL intents on the desktop surface (maps, music, weather) fail at the open step.
+2. The System Settings set and toggle skills return `not_found`: appearance, sound, scrolling, the clock, alarms and
+   timers. This is the largest group.
+3. The file macros miss held-out phrasings of new folder, rename, move, zip, and open or write into a document.
+4. The Dock, dictionary and sticky-note requests stop in the search skill (`unsupported`/`not_actionable`) or in an
+   ask.
+5. One wrong E2B read answer, which counted as a false success.
+
+### Spoken demo, Mac half (commit b87fa310)
+
+Five spoken requests went end to end through the real speech path. Each request is a macOS `say` clip at 16 kHz,
+passed to `grounder-voice --audio`, and goes through:
+
+1. Parakeet ASR;
+2. cleanup;
+3. the step compiler;
+4. the executor on the Mac VM.
+
+Each request ran under one Mac lock hold, with learning off. The requests are new phrasings, not dev-split text. The
+clips are not committed. "First action" is from the end of speech to the first tool dispatch; "done" is from the end
+of speech to the final result. Model load (Parakeet and the MCP server) happens before the speech ends and is not in
+these times. The MCP connection setup (0.5–0.7 s) is included.
+
+| said | heard (Parakeet) | ASR ms | first action ms | done ms | path | E2B calls | checked in the VM |
+|---|---|---|---|---|---|---|---|
+| "um, open my documents folder" | Um, open my documents folder. | 77 | 733 | 2149 | rule | 0 | pass |
+| "make a new folder called demo photos on the desktop" | Make a new folder called Demo Photos on the Desktop. | 106 | 649 | 4108 | skill | 0 | pass |
+| "remind me to call the dentist" | Remind me to call the dentist. | 67 | 625 | 3426 | skill | 0 | pass |
+| "take a note that says the demo works" | Take a note that says the demo works. | 76 | 616 | 19823 | skill | 0 | pass |
+| "quit text edit" | Quit text edit. | 53 | 795 | 61612 | rule → planner | 0 | fail |
+
+- **Result:** 4/5 passed, with 0 model calls and 0 false successes.
+- **The failure:** ASR wrote "text edit" as two words, the quit rule didn't match it to the app "TextEdit", and the
+  planner ended blocked after 62 s. App names need matching that ignores spaces. This is recorded, not fixed.
+- **The slow note:** the note took 20 s because Notes opened slowly in the VM.
 
 ### Learning demo: asks that teach (Mac, 10 generic settings requests, two passes, scratch store), commit 428b129f
 
@@ -286,7 +343,7 @@ Earlier, at 59f0, with E2B picks acting, the same kind of demo gave 1 done of 10
 
 ## Known gaps
 
-- **Most desktop requests fall back to the E2B planner** (25/30 on the Mac). The step executor lacks working
+- **Most desktop requests fall back to the E2B planner** (17/30 in the final Mac row at b87fa310). The step executor lacks working
   macros for search, rename and move on macOS. System Settings panes load late or are cropped in the AX tree, and
   on this VM selecting some panes makes System Settings drop its window and relaunch.
 - **E2B picks the wrong control** when the request's word isn't a label (users → "Sign in…", keyboard → "General").
