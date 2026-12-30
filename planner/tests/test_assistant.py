@@ -667,6 +667,21 @@ def test_spoken_postcondition_quit_matches_names_that_differ_in_spacing() -> Non
     assert unmet(goal_intents("quit text edit", spoken=True), Facts(steps=[_r("quit_app", {"app": "Text"}, "Text quit")]))
 
 
+def test_spoken_web_lookups_from_the_desktop_need_the_page_to_show_the_query() -> None:
+    from grounder_planner.skills.intents import Facts, goal_intents, unmet
+    asked = goal_intents("look up the eiffel tower on wikipedia", spoken=True)
+    assert [(i.kind, i.target) for i in asked] == [("navigate", "eiffel tower")]
+    landed = _r("open_page", {"url": "en.wikipedia.org/wiki/Special:Search?search=eiffel+tower"},
+                "front window title is now 'Start Page'; the address bar shows "
+                "'https://en.wikipedia.org/wiki/Special:Search?search=eiffel+tower&go=Go'")
+    assert unmet(asked, Facts(steps=[landed])) == []
+    elsewhere = _r("open_page", {"url": "en.wikipedia.org"}, "the address bar shows 'https://en.wikipedia.org/wiki/Main_Page'")
+    assert unmet(asked, Facts(steps=[elsewhere]))  # the request's own words in the step's url are not evidence
+    assert [(i.kind, i.target) for i in goal_intents("show me paris on a map", spoken=True)] == [("navigate", "paris")]
+    assert [(i.kind, i.target) for i in goal_intents("search the web for banana bread", spoken=True)] == [("navigate", "banana bread")]
+    assert [i.kind for i in goal_intents("find the file called taxes", spoken=True)] == ["select"]  # files come first
+
+
 def test_spoken_postcondition_answer_must_come_from_the_asked_item() -> None:
     s = make_session()
     s.goal = "Goal: what's on my camping list"

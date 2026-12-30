@@ -1,5 +1,5 @@
 {
- "_about": "Settings dev requests for voice-v0, written from general knowledge of what people ask a voice assistant about system settings. Not everyday-benchmark text. Dark mode, accent colour and key repeat are the skills-gate dev Mac families (demo/macapps/tasks.json systemsettings-*). Each task quits System Settings first and restores the setting after. The u-* requests are desktop-surface web requests (no browser open at the start), written the same way; none is everyday-benchmark text.",
+ "_about": "Settings dev requests for voice-v0, written from general knowledge of what people ask a voice assistant about system settings. Not everyday-benchmark text. Dark mode, accent colour and key repeat are the skills-gate dev Mac families (demo/macapps/tasks.json systemsettings-*). Each task quits System Settings first and restores the setting after. The u-* requests are desktop-surface web requests (no browser open at the start), written the same way and checked by Safari's front window title and address field as tiny-grounder reads them (an ssh shell may not send Safari Apple events); none is everyday-benchmark text.",
  "tasks": [
   {
    "id": "s-accent",
@@ -70,8 +70,9 @@
    "family": "url",
    "request": "look up the eiffel tower on wikipedia",
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
-   "check": "pgrep -x Safari >/dev/null && osascript -e 'tell application \"Safari\" to get URL of front document' | grep -iqE 'wikipedia\\.org.*eiffel'",
-   "cleanup": "osascript -e 'quit app \"Safari\"'"
+   "cleanup": "osascript -e 'quit app \"Safari\"'",
+   "title_app": "Safari",
+   "title_check": "wikipedia\\.org/wiki/(eiffel|special:search\\?search=eiffel)"
   },
   {
    "id": "u-site",
@@ -79,8 +80,9 @@
    "family": "url",
    "request": "open youtube",
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
-   "check": "pgrep -x Safari >/dev/null && osascript -e 'tell application \"Safari\" to get URL of front document' | grep -iqE 'youtube\\.com'",
-   "cleanup": "osascript -e 'quit app \"Safari\"'"
+   "cleanup": "osascript -e 'quit app \"Safari\"'",
+   "title_app": "Safari",
+   "title_check": "\\| https?://(www\\.)?youtube\\.com/?$"
   },
   {
    "id": "u-weather",
@@ -88,8 +90,9 @@
    "family": "url",
    "request": "what is the weather like in tokyo",
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
-   "check": "pgrep -x Safari >/dev/null && osascript -e 'tell application \"Safari\" to get URL of front document' | grep -iqE 'weather.*tokyo|tokyo.*weather'",
-   "cleanup": "osascript -e 'quit app \"Safari\"'"
+   "cleanup": "osascript -e 'quit app \"Safari\"'",
+   "title_app": "Safari",
+   "title_check": "q=weather\\+tokyo|tokyo.*weather"
   },
   {
    "id": "u-map",
@@ -97,8 +100,9 @@
    "family": "url",
    "request": "show me paris on a map",
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
-   "check": "pgrep -x Safari >/dev/null && osascript -e 'tell application \"Safari\" to get URL of front document' | grep -iqE 'maps.*paris'",
-   "cleanup": "osascript -e 'quit app \"Safari\"'"
+   "cleanup": "osascript -e 'quit app \"Safari\"'",
+   "title_app": "Safari",
+   "title_check": "google\\.[a-z.]+/maps.*paris"
   },
   {
    "id": "u-search",
@@ -106,8 +110,9 @@
    "family": "url",
    "request": "search the web for banana bread recipes",
    "pre": "osascript -e 'quit app \"Safari\"'; sleep 1.5; osascript -e 'tell application \"Finder\" to activate'",
-   "check": "pgrep -x Safari >/dev/null && osascript -e 'tell application \"Safari\" to get URL of front document' | grep -iqE 'banana'",
-   "cleanup": "osascript -e 'quit app \"Safari\"'"
+   "cleanup": "osascript -e 'quit app \"Safari\"'",
+   "title_app": "Safari",
+   "title_check": "q=banana\\+bread"
   }
  ]
 }

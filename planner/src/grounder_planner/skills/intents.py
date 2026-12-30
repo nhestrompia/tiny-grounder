@@ -144,6 +144,7 @@ NOT_AN_APP = r"(?:tab|tabs|window|windows|dialog|it|this|that|the (?:tab|window|
 
 
 def _words(text: str) -> list[str]:
+    text = re.sub(r"&(?=\w+=)", " ", text)  # a URL query's "&go=" separates words ("eiffel+tower&go=Go")
     words = (w.strip("'") for w in re.findall(r"[\w'&]+", text.casefold().replace("\u2019", "'")))
     return [w for w in words if w and w not in SPOKEN_GLUE]
 
@@ -213,6 +214,17 @@ def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
         for i in files:
             add(i)
         return
+    if not web:
+        # a web lookup asked from the desktop: the page the browser lands on must show what was asked for (its
+        # address carries the query: ".../search?q=banana+bread", ".../maps/search/paris")
+        m = (re.match(r"^(?:look up|search(?: the web| online| google| bing)? for|google|bing)\s+(?P<x>.+?)"
+                      r"(?:\s+on\s+(?:the web|google|bing|wikipedia|youtube|amazon|ebay|reddit))?$", t, re.I)
+             or re.match(r"^(?:show me|find|where is|where's)\s+(?P<x>.+?)\s+on\s+(?:a |the )?map$", t, re.I)
+             or re.match(r"^(?:directions|how do i get|how to get|get me directions)\s+(?:to|for)\s+(?P<x>.+?)$", t, re.I))
+        if m:
+            out[:] = []
+            add(Intent("navigate", target=_clean(re.sub(r"^(?:the|a|an|some)\s+", "", m.group("x").strip(), flags=re.I))))
+            return
     m = re.match(r"^(?:close|quit|exit|shut down)\s+(?!" + NOT_AN_APP + r"$)(?P<x>.+?)$", t, re.I)
     if m and not web and not re.search(r"\btab\b", t, re.I):
         add(Intent("quit", target=_clean(m.group("x"))))

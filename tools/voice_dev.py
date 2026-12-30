@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shlex
 import signal
 import statistics
@@ -100,7 +101,36 @@ def mac_setup(vm, t: dict) -> None:
 
 
 def mac_check(vm, t: dict) -> bool:
+    if t.get("title_check"):
+        seen = mac_front_title(t["title_app"])
+        t["_seen"] = seen
+        return bool(re.search(t["title_check"], seen, re.I))
     return mac_sh(vm, f"D={mac_dir(t)}\n{t['check']}").returncode == 0
+
+
+def mac_front_title(app: str) -> str:
+    """"<front window title> | <address field value>" of ``app`` as tiny-grounder reads it (read-only: open brings the running app forward).
+    For apps whose Apple events an ssh shell may not send (Safari: -1743), this is the only outside view."""
+    import asyncio
+    sys.path.insert(0, str(REPO / "planner" / "src"))
+    from grounder_planner.client import GrounderClient
+
+    async def look() -> str:
+        cmd = [sys.executable, "-m", "tools.vm_mcp", "mac", "--no-lock", "--label", "t3/voice-v0 dev check"]
+        async with GrounderClient(cmd, cwd=str(REPO)) as c:
+            r = await c.call("open", {"destination": {"app": app}})
+            await asyncio.sleep(1.5)
+            r = await c.call("snapshot", {}) if r.ok else r
+            if not isinstance(r.data, dict):
+                return ""
+            from grounder_planner.assistant.session import address_value
+            surf = r.data.get("surface") or {}
+            # a browser's window title can lag its page; its address field is current
+            return f"{surf.get('title') or r.data.get('title') or ''} | {address_value(r)}"
+    try:
+        return asyncio.run(look())
+    except Exception as e:  # a failed look is a failed check
+        return f"<no title: {e}>"
 
 
 def mac_cleanup(vm, t: dict) -> None:
@@ -183,6 +213,8 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
                             "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT)
         row["wall"] = round(time.time() - started, 1)
         row["passed"] = check(vm, t)
+        if t.get("_seen"):
+            row["seen"] = t["_seen"]
     finally:
         try:
             cleanup(vm, t)
