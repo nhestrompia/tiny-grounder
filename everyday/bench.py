@@ -351,9 +351,32 @@ def wait_reachable(host: Any, minutes: float, sleep=time.sleep, check=vm_reachab
     return True
 
 
+def load_agent_map(path: str) -> dict[str, str]:
+    if not path:
+        return {}
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) and v for k, v in data.items()):
+        raise SystemExit(f"--agent-map {path}: want a JSON object of task id / platform:surface / * -> agent spec")
+    return data
+
+
+def agent_for(task: dict, default: str, agent_map: dict[str, str]) -> str:
+    """Most specific first: the task id, then "<platform>:<surface>" (mac:web, windows:desktop), then "*", then
+    --agent. Records are named after the agent spec, so agents never overwrite each other's records."""
+    for key in (task["id"], f"{task['platform']}:{task['surface']}", "*"):
+        if key in agent_map:
+            return agent_map[key]
+    if not default:
+        raise SystemExit(f"no agent for {task['id']}: pass --agent or add it (or *) to --agent-map")
+    return default
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     tasks = [t for t in load_tasks() if plat(t) == args.platform and (not args.tasks or t["id"] in args.tasks)
              and (not args.surface or t["surface"] == args.surface)]
+    agent_map = load_agent_map(args.agent_map)
+    for task in tasks:
+        agent_for(task, args.agent, agent_map)  # fail before any VM work when a task has no agent
     out_root = Path(args.out)
     out = out_root / args.platform
     out.mkdir(parents=True, exist_ok=True)
@@ -361,7 +384,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     deadline = time.time() + args.max_minutes * 60
     log = out_root / f"{args.platform}.log"
     for i, task in enumerate(tasks, 1):
-        existing = record_path(out, args.agent, task["id"])
+        agent_spec = agent_for(task, args.agent, agent_map)
+        existing = record_path(out, agent_spec, task["id"])
         if existing.exists():
             rec = json.loads(existing.read_text(encoding="utf-8"))
             if rec.get("valid", True) or not str(rec.get("invalid_reason", "")).startswith(RERUN_REASONS):
@@ -384,7 +408,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"== VM unreachable for {args.unreachable_minutes} min; stopping ({datetime.now():%H:%M})", flush=True)
             return 3
         print(f"== {datetime.now():%H:%M:%S} [{i}/{len(tasks)}] {task['id']}: {task['request']}", flush=True)
-        record = attempt_with_backoff(args.agent, task, host, out, log)
+        record = attempt_with_backoff(agent_spec, task, host, out, log)
         if record is not None:
             state = "PASS" if record.get("success") else ("INVALID" if not record.get("valid", True) else "FAIL")
             print(f"   {state} wall={record.get('wall_seconds')}s calls={record.get('tool_calls')} "
@@ -459,7 +483,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run")
-    run.add_argument("--agent", required=True, help="claude:claude-haiku-5-5 or planner:skills-e2b")
+    run.add_argument("--agent", default="", help="claude:<model>, codex:<model>, devin:<model>, planner:<config name> "
+                     "or planner:<path/to/config.toml> (anything the demo benches' resolve_agent accepts)")
+    run.add_argument("--agent-map", default="", help="JSON file mapping task id (or platform:surface, or *) to an "
+                     "agent spec, for a different agent per task; --agent is the fallback")
     run.add_argument("--platform", choices=["mac", "win"], required=True)
     run.add_argument("--out", required=True)
     run.add_argument("--tasks", nargs="*")

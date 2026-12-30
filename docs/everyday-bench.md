@@ -89,6 +89,35 @@ Commands:
 Runs are resumable (a record already written is skipped; a run whose VM setup failed before the agent started is set
 aside and run again) and every VM hold takes the shared per-VM lock with a 30 s gap.
 
+## Running another agent
+
+The runner drives the demo benches' own `execute` (`demo/macapps/bench.py`, `demo/winapps/bench.py`), so an agent is
+anything their `resolve_agent` accepts:
+
+- `claude:<model>`, `codex:<model>`, `devin:<model>`: a CLI agent with the tiny-grounder MCP tool;
+- `planner:<name>` for `planner/configs/<name>.toml`, or `planner:<path/to/config.toml>` (relative to the repo root)
+  for a config kept anywhere else. A planner config also picks the model server (`[runtime] provider` and `base_url`), so a local agent that
+  serves an OpenAI-compatible endpoint is run through a config pointing at it. When the config uses the llama-server,
+  hold `/tmp/tg-llama.lock` for the whole pass (see `runs/everyday/e2b-win.sh` for a wrapper that serves, runs and
+  releases).
+
+An arbitrary shell command is not an agent kind the demo benches dispatch; wrap it as a planner config (its model
+endpoint) or add the kind to the demo benches.
+
+A different agent per task: `--agent-map map.json`, a JSON object from a task id, a `<platform>:<surface>` key
+(`mac:desktop`, `mac:web`, `windows:desktop`, `windows:web`) or `*` to an agent spec. The most specific key wins and
+`--agent` is the fallback; a task with no agent stops the run before any VM work.
+
+    {"*": "planner:planner/configs/voice-v0.toml", "windows:web": "claude:claude-haiku-5-5"}
+    uv run --extra demo python -m everyday.bench run --agent-map map.json --platform win --out runs/everyday/voice
+
+Records are named after the agent spec, so several agents share one `--out` without overwriting each other, and
+`everyday.report --runs label=DIR` reports any of them. From Python: `everyday.bench.attempt_with_backoff(agent_spec,
+task, host, out, log)` runs one task (with `everyday.bench.load_tasks()`, `Mac()` / `Win()` hosts). Each attempt takes
+the VM lock (`/tmp/tg-macvm.lock`, `/tmp/tg-winvm.lock`) for that one task only and the runner waits 30 s after it,
+so other runners interleave between tasks. The runner stops by itself when the VM's ssh port has been closed for
+`--unreachable-minutes` (10), and `--budget` caps the summed `cost_usd` under `--out`.
+
 ## Known flaky tasks
 
 The `flaky` column of the task table has the reason per task. In short:
