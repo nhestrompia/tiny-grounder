@@ -1315,6 +1315,8 @@ class VoiceSession(SkillsSession):
                     rep.evidence = f"found and selected {hits[0].get('text')!r}"
                     self.mark_verified("find_and_select", {"item": name}, rep.evidence)
                     return
+                rep.error = f"found {hits[0].get('text')!r} but could not select it"
+                return  # the same select on an unchanged screen fails the same way
         rep.error = f"the search found no {name!r}"
 
     async def do_open_item(self, step: Step, rep: StepReport) -> None:
