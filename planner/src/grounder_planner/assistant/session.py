@@ -76,6 +76,8 @@ def active_title(receipt: Receipt | None) -> str:
     return str(surf.get("title") or post.get("title") or data.get("title") or "")
 
 
+SHELL_WINDOW = re.compile(r"(?i)\b(?:powershell|command prompt|cmd\.exe|terminal|iterm|windows terminal|bash|zsh)\b")
+
 CONTAINER_LABELS = {"sidebar", "toolbar", "content", "window", "search", "main", "navigation", "scroll area", "group"}
 
 
@@ -583,9 +585,15 @@ class VoiceSession(SkillsSession):
             addr = self.address_bar_ref()
         if addr is not None:
             # by ref: a ref names its surface, so the keys reach the browser even when other surfaces are open
-            receipt = await self.act({"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
+            # focus first: submit's Enter goes to the focused window, which may be another app
+            receipt = await self.act({"op": "focus", "ref": addr},
+                                     {"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
             if receipt is None or not receipt.ok:
                 addr = None
+        if addr is None and SHELL_WINDOW.search(clean_title(active_title(self._last_receipt))):
+            # never type keys without a target while a terminal has focus: they would run as commands
+            self.trace.write("voice_refused_keys", reason="a terminal window has focus")
+            return before
         if addr is None:
             receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
                                      {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"})

@@ -432,3 +432,23 @@ def test_go_to_never_acts_on_a_partial_match(monkeypatch) -> None:
     rep = vs.StepReport({})
     asyncio.run(s.do_go_to(vs.Step("go_to", {"place": "battery"}), rep))
     assert clicks == ["Energy"] and rep.path == "model_pick" and rep.verified
+
+
+def test_no_keyless_keys_while_a_terminal_has_focus(monkeypatch) -> None:
+    s = make_session()
+    s._last_receipt = SimpleNamespace(data={"windows": [
+        {"title": "Administrator: Windows PowerShell (x86)", "active": True, "surface": "u01"}]}, text="", surface="u01")
+    sent: list = []
+
+    async def fake_act(*steps):
+        sent.append(steps)
+        return None
+
+    async def fake_snap(**k):
+        return None
+
+    monkeypatch.setattr(s, "act", fake_act)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    monkeypatch.setattr(s, "address_bar_ref", lambda: None)
+    asyncio.run(s.navigate("example.org"))
+    assert sent == []
