@@ -22,6 +22,7 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -78,6 +79,10 @@ def active_title(receipt: Receipt | None) -> str:
 
 
 SHELL_WINDOW = re.compile(r"(?i)\b(?:powershell|command prompt|cmd\.exe|terminal|iterm|windows terminal|bash|zsh)\b")
+
+ALIASES: dict[str, dict[str, dict[str, list[str]]]] = {
+    k: v for k, v in json.loads((Path(__file__).parent.parent / "skills" / "library" / "aliases.json").read_text(
+        encoding="utf-8")).items() if not k.startswith("_")}
 
 CONTAINER_LABELS = {"sidebar", "toolbar", "content", "window", "search", "main", "navigation", "scroll area", "group"}
 
@@ -148,7 +153,8 @@ class VoiceSession(SkillsSession):
         self.consent_looked = False
         self.step_memories: list[tuple] = []  # model picks, stored only once the request's postcondition holds
         self.ask: str = ""  # a question for the user when no candidate fits
-        self.last_pick: tuple[str, str] | None = None
+        self.current_app: str = ""
+        self.used_aliases: dict[str, list[str]] = {}
         self.model_calls = 0
         self.request = ""
         self.compiled_path = ""
@@ -264,6 +270,8 @@ class VoiceSession(SkillsSession):
         assert self.result is not None
         await self._run_skill(skill, args, self.result)
         res = self.history[-1]
+        if name == "open_app" and res.ok and args.get("app"):
+            self.current_app = str(args["app"])
         for _ in range(2 if name == "open_app" else 0):
             # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
             if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
@@ -326,6 +334,46 @@ class VoiceSession(SkillsSession):
                 self.rejected.append(f"finish refused: {why}.")
                 return "refused"
         return await super()._finish(args, result)
+
+    async def facts(self, intents: Any) -> Any:  # type: ignore[override]
+        f = await super().facts(intents)
+        f.aliases = dict(self.used_aliases)
+        return f
+
+    CONFIRM = re.compile(r"(?i)^(?:yes|yeah|yep|yup|correct|right|that's (?:it|right|the one)|that one|sure|ok(?:ay)?)"
+                         r"(?:[, ]+(?:please|that one|do it))?$")
+
+    async def answer_ask(self, result: SessionResult, pending: dict[str, Any]) -> SessionResult:
+        """The user confirmed the suggested control of the last question ("Did you mean 'Energy'?" -> "yes"): act on
+        it, then check the ORIGINAL request's postcondition with that alias. Only when it holds is the alias learned
+        (phrase -> label, in that app); otherwise nothing is stored and the run says so."""
+        labels = pending.get("labels") or []
+        if len(labels) != 1:
+            await self._send_done({"blocked": "Which one do you mean? Say its name."}, result)
+            result.outcome = "done"
+            return result
+        label, phrase, app = labels[0], str(pending.get("phrase") or ""), str(pending.get("app") or "")
+        self.trace.write("voice_ask_confirmed", phrase=phrase, label=label, app=app, request=pending.get("request"))
+        if app:
+            await self.skill("open_app", {"app": app, "window": None})
+        step = Step("go_to", {"place": label}, "confirm")
+        rep = StepReport(step.record())
+        await self.resolve_or_pick(rep, step, "click", {"target": label}, "target")
+        rep.path = "confirmed"
+        self.reports.append(rep)
+        intents = self._goal_intents(goal_core("Goal: " + str(pending.get("request") or "")))
+        problems = unmet(intents, Facts(steps=list(self.history), aliases={phrase: [label]})) if rep.verified else ["the click did not verify"]
+        assert self.memory is not None
+        self.memory.set_pending_ask(None)
+        if problems:
+            self.trace.write("voice_alias_rejected", phrase=phrase, label=label, problems=problems)
+            await self._send_done({"blocked": "; ".join(problems)[:300]}, result)
+        else:
+            ident = self.memory.remember_alias(app, phrase, label, str(pending.get("request") or ""))
+            self.trace.write("voice_alias_learned", phrase=phrase, label=label, app=app, id=ident)
+            await self._send_done({"completed": True}, result)
+        result.outcome = "done"
+        return result
 
     def mark_verified(self, name: str, args: dict[str, Any], evidence: str, texts: list[str] | None = None) -> None:
         """A macro step that verified counts like a verified skill for the finish rule."""
@@ -493,17 +541,97 @@ class VoiceSession(SkillsSession):
                     self.settle(rep, res, "rule")
                     return res
         if not res.ok and (res.error.startswith(("not_found", "ambiguous")) or "not found" in res.error):
-            cands = await self.candidates(want)
-            pick = await self.model_pick(step, want, cands)
-            if pick:
-                res = await self.skill(name, {**args, label_key: pick})
-                self.settle(rep, res, "model_pick")
-                if res.ok and res.verified and self.memory is not None and self.settings.learn:
-                    ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
-                    self.step_memories.append((sig, step.type, want, {"label": pick, "role": ctl.get("role")}, "model_pick"))
+            label, path = await self.choose(step, want)
+            if label:
+                res = await self.skill(name, {**args, label_key: label})
+                self.settle(rep, res, path)
                 return res
         self.settle(rep, res, "skill" if name not in ("click", "toggle") else "rule")
         return res
+
+    def expansions(self, phrase: str) -> list[str]:
+        """The phrase and the labels the alias skill (and, with learning on, confirmed asks) give it in this app."""
+        os_key = "windows" if self.platform_key() == "windows" else "macos"
+        table = ALIASES.get(os_key, {})
+        app = norm_label(self.current_app or "")
+        rows = dict(table.get(app, {})) if app in table else {k: v for t in table.values() for k, v in t.items()}
+        if self.memory is not None and self.settings.learn:
+            for e in self.memory.aliases(app):
+                rows.setdefault(e["phrase"], [])
+                rows[e["phrase"]] = [e["label"], *[x for x in rows[e["phrase"]] if x != e["label"]]]
+        key = _place_key(phrase)
+        out = [phrase]
+        for k, labels in rows.items():
+            if _place_key(k) == key or re.search(r"\b" + re.escape(_place_key(k)) + r"\b", key):
+                out += [lab for lab in labels if lab not in out]
+                self.used_aliases[k] = list(labels)
+        if len(out) > 1:
+            self.trace.write("voice_alias", phrase=phrase, app=app, expansions=out[1:])
+        return out
+
+    async def scroll_more(self, seen: set[str]) -> list[dict[str, Any]]:
+        """A virtualized list or sidebar shows only its visible rows: scroll it and read again, until no new label
+        appears (bounded: the list's own scroll range, at most 6 pages)."""
+        r = self._last_receipt
+        side = next((e for e in elements_of(r) if norm_label(elem_label(e)) in ("sidebar", "source list") and e.get("ref")),
+                    None) if r is not None else None
+        if side is None:
+            return []
+        new: list[dict[str, Any]] = []
+        for _ in range(6):
+            got = await self.act({"op": "scroll", "ref": side["ref"], "direction": "down", "pages": 1})
+            if got is None or not got.ok:
+                break
+            snap = await self.snap(budget=6000)
+            fresh = [e for e in elements_of(snap) if elem_label(e).strip() and norm_label(elem_label(e)) not in seen]
+            if not fresh:
+                break
+            seen.update(norm_label(elem_label(e)) for e in fresh)
+            new += fresh
+            side = next((e for e in elements_of(snap) if norm_label(elem_label(e)) in ("sidebar", "source list")
+                         and e.get("ref")), side)
+        self.trace.write("voice_scroll_list", new=len(new))
+        return new
+
+    async def choose(self, step: Step, want: str, places: bool = False) -> tuple[str | None, str]:
+        """The control a step names, by word match on the step's words plus their alias expansions (one unique
+        label acts). No match after scrolling the list: ask. The model only suggests a label inside the question."""
+        exps = self.expansions(want)
+        cands = await self.candidates(want)
+        if places:
+            cands = [e for e in cands if is_place_candidate(e)]
+
+        def matches(es: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            out = []
+            for e in es:
+                lab = elem_label(e).strip()
+                for x in exps:
+                    if lab and same_place(lab, x):
+                        out.append((lab, "rule" if x == want else "alias"))
+                        break
+            return list(dict.fromkeys(out))
+
+        hit = matches(cands)
+        if not hit:
+            more = await self.scroll_more({norm_label(elem_label(e)) for e in cands})
+            cands += [e for e in more if not places or is_place_candidate(e)]
+            hit = matches(cands)
+        labels = list(dict.fromkeys(h[0] for h in hit))
+        if len(labels) == 1:
+            return labels[0], hit[0][1]
+        suggestion = await self.model_pick(step, want, cands) if not labels else None
+        choices = labels or ([suggestion] if suggestion else [])
+        if len(choices) == 1:
+            self.ask = f"I can't find {want!r} here. Did you mean {choices[0]!r}?"
+        elif choices:
+            self.ask = f"Which one do you mean: {' or '.join(repr(c) for c in choices[:3])}?"
+        else:
+            self.ask = f"I can't find {want!r} here. Which one do you mean?"
+        if self.memory is not None and self.settings.learn:
+            self.memory.set_pending_ask({"request": self.request, "phrase": want, "labels": choices[:3],
+                                         "app": self.current_app, "step": step.record()})
+        self.trace.write("voice_ask_pending", phrase=want, suggestions=choices[:3], app=self.current_app)
+        return None, "ask"
 
     async def candidates(self, want: str) -> list[dict[str, Any]]:
         """Candidate controls: find() on the step's words first, then the current snapshot."""
@@ -643,9 +771,8 @@ class VoiceSession(SkillsSession):
             if site and step.args.get("intent") not in ("weather", "convert"):
                 res = await self.skill("click", {"target": site})
                 if not res.ok:
-                    cands = await self.candidates(site)
-                    pick = await self.model_pick(step, site, cands)
-                    res = await self.skill("click", {"target": pick}) if pick else res
+                    label, _ = await self.choose(step, site)
+                    res = await self.skill("click", {"target": label}) if label else res
                 if res.ok and step.args.get("site_query"):
                     await asyncio.sleep(2.0)
                     await self.skill("type_into", {"target": "Search", "text": step.args["site_query"], "replace": True,
@@ -737,9 +864,8 @@ class VoiceSession(SkillsSession):
             res = await self.skill("open_app", {"app": self.browser_app(), "window": place})
             self.settle(rep, res, "rule")
             return
-        # a place is a control whose label IS the place (normalised): "screen" is not "Lock Screen" and "battery" is
-        # not a row that mentions battery. An exact label acts by rule; otherwise the model picks among the
-        # on-screen controls (or a learned recipe answers), and nothing is clicked on a partial match
+        # a place is a control whose label IS the place, or one the alias table names for it: "screen" is not
+        # "Lock Screen". A word match acts; anything else asks (the model only suggests inside the question)
         if self.memory is not None and self.settings.learn:
             hit = self.memory.lookup_step(self.signature(), step.type, place)
             label = ((hit or {}).get("control") or {}).get("label")
@@ -749,22 +875,13 @@ class VoiceSession(SkillsSession):
                 if res.ok and res.verified:
                     self.settle(rep, res, "memory")
                     return
-        cands = [e for e in await self.candidates(place) if is_place_candidate(e)]
-        exact = list(dict.fromkeys(elem_label(e).strip() for e in cands if same_place(elem_label(e), place)))
-        if len(exact) == 1:
-            await self.resolve_or_pick(rep, step, "click", {"target": exact[0]}, "target")
+        label, path = await self.choose(step, place, places=True)
+        if not label:
+            rep.path, rep.error = "ask", f"no control here is {place!r}"
             return
-        pick = await self.model_pick(step, place, cands)
-        if not pick:
-            rep.path, rep.error = "model_pick", f"no control here is {place!r}"
-            self.ask = f"I can't find {place!r} here. Which one do you mean?"
-            return
-        res = await self.skill("click", {"target": pick})
-        self.settle(rep, res, "model_pick")
-        self.last_pick = (place, pick)
-        if res.ok and res.verified and self.memory is not None and self.settings.learn:
-            ctl = next((e for e in cands if elem_label(e).strip() == pick), {})
-            self.step_memories.append((self.signature(), step.type, place, {"label": pick, "role": ctl.get("role")}, "model_pick"))
+        await self.resolve_or_pick(rep, step, "click", {"target": label}, "target")
+        if rep.path == "rule" and path == "alias":
+            rep.path = "alias"
 
     async def do_quit(self, step: Step, rep: StepReport) -> None:
         """Quit the app (not just its window): its quit shortcut by ref, then its surface must be gone. A save prompt
@@ -956,6 +1073,11 @@ class VoiceSession(SkillsSession):
             await self.snap()
             result.auto_calls += 1
             compiled = None
+            pending = self.memory.pending_ask() if self.memory is not None and self.settings.learn else None
+            if pending and self.CONFIRM.match(self.request.strip()):
+                return await self.answer_ask(result, pending)
+            if pending:
+                self.memory.set_pending_ask(None)  # a new request: the open question lapses
             if self.memory is not None and self.settings.learn:
                 got = self.memory.lookup_request(self.request)
                 if got is not None:
@@ -993,15 +1115,6 @@ class VoiceSession(SkillsSession):
                 self.learn(steps, True)
                 return result
             self.learn(steps, False)
-            if self.last_pick and any("is not shown" in r for r in self.rejected):
-                # the model's pick is a guess the screen cannot confirm (a synonym, or the wrong pane): ask
-                place, pick = self.last_pick
-                question = f"I opened {pick!r}. Is that the {place} you meant?"
-                self.trace.write("voice_ask", question=question)
-                result.handback = question
-                await self._send_done({"blocked": question}, result)
-                result.outcome = "done"
-                return result
             return await self.hand_over(result, "the finish rule refused: " + "; ".join(self.rejected))
         finally:
             result = self.result or result

@@ -202,7 +202,7 @@ class Res(SimpleNamespace):
     pass
 
 
-def test_resolve_or_pick_runs_the_skill_again_on_the_pick(monkeypatch) -> None:
+def test_the_model_only_suggests_inside_the_question(monkeypatch) -> None:
     s = make_session(FakeProvider([json.dumps({"pick": "Personalization"})]))
     calls: list[tuple[str, dict]] = []
 
@@ -227,8 +227,8 @@ def test_resolve_or_pick_runs_the_skill_again_on_the_pick(monkeypatch) -> None:
     monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
     rep = vs.StepReport({})
     asyncio.run(s.resolve_or_pick(rep, vs.Step("click", {"target": "look and feel"}), "click", {"target": "look and feel"}, "target"))
-    assert calls[-1] == ("click", {"target": "Personalization"})
-    assert rep.path == "model_pick" and rep.verified
+    assert all(args["target"] == "look and feel" for _, args in calls)  # the suggestion is never clicked
+    assert not rep.verified and s.ask == "I can't find 'look and feel' here. Did you mean 'Personalization'?"
 
 
 def test_ambiguous_without_a_pick_stops_the_step(monkeypatch) -> None:
@@ -404,12 +404,13 @@ def test_same_place_is_exact_after_normalising() -> None:
     assert not vs.is_place_candidate({"role": "other", "label": "Sidebar"})
 
 
-def test_go_to_never_acts_on_a_partial_match(monkeypatch) -> None:
-    s = make_session(FakeProvider([json.dumps({"pick": "Energy"})]))
+def test_go_to_acts_on_an_alias_label_without_the_model(monkeypatch) -> None:
+    s = make_session(FakeProvider([]))  # any model call would fail: none may happen
+    s.platform, s.desktop_os, s.current_app = "desktop", "windows", "Settings"
     clicks: list = []
 
     async def fake_candidates(want):
-        return [{"ref": "1", "role": "other", "label": "Lock Screen"}, {"ref": "2", "role": "other", "label": "Energy"},
+        return [{"ref": "1", "role": "other", "label": "Lock screen"}, {"ref": "2", "role": "other", "label": "Power & battery"},
                 {"ref": "3", "role": "other", "label": "Sidebar"}]
 
     async def fake_skill(name, args):
@@ -420,9 +421,71 @@ def test_go_to_never_acts_on_a_partial_match(monkeypatch) -> None:
     monkeypatch.setattr(s, "skill", fake_skill)
     rep = vs.StepReport({})
     asyncio.run(s.do_go_to(vs.Step("go_to", {"place": "battery"}), rep))
-    assert clicks == ["Energy"] and rep.path == "model_pick" and rep.verified
+    assert clicks == ["Power & battery"] and rep.path == "alias" and rep.verified and s.model_calls == 0
+    assert s.used_aliases["battery"][0] == "Power & battery"
 
 
+def test_go_to_asks_instead_of_a_partial_match(monkeypatch) -> None:
+    s = make_session(FakeProvider([json.dumps({"pick": "none"})]))
+    clicks: list = []
+
+    async def fake_candidates(want):
+        return [{"ref": "1", "role": "other", "label": "Lock Screen"}, {"ref": "2", "role": "other", "label": "Screen Time"}]
+
+    async def fake_skill(name, args):
+        clicks.append(args["target"])
+        return Res(ok=True, verified=True, error="", evidence="clicked")
+
+    monkeypatch.setattr(s, "candidates", fake_candidates)
+    monkeypatch.setattr(s, "skill", fake_skill)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_go_to(vs.Step("go_to", {"place": "night light"}), rep))
+    assert clicks == [] and not rep.verified and s.ask.startswith("I can't find 'night light' here")
+
+
+def test_a_confirmed_ask_is_learned_only_when_the_postcondition_holds(tmp_path, monkeypatch) -> None:
+    from grounder_planner.assistant.memory import RecipeStore
+    s = make_session()
+    s.memory = RecipeStore(tmp_path / "r.jsonl")
+    s.settings.learn = True
+    sent: list = []
+
+    async def fake_skill(name, args):
+        r = _r(name, dict(args), "clicked")
+        s.history.append(r)
+        return r
+
+    async def fake_settled(name, args, tries=3):
+        return await fake_skill(name, args)
+
+    async def fake_done(payload, result):
+        sent.append(payload)
+        return "done"
+
+    monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "skill_settled", fake_settled)
+    monkeypatch.setattr(s, "_send_done", fake_done)
+    pending = {"request": "open the juice settings", "phrase": "juice", "labels": ["Energy"], "app": "System Settings"}
+    asyncio.run(s.answer_ask(s.result, pending))
+    assert sent == [{"completed": True}]
+    assert [(e["phrase"], e["label"]) for e in s.memory.aliases("System Settings")] == [("juice", "Energy")]
+    # a confirmation whose landed control does not satisfy the request stores nothing
+    s2 = make_session()
+    s2.memory = RecipeStore(tmp_path / "r2.jsonl")
+    s2.settings.learn = True
+    monkeypatch.setattr(s2, "skill", lambda name, args: fake_skill(name, args))
+    monkeypatch.setattr(s2, "_send_done", fake_done)
+
+    async def unverified(rep, step, name, args, key, kind="any"):
+        rep.verified = False
+
+    monkeypatch.setattr(s2, "resolve_or_pick", unverified)
+    asyncio.run(s2.answer_ask(s2.result, pending))
+    assert s2.memory.aliases("System Settings") == []
+
+
+def test_the_alias_skill_is_data_and_generic() -> None:
+    assert "battery" in vs.ALIASES["macos"]["system settings"] and "battery" in vs.ALIASES["windows"]["settings"]
 def test_no_keyless_keys_while_a_terminal_has_focus(monkeypatch) -> None:
     s = make_session()
     s._last_receipt = SimpleNamespace(data={"windows": [
@@ -479,3 +542,25 @@ def test_spoken_postcondition_answer_must_come_from_the_asked_item() -> None:
 def test_skills_planner_intents_are_unchanged_by_the_spoken_shapes() -> None:
     from grounder_planner.skills.intents import goal_intents
     assert goal_intents("quit the calculator") == [] and goal_intents("open my travel checklist")[0].target == ""
+
+
+def test_scroll_more_pages_a_virtualized_sidebar_until_nothing_new(monkeypatch) -> None:
+    s = make_session()
+    side = {"ref": "ax-s:r1:n1", "label": "Sidebar", "role": "outline"}
+    pages = [[side, {"ref": "ax-s:r2:n2", "label": "Wi-Fi"}, {"ref": "ax-s:r2:n9", "label": "Users & Groups"}],
+             [side, {"ref": "ax-s:r3:n9", "label": "Users & Groups"}]]
+    s._last_receipt = SimpleNamespace(payload={"elements": [side, {"ref": "ax-s:r1:n2", "label": "Wi-Fi"}]})
+    acts: list = []
+
+    async def fake_act(action):
+        acts.append(action)
+        return SimpleNamespace(ok=True)
+
+    async def fake_snap(**args):
+        return SimpleNamespace(payload={"elements": pages.pop(0)})
+
+    monkeypatch.setattr(s, "act", fake_act)
+    monkeypatch.setattr(s, "snap", fake_snap)
+    new = asyncio.run(s.scroll_more({"sidebar", "wi-fi"}))
+    assert [e["label"] for e in new] == ["Users & Groups"]
+    assert len(acts) == 2 and all(a["op"] == "scroll" and a["ref"] == side["ref"] for a in acts)

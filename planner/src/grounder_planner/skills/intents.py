@@ -45,6 +45,7 @@ class Facts:
     web: bool = False
     screen: list[str] | None = None  # the texts a fresh snapshot at finish shows (None: not taken)
     dialog_open: bool | None = None  # that snapshot shows a dialog waiting for OK or Cancel
+    aliases: dict[str, list[str]] = field(default_factory=dict)  # spoken phrase -> the labels it names (voice only)
 
 
 def _clean(s: str) -> str:
@@ -176,7 +177,19 @@ def _shown(target: str, facts: Facts, names: Iterable[str] | None = None) -> boo
     seen = " ".join(" ".join(str(v) for v in r.args.values()) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
                     for r in facts.steps if r.ok and r.verified is True and (names is None or r.skill in names))
     have = set(_words(seen)) | {w.rstrip("s") for w in _words(seen)}
-    return bool(want) and all(w in have or w.rstrip("s") in have for w in want)
+    if not want:
+        return False
+    if all(w in have or w.rstrip("s") in have for w in want):
+        return True
+    # a phrase the alias table (or a confirmed ask) maps to a label: that label shown stands for the phrase
+    for phrase, labels in facts.aliases.items():
+        pw = _words(phrase)
+        if pw and all(w in want for w in pw):
+            rest = [w for w in want if w not in pw]
+            if all(w in have or w.rstrip("s") in have for w in rest) and any(
+                    _words(lab) and all(w in have for w in _words(lab)) for lab in labels):
+                return True
+    return False
 
 
 def _verified(facts: Facts, names: Iterable[str]) -> list[Any]:

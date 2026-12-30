@@ -138,6 +138,36 @@ class RecipeStore:
         }
         self.save()
 
+    # ------------------------------------------------------------------ aliases (confirmed asks)
+
+    def remember_alias(self, app: str, phrase: str, label: str, request: str = "") -> str | None:
+        """A spoken phrase the user confirmed means ``label`` in ``app`` ("battery" -> "Energy"). Stored only after the
+        request's postcondition passed on the landed control; demoted and deleted like any entry (``hit``)."""
+        if SECURE.search(phrase) or SECURE.search(label):
+            return None
+        key = f"{norm(app)}|{norm(phrase)}"
+        ident = entry_id("alias", key)
+        old = self.entries.get(ident)
+        self.entries[ident] = {"id": ident, "kind": "alias", "key": key, "app": norm(app), "phrase": norm(phrase),
+                               "label": label, "updated": time.time(), "path": "confirmed",
+                               "confidence": min(1.0, (old or {}).get("confidence", 0.6) + 0.1) if old else 0.7,
+                               "failures": 0}
+        self.save()
+        return ident
+
+    def aliases(self, app: str) -> list[dict[str, Any]]:
+        return [e for e in self.all() if e["kind"] == "alias" and e.get("app") == norm(app)]
+
+    def set_pending_ask(self, ask: dict[str, Any] | None) -> None:
+        """The one open question ("Did you mean Energy?"): kept until the next request answers it."""
+        self.entries.pop("pending-ask", None)
+        if ask:
+            self.entries["pending-ask"] = {"id": "pending-ask", "kind": "pending", "key": "pending-ask", "updated": time.time(), "confidence": 1.0, "failures": 0, **ask}
+        self.save()
+
+    def pending_ask(self) -> dict[str, Any] | None:
+        return self.entries.get("pending-ask")
+
     # ------------------------------------------------------------------ request memory
 
     def lookup_request(self, request: str) -> tuple[dict[str, Any], list[Step]] | None:

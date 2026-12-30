@@ -1,0 +1,36 @@
+{
+  "_about": "Spoken words -> the labels an app or OS actually shows. A skill file (data, not code), read by the voice step executor: lexical matching runs on the request's words plus these expansions. Seeded from generic macOS 15-26 System Settings and Windows 11 Settings vocabulary (the section names Apple and Microsoft publish), written from general knowledge; nothing here was taken from benchmark tasks. Learned aliases (confirmed asks) live in the user's local recipe store, never in this file.",
+  "macos": {
+    "system settings": {
+      "battery": ["Battery", "Energy"], "power": ["Battery", "Energy"], "energy saver": ["Energy"],
+      "wifi": ["Wi‐Fi", "Wi-Fi"], "wireless": ["Wi‐Fi", "Wi-Fi"], "internet": ["Network", "Wi‐Fi"],
+      "voice assistant": ["Siri", "Apple Intelligence & Siri"], "assistant": ["Siri", "Apple Intelligence & Siri"],
+      "background": ["Wallpaper"], "desktop picture": ["Wallpaper"],
+      "search": ["Spotlight"], "users": ["Users & Groups"], "accounts": ["Users & Groups", "Internet Accounts"],
+      "privacy": ["Privacy & Security"], "security": ["Privacy & Security"],
+      "screen": ["Displays"], "display": ["Displays"], "monitor": ["Displays"], "resolution": ["Displays"],
+      "dock": ["Desktop & Dock"], "volume": ["Sound"], "audio": ["Sound"], "speakers": ["Sound"],
+      "do not disturb": ["Focus"], "updates": ["Software Update"], "update": ["Software Update"],
+      "passwords": ["Passwords", "AutoFill & Passwords"], "printer": ["Printers & Scanners"],
+      "time": ["Date & Time"], "date": ["Date & Time"], "clock": ["Date & Time"], "language": ["Language & Region"],
+      "dark mode": ["Appearance"], "theme": ["Appearance"], "trackpad": ["Trackpad"], "mouse": ["Mouse"]
+    }
+  },
+  "windows": {
+    "settings": {
+      "battery": ["Power & battery", "Power"], "power": ["Power & battery", "Power"],
+      "wifi": ["Wi-Fi", "Network & internet"], "wireless": ["Wi-Fi", "Network & internet"], "internet": ["Network & internet"],
+      "bluetooth": ["Bluetooth & devices"], "devices": ["Bluetooth & devices"], "mouse": ["Mouse", "Bluetooth & devices"],
+      "keyboard": ["Typing", "Bluetooth & devices"], "printer": ["Printers & scanners", "Bluetooth & devices"],
+      "background": ["Background", "Personalization"], "wallpaper": ["Background", "Personalization"],
+      "theme": ["Themes", "Personalization"], "colors": ["Colors", "Personalization"], "dark mode": ["Colors", "Personalization"],
+      "taskbar": ["Taskbar", "Personalization"], "users": ["Accounts", "Other users"], "accounts": ["Accounts"],
+      "privacy": ["Privacy & security"], "security": ["Privacy & security", "Windows Security"],
+      "screen": ["Display"], "display": ["Display"], "monitor": ["Display"], "resolution": ["Display"],
+      "volume": ["Sound"], "audio": ["Sound"], "speakers": ["Sound"], "do not disturb": ["Notifications"],
+      "updates": ["Windows Update"], "update": ["Windows Update"], "time": ["Time & language", "Date & time"],
+      "date": ["Date & time", "Time & language"], "clock": ["Date & time"], "language": ["Language & region", "Time & language"],
+      "apps": ["Apps", "Installed apps"], "storage": ["Storage"], "games": ["Gaming"]
+    }
+  }
+}
