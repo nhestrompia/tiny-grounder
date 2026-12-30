@@ -67,6 +67,10 @@ def test_pinned_configs_load(tmp_path):
         if cfg.runtime.provider == "claude-cli":  # a reference arm through the Claude Code CLI: no local weights
             assert cfg.planner.arm in ("plain", "compact") and cfg.model.repo.startswith("claude-")
             continue
+        if cfg.runtime.provider == "openai-vlm":  # CUA mode: an MLX conversion of a pinned HF commit, served locally
+            assert cfg.planner.mode == "cua" and cfg.planner.cua_family and cfg.model.path
+            assert cfg.model.repo and len(cfg.model.revision) == 40 and cfg.runtime.base_url.startswith("http://127.0.0.1")
+            continue
         assert cfg.model.repo and len(cfg.model.revision) == 40 and cfg.model.file.endswith(".gguf")
         assert cfg.runtime.llama_cpp_build and cfg.planner.thinking is False and cfg.tool_commit
         assert cfg.record()["model"]["resolved_path"].endswith(cfg.model.file)

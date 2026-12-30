@@ -391,6 +391,11 @@ tell application "Notes"
 end tell''', timeout=15)
 
 
+# The first Notes Apple event also launches the application on a cold guest.
+# Only setup gets the longer wait. Agent and checker timeouts stay unchanged.
+NOTES_SETUP_TIMEOUT = 40
+
+
 def note_delete(name: str) -> None:
     osascript(f'''
 tell application "Notes"
@@ -401,7 +406,7 @@ tell application "Notes"
   end repeat
   if exists note {quote_script(name)} then error "benchmark note could not be deleted"
  end tell
-end tell''', timeout=15)
+end tell''', timeout=NOTES_SETUP_TIMEOUT)
     note_delete_recently_deleted(name)
 
 
@@ -586,6 +591,11 @@ def reminder_create_list(list_name: str) -> None:
     reminders_osascript(f'tell application "Reminders" to make new list with properties {{name:{quote_script(list_name)}}}', timeout=8, check=True)
 
 
+# The first Calendar Apple events wait for the calendar store on a cold guest.
+# Only setup gets the longer wait. Agent and checker timeouts stay unchanged.
+CALENDAR_SETUP_TIMEOUT = 40
+
+
 def calendar_delete_events(calendar_name: str) -> None:
     osascript(f'''
 tell application "Calendar"
@@ -599,7 +609,7 @@ tell application "Calendar"
   end tell
   save
  end if
-end tell''', timeout=10)
+end tell''', timeout=CALENDAR_SETUP_TIMEOUT)
 
 
 def calendar_clear_ui_selection() -> None:
@@ -633,7 +643,7 @@ def calendar_ensure(calendar_name: str) -> None:
     osascript(f'''
 tell application "Calendar"
  if not (exists calendar {quote_script(calendar_name)}) then make new calendar with properties {{name:{quote_script(calendar_name)}}}
-end tell''', timeout=8, check=True)
+end tell''', timeout=CALENDAR_SETUP_TIMEOUT, check=True)
 
 
 def calendar_db() -> Path:
@@ -1477,7 +1487,7 @@ tell application "Notes"
    end if
   end repeat
  end repeat
-end tell''', timeout=15)
+end tell''', timeout=NOTES_SETUP_TIMEOUT)
 
 
 def reminder_create(list_name: str, reminder_name: str) -> None:
@@ -2344,7 +2354,14 @@ def ui_ready(task: dict) -> tuple[bool, str]:
         name = task_app_name(raw_name)
         inspection_name = ax_app_name(name)
         error: Exception | None = None
-        for _attempt in range(6):
+        # System Settings can take ~30s to expose its first AX window on a cold VM.
+        # This is fixture setup, before the agent launches or its timer starts.
+        # Stop scheduling retries at the deadline. The final in-flight probe
+        # has its own subprocess timeouts and can finish later.
+        deadline = time.monotonic() + 40 if name == "System Settings" else None
+        for attempt in range(80 if deadline is not None else 6):
+            if attempt and deadline is not None and time.monotonic() >= deadline:
+                break
             try:
                 osascript(f'tell application {quote_script(name)} to activate', timeout=2)
             except (subprocess.TimeoutExpired, RuntimeError):

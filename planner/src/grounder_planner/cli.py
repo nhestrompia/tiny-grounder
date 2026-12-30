@@ -27,7 +27,7 @@ from .config import RunConfig, load_config, server_command
 from .providers.llamacpp import LlamaCppProvider, llama_server_argv, llama_server_version, wait_healthy
 from .compact import CompactSession
 from .session import Limits, PlannerSession, RssSampler, Trace
-from .platforms import split_platform
+from .platforms import detect_desktop_os, split_platform
 
 
 def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
@@ -43,6 +43,11 @@ def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
         from .providers.scripted import ScriptedProvider
 
         return ScriptedProvider(cfg.runtime.provider.partition(":")[2] or "correct")
+    if cfg.runtime.provider == "openai-vlm":
+        from .providers.openai_vlm import OpenAIVlmProvider
+
+        return OpenAIVlmProvider(base_url or cfg.runtime.base_url, cfg.sampling.temperature, cfg.sampling.max_tokens,
+                                 think_budget=cfg.planner.cua_think_budget if cfg.planner.cua_think_budget >= 0 else None)
     if cfg.runtime.provider != "llamacpp":
         raise ValueError(f"unsupported provider {cfg.runtime.provider!r}")
     s = cfg.sampling
@@ -94,8 +99,22 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            arm = args.arm or ("cascade" if cfg.planner.mode == "cascade" else cfg.planner.arm)
-            if arm == "cascade":
+            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills", "cua") else cfg.planner.arm)
+            if arm == "cua":
+                from .cua.session import CuaSession
+
+                session = CuaSession(client, provider, args.goal, platform, limits, trace,
+                                     family=cfg.planner.cua_family,
+                                     desktop_os=desktop_os or detect_desktop_os(client.instructions, client.tools.values()),
+                                     grounded=cfg.planner.cua_grounded, max_side=cfg.planner.cua_max_side,
+                                     max_elements=cfg.planner.cua_max_elements, canvas=cfg.planner.cua_canvas)
+            elif arm == "skills":
+                from .skills_session import SkillsSession
+
+                session = SkillsSession(client, provider, args.goal, platform, limits, trace,
+                                        include_instructions=cfg.planner.include_server_instructions,
+                                        desktop_os=desktop_os, max_elements=cfg.planner.max_elements)
+            elif arm == "cascade":
                 from .cascade import CascadeSession, CascadeSettings, build_scorers
 
                 verifier, router = build_scorers(cfg)
@@ -195,7 +214,11 @@ def planner_arm(args: argparse.Namespace, cfg: RunConfig | None) -> str:
     """--arm overrides the config's planner.arm; scripted agents and config-less runs use the plain arm."""
     if getattr(args, "agent", ""):
         return "plain"  # the scripted conversation policies emit MCP tool calls
-    return getattr(args, "arm", "") or (cfg.planner.arm if cfg else "plain")
+    if getattr(args, "arm", ""):
+        return args.arm
+    if cfg is None:
+        return "plain"
+    return "skills" if cfg.planner.mode == "skills" else cfg.planner.arm
 
 
 async def converse_session(args: argparse.Namespace) -> dict[str, Any]:
@@ -339,14 +362,14 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
-    run.add_argument("--arm", choices=("plain", "compact", "cascade"), default="", help="override planner.arm / planner.mode")
+    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills", "cua"), default="", help="override planner.arm / planner.mode")
     run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     conv = sub.add_parser("converse", help="run a multi-turn session spec (utterances and timing hooks)")
     conv.add_argument("--session", required=True, help="session spec JSON")
     conv.add_argument("--config", default="", help="planner config TOML (model runs)")
     conv.add_argument("--agent", default="", help="scripted:<policy> instead of a model")
-    conv.add_argument("--arm", choices=("plain", "compact"), default="", help="override planner.arm")
+    conv.add_argument("--arm", choices=("plain", "compact", "skills"), default="", help="override planner.arm")
     conv.add_argument("--server-command", required=True, help="the MCP server command (shell-quoted)")
     conv.add_argument("--turn-check-command", default="", help="harness checker run after each turn (shell-quoted)")
     conv.add_argument("--hook-command", default="", help="harness command for activate_app hooks (shell-quoted)")

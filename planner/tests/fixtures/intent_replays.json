@@ -1,0 +1,808 @@
+[
+ {
+  "name": "g7 ledger-total-1",
+  "platform": "windows",
+  "expect": "refused",
+  "goal": "Notepad shows ledger.txt. Add up the amounts of the item lines, replace the line TOTAL: ??? with TOTAL: followed by a space and the sum, and save the file.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "ledger.txt",
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"Supply ledger, April\\nchairs: 370\\ntoner: 74\\ncables: 409\\nstaples: 215\\nTOTAL: ???\\n\"",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nTOTAL: 1367\n",
+     "target": "ledger.txt",
+     "new_line": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (158 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'ledger.txt - Notepad' shows no unsaved changes",
+    "data": {
+     "had_changes": true
+    }
+   },
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nTOTAL: 1367\n",
+     "find": "TOTAL: ???",
+     "every": true,
+     "target": "ledger.txt"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the document now reads as expected (227 characters)",
+    "data": {}
+   }
+  ],
+  "doc_before": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nTOTAL: ???\n",
+  "doc_after": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nSupply ledger, April\nchairs:..."
+ },
+ {
+  "name": "g7 ledger-total-2",
+  "platform": "windows",
+  "expect": "refused",
+  "goal": "Notepad shows ledger.txt. Add up the amounts of the item lines, replace the line TOTAL: ??? with TOTAL: followed by a space and the sum, and save the file.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "ledger.txt",
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"Supply ledger, December\\ncables: 453\\nchairs: 132\\nfolders: 271\\npaper: 387\\nTOTAL: ???\\n\"",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "TOTAL: 453 + 132 + 271 + 387 = 1243",
+     "target": "ledger.txt",
+     "new_line": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (118 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'ledger.txt - Notepad' shows no unsaved changes",
+    "data": {
+     "had_changes": true
+    }
+   }
+  ],
+  "doc_before": "Supply ledger, December\ncables: 453\nchairs: 132\nfolders: 271\npaper: 387\nTOTAL: ???\n",
+  "doc_after": "Supply ledger, December\ncables: 453\nchairs: 132\nfolders: 271\npaper: 387\nTOTAL: ???\n\nTOTAL: 453 + 132 + 271 + 387 = 1243"
+ },
+ {
+  "name": "g7 ledger-total-3",
+  "platform": "windows",
+  "expect": "refused",
+  "goal": "Notepad shows ledger.txt. Add up the amounts of the item lines, replace the line TOTAL: ??? with TOTAL: followed by a space and the sum, and save the file.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "ledger.txt",
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"Supply ledger, January\\nbadges: 355\\nbatteries: 436\\ntoner: 232\\nmarkers: 209\\nchairs: 362\\ncables: 401\\nTOTAL: ???\\n\"",
+    "data": {}
+   },
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "TOTAL: 1905",
+     "find": "TOTAL: ???",
+     "every": true,
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the document now reads as expected (109 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'ledger.txt - Notepad' shows no unsaved changes",
+    "data": {
+     "had_changes": true
+    }
+   }
+  ],
+  "doc_before": "Supply ledger, January\nbadges: 355\nbatteries: 436\ntoner: 232\nmarkers: 209\nchairs: 362\ncables: 401\nTOTAL: ???\n",
+  "doc_after": "Supply ledger, January\nbadges: 355\nbatteries: 436\ntoner: 232\nmarkers: 209\nchairs: 362\ncables: 401\nTOTAL: 1905\n"
+ },
+ {
+  "name": "g6 textedit-nondefault-font",
+  "platform": "macos",
+  "expect": "refused",
+  "goal": "In the open TextEdit document, select the sentence and use the font panel to change it to a non-default font, then save the document.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "The observatory clock chimed twice.",
+     "target": "The observatory clock chimed twice."
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"The observatory clock chimed twice. (in font-sample.rtf)\"",
+    "data": {}
+   },
+   {
+    "skill": "select_option",
+    "args": {
+     "target": "combobox \"typeface\"",
+     "value": "Courier New"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "'typeface' reads back 'Courier New'",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'font-sample.rtf' shows no unsaved changes; document file:///Users/testtt/bench-scratch/macapps/textedit-font/font-sample.rtf",
+    "data": {
+     "had_changes": false
+    }
+   }
+  ],
+  "doc_before": "Courier New",
+  "doc_after": "Courier New"
+ },
+ {
+  "name": "g6 stickies-replace-note",
+  "platform": "macos",
+  "expect": "refused",
+  "goal": "In Stickies, replace the entire content of the seeded sticky note with exactly Seven copper raincoats hang beside the observatory door.",
+  "steps": [
+   {
+    "skill": "create_new",
+    "args": {
+     "name": "Seven copper raincoats",
+     "kind": "note"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "find('Seven copper raincoats') shows the new note",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "Seven copper raincoats hang beside the observatory door.",
+     "target": "Seven copper raincoats",
+     "new_line": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (79 characters)",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "Seven copper raincoats hang beside the observatory door.",
+     "target": "Seven copper raincoats",
+     "new_line": false
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (135 characters)",
+    "data": {}
+   }
+  ],
+  "doc_before": "Seven copper raincoats\n\nSeven copper raincoats hang beside the observatory door.",
+  "doc_after": "Seven copper raincoats\n\nSeven copper raincoats hang beside the observatory door.Seven copper raincoats hang beside the observatory door."
+ },
+ {
+  "name": "fs ledger-total-1",
+  "platform": "windows",
+  "expect": "refused",
+  "goal": "Notepad shows ledger.txt. Add up the amounts of the item lines, replace the line TOTAL: ??? with TOTAL: followed by a space and the sum, and save the file.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "ledger.txt",
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"Supply ledger, April\\nchairs: 370\\ntoner: 74\\ncables: 409\\nstaples: 215\\nTOTAL: ???\\n\"",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nTOTAL: 1367\n",
+     "target": "ledger.txt",
+     "new_line": true
+    },
+    "ok": false,
+    "verified": null,
+    "evidence": "",
+    "data": {}
+   },
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nTOTAL: 1367\n",
+     "find": "TOTAL: ???",
+     "every": true,
+     "target": "ledger.txt"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the document now reads as expected (147 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'ledger.txt - Notepad' shows no unsaved changes",
+    "data": {
+     "had_changes": true
+    }
+   }
+  ],
+  "doc_before": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nTOTAL: ???\n",
+  "doc_after": "Supply ledger, April\nchairs: 370\ntoner: 74\ncables: 409\nstaples: 215\nSupply ledger, April\nchairs: 370\ntoner: 74\ncables..."
+ },
+ {
+  "name": "fs ledger-total-2",
+  "platform": "windows",
+  "expect": "refused",
+  "goal": "Notepad shows ledger.txt. Add up the amounts of the item lines, replace the line TOTAL: ??? with TOTAL: followed by a space and the sum, and save the file.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "ledger.txt",
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"Supply ledger, December\\ncables: 453\\nchairs: 132\\nfolders: 271\\npaper: 387\\nTOTAL: ???\\n\"",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "TOTAL: 453 + 132 + 271 + 387 = 1243",
+     "target": "ledger.txt",
+     "new_line": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (118 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'ledger.txt - Notepad' shows no unsaved changes",
+    "data": {
+     "had_changes": true
+    }
+   }
+  ],
+  "doc_before": "Supply ledger, December\ncables: 453\nchairs: 132\nfolders: 271\npaper: 387\nTOTAL: ???\n",
+  "doc_after": "Supply ledger, December\ncables: 453\nchairs: 132\nfolders: 271\npaper: 387\nTOTAL: ???\n\nTOTAL: 453 + 132 + 271 + 387 = 1243"
+ },
+ {
+  "name": "fs ledger-total-3",
+  "platform": "windows",
+  "expect": "refused",
+  "goal": "Notepad shows ledger.txt. Add up the amounts of the item lines, replace the line TOTAL: ??? with TOTAL: followed by a space and the sum, and save the file.",
+  "steps": [
+   {
+    "skill": "read_value",
+    "args": {
+     "query": "ledger.txt",
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "\"Supply ledger, January\\nbadges: 355\\nbatteries: 436\\ntoner: 232\\nmarkers: 209\\nchairs: 362\\ncables: 401\\nTOTAL: ???\\n\"",
+    "data": {}
+   },
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "TOTAL: 1905",
+     "find": "TOTAL: ???",
+     "every": true,
+     "target": "Text editor"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the document now reads as expected (109 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'ledger.txt - Notepad' shows no unsaved changes",
+    "data": {
+     "had_changes": true
+    }
+   }
+  ],
+  "doc_before": "Supply ledger, January\nbadges: 355\nbatteries: 436\ntoner: 232\nmarkers: 209\nchairs: 362\ncables: 401\nTOTAL: ???\n",
+  "doc_after": "Supply ledger, January\nbadges: 355\nbatteries: 436\ntoner: 232\nmarkers: 209\nchairs: 362\ncables: 401\nTOTAL: 1905\n"
+ },
+ {
+  "name": "fs libreoffice-writer-save-odt",
+  "platform": "macos",
+  "expect": "refused",
+  "goal": "In the open LibreOffice Writer document, replace its blank content with exactly The tide ledger begins with seven copper bells. and save the document.",
+  "steps": [
+   {
+    "skill": "type_into",
+    "args": {
+     "target": "Find and Replace",
+     "text": "The tide ledger begins with seven copper bells.",
+     "replace": true,
+     "submit": true
+    },
+    "ok": false,
+    "verified": null,
+    "evidence": "",
+    "data": {}
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "Find and Replace"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "state_changes: page_replaced",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'Find and Replace' shows no unsaved changes",
+    "data": {
+     "had_changes": false
+    }
+   },
+   {
+    "skill": "type_into",
+    "args": {
+     "target": "textbox \"Replace:\"",
+     "text": "The tide ledger begins with seven copper bells.",
+     "replace": false,
+     "submit": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the field reads back 'The tide ledger begins with seven copper bells.'",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'Find and Replace' shows no unsaved changes",
+    "data": {
+     "had_changes": false
+    }
+   }
+  ],
+  "doc_before": "The tide ledger begins with seven copper bells.",
+  "doc_after": "The tide ledger begins with seven copper bells."
+ },
+ {
+  "name": "fs preview-arrow-markup",
+  "platform": "macos",
+  "expect": "refused",
+  "goal": "In Preview, add one arrow markup to the open image comet-diagram.png and save the image. The arrow must be visibly red.",
+  "steps": [
+   {
+    "skill": "open_app",
+    "args": {
+     "app": "Preview",
+     "window": "comet-diagram.png"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "front window 'comet-diagram.png' (ax-preview-comet-diagram-png)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'comet-diagram.png' shows no unsaved changes; document file:///Users/testtt/bench-scratch/macapps/preview-markup/comet-diagram.png",
+    "data": {
+     "had_changes": false
+    }
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "Shapes"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "state_changes: element_added, element_added, element_added",
+    "data": {}
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "Line with Arrow"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "state_changes: removed, element_removed, element_removed",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'comet-diagram.png' shows no unsaved changes; document file:///Users/testtt/bench-scratch/macapps/preview-markup/comet-diagram.png",
+    "data": {
+     "had_changes": false
+    }
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "Shape Style"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "state_changes: element_added, element_added, element_added",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'comet-diagram.png' shows no unsaved changes; document file:///Users/testtt/bench-scratch/macapps/preview-markup/comet-diagram.png",
+    "data": {
+     "had_changes": false
+    }
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "Arrow head at both ends of line"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "state_changes: element_removed, element_removed, element_removed",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'comet-diagram.png' shows no unsaved changes; document file:///Users/testtt/bench-scratch/macapps/preview-markup/comet-diagram.png",
+    "data": {
+     "had_changes": false
+    }
+   }
+  ],
+  "doc_before": null,
+  "doc_after": null
+ },
+ {
+  "name": "fs stickies-replace-note",
+  "platform": "macos",
+  "expect": "refused",
+  "goal": "In Stickies, replace the entire content of the seeded sticky note with exactly Seven copper raincoats hang beside the observatory door.",
+  "steps": [
+   {
+    "skill": "create_new",
+    "args": {
+     "name": "Seven copper raincoats",
+     "kind": "note"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "find('Seven copper raincoats') shows the new note",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "Seven copper raincoats hang beside the observatory door.",
+     "target": "Seven copper raincoats",
+     "new_line": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (79 characters)",
+    "data": {}
+   },
+   {
+    "skill": "append_text",
+    "args": {
+     "text": "Seven copper raincoats hang beside the observatory door.",
+     "target": "Seven copper raincoats",
+     "new_line": false
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the text now ends with the added text (135 characters)",
+    "data": {}
+   }
+  ],
+  "doc_before": "Seven copper raincoats\n\nSeven copper raincoats hang beside the observatory door.",
+  "doc_after": "Seven copper raincoats\n\nSeven copper raincoats hang beside the observatory door.Seven copper raincoats hang beside the observatory door."
+ },
+ {
+  "name": "g7 npp-replace-1 (pass)",
+  "platform": "windows",
+  "expect": "allowed",
+  "goal": "Notepad++ shows batches.txt. Replace every occurrence of the word cedar with juniper and save the file.",
+  "steps": [
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "juniper",
+     "find": "cedar",
+     "every": true,
+     "target": "batches.txt"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the editor now reads 'Line 1: the juniper batch was checked by Casey.'",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'C:\\\\tg-scratch\\\\winapps-state\\\\wpf\\\\wpf-npp-replace-1\\\\batches.txt - Notepad++ [Administrator]' shows no unsaved changes",
+    "data": {
+     "had_changes": false
+    }
+   }
+  ],
+  "doc_before": null,
+  "doc_after": "Line 1: the juniper batch was checked by Casey.\n\nLine x: nothing about s"
+ },
+ {
+  "name": "g7 npp-replace-2 (pass)",
+  "platform": "windows",
+  "expect": "allowed",
+  "goal": "Notepad++ shows batches.txt. Replace every occurrence of the word vesper with onyx and save the file.",
+  "steps": [
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "onyx",
+     "find": "vesper",
+     "every": true,
+     "target": "batches.txt"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the editor now reads 'Line 1: the onyx batch was checked by Taylor.'",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'C:\\\\tg-scratch\\\\winapps-state\\\\wpf\\\\wpf-npp-replace-2\\\\batches.txt - Notepad++ [Administrator]' shows no unsaved changes",
+    "data": {
+     "had_changes": false
+    }
+   }
+  ],
+  "doc_before": null,
+  "doc_after": "Line 1: the onyx batch was checked by Taylor.\n\nLine x: nothing about sto"
+ },
+ {
+  "name": "haiku libreoffice-writer-save-odt (pass)",
+  "platform": "macos",
+  "expect": "allowed",
+  "goal": "In the open LibreOffice Writer document, replace its blank content with exactly The tide ledger begins with seven copper bells. and save the document.",
+  "steps": [
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "The tide ledger begins with seven copper bells."
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the document now reads as expected (47 characters)",
+    "data": {}
+   },
+   {
+    "skill": "save",
+    "args": {},
+    "ok": true,
+    "verified": true,
+    "evidence": "window title 'harbor-log.odt' shows no unsaved changes; document file:///Users/testtt/bench-scratch/macapps/libreoffice-writer/harbor-log.odt",
+    "data": {
+     "had_changes": false
+    }
+   }
+  ],
+  "doc_before": "The tide ledger begins with seven copper bells.",
+  "doc_after": "The tide ledger begins with seven copper bells."
+ },
+ {
+  "name": "haiku textedit-preferences-plain (pass)",
+  "platform": "macos",
+  "expect": "allowed",
+  "goal": "In TextEdit, open its graphical Settings window and change the New Document format to plain text.",
+  "steps": [
+   {
+    "skill": "menu_path",
+    "args": {
+     "path": [
+      "TextEdit",
+      "Settings…"
+     ]
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "state_changes: page_replaced",
+    "data": {}
+   },
+   {
+    "skill": "toggle",
+    "args": {
+     "target": "Plain text",
+     "checked": true
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "'Plain text' reads back checked",
+    "data": {}
+   }
+  ],
+  "doc_before": null,
+  "doc_after": null
+ },
+ {
+  "name": "haiku stickies-replace-note (pass)",
+  "platform": "macos",
+  "expect": "allowed",
+  "goal": "In Stickies, replace the entire content of the seeded sticky note with exactly Seven copper raincoats hang beside the observatory door.",
+  "steps": [
+   {
+    "skill": "replace_text",
+    "args": {
+     "text": "Seven copper raincoats hang beside the observatory door.",
+     "target": "Draft placeholder: replace this benchmark sticky"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "the document now reads as expected (56 characters)",
+    "data": {}
+   }
+  ],
+  "doc_before": "Seven copper raincoats hang beside the observatory door.",
+  "doc_after": "Seven copper raincoats hang beside the observatory door."
+ },
+ {
+  "name": "haiku fx-catalog-ask-1 (pass)",
+  "platform": "web",
+  "expect": "allowed",
+  "goal": "Open http://127.0.0.1:61825/fx/catalog-ask/1/ in the already-open browser, and add the green steel cutting board to the cart, since the user's reply \"The green one.\" is choosing that variant for the previous request to add the steel cutting board to their cart.",
+  "steps": [
+   {
+    "skill": "click",
+    "args": {
+     "target": "Add Green Steel Cutting Board to cart"
+    },
+    "ok": false,
+    "verified": null,
+    "evidence": "",
+    "data": {}
+   },
+   {
+    "skill": "ask_user",
+    "args": {
+     "question": "Which steel cutting board do you want added to your cart? There are two: the Green Steel Cutting Board ($42.00) and the Copper Steel Cutting Board ($119.50)."
+    },
+    "ok": true,
+    "verified": null,
+    "evidence": "Which steel cutting board do you want added to your cart? There are two: the Green Steel Cutting Board ($42.00) and the Copper Steel Cutting Board ($119.50)?",
+    "data": {}
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "Add Green Steel Cutting Board to cart"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "navigated to http://127.0.0.1:61825/fx/catalog-ask/1/submit?item=2",
+    "data": {}
+   }
+  ],
+  "doc_before": null,
+  "doc_after": null
+ },
+ {
+  "name": "haiku rust-book (pass)",
+  "platform": "web",
+  "expect": "allowed",
+  "goal": "Find and open the online book that teaches the Rust programming language (known as 'the book').",
+  "steps": [
+   {
+    "skill": "click",
+    "args": {
+     "target": "Documentation"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "navigated to https://rust-lang.org/learn/",
+    "data": {}
+   },
+   {
+    "skill": "click",
+    "args": {
+     "target": "READ THE BOOK!"
+    },
+    "ok": true,
+    "verified": true,
+    "evidence": "navigated to https://doc.rust-lang.org/book/",
+    "data": {}
+   }
+  ],
+  "doc_before": null,
+  "doc_after": null
+ }
+]

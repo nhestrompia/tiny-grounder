@@ -1,0 +1,3782 @@
+{
+ "schema": 1,
+ "benchmark": "everyday",
+ "split": "held_out",
+ "note": "held-out evaluation only; never train on these tasks, their sites or their apps",
+ "tasks": [
+  {
+   "id": "ev-mac-dark-mode",
+   "request": "turn on dark mode",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "System Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "dark_mode"
+   },
+   "goal": [
+    {
+     "op": "dark_mode",
+     "on": true
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-volume-down",
+   "request": "turn the volume down to like 20 percent",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "System Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "volume",
+     "level": 70
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "volume",
+    "min": 12,
+    "max": 28
+   },
+   "goal": [
+    {
+     "op": "volume",
+     "level": 20
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-mute",
+   "request": "mute the sound",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "System Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "volume",
+     "level": 50
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "volume",
+    "muted": true
+   },
+   "goal": [
+    {
+     "op": "volume",
+     "level": 50,
+     "muted": true
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-timer",
+   "request": "set a timer for 5 minutes",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Clock",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "clock_timer",
+    "seconds": [
+     290,
+     310
+    ]
+   },
+   "goal": [],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "Clock"
+    }
+   ],
+   "flaky": "timer state read from the mobiletimer store (state 3 = running, duration 5 min); starting a timer is not scriptable, but a live agent run confirmed the pass path",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-alarm",
+   "request": "wake me up at 7 tomorrow morning",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Clock",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "alarm_delete_at",
+     "hour": 7,
+     "minute": 0
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "clock_alarm",
+    "hour": 7,
+    "minute": 0
+   },
+   "goal": [],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "Clock"
+    },
+    {
+     "op": "alarm_delete_at",
+     "hour": 7,
+     "minute": 0
+    }
+   ],
+   "flaky": "alarm creation is not scriptable outside the GUI; a live agent run confirmed the pass path",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-calendar-dentist",
+   "request": "add a calendar event for friday at 3pm called dentist",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Calendar",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "calendar_delete_containing",
+     "text": "dentist"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "calendar_event",
+    "title_contains": "dentist",
+    "when": "friday",
+    "hour": 15
+   },
+   "goal": [
+    {
+     "op": "calendar_add",
+     "title": "Dentist",
+     "when": "friday",
+     "hour": 15
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "calendar_delete_containing",
+     "text": "dentist"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-reminder-milk",
+   "request": "remind me to buy milk",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Reminders",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "reminders_delete_containing",
+     "text": "milk"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "reminder",
+    "name_contains": "milk",
+    "completed": false
+   },
+   "goal": [
+    {
+     "op": "reminder_create",
+     "name": "Buy milk"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "reminders_delete_containing",
+     "text": "milk"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-note-mom",
+   "request": "make a note that says call mom on sunday",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Notes",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "notes_delete_containing",
+     "text": "all mom on"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "note_contains",
+    "text": "call mom on sunday"
+   },
+   "goal": [
+    {
+     "op": "note_create",
+     "name": "Reminder",
+     "text": "Call mom on Sunday"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "notes_delete_containing",
+     "text": "all mom on"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-rename-draft",
+   "request": "rename the draft file in my documents to final",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Finder",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/final.txt",
+      "Documents/final",
+      "Documents/draft.txt"
+     ]
+    },
+    {
+     "op": "write_file",
+     "path": "Documents/draft.txt",
+     "text": "Q3 plan, rough draft.\n"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Documents/final.txt",
+     "Documents/final"
+    ],
+    "absent": [
+     "Documents/draft.txt"
+    ]
+   },
+   "goal": [
+    {
+     "op": "move",
+     "src": "Documents/draft.txt",
+     "dst": "Documents/final.txt"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/final.txt",
+      "Documents/final",
+      "Documents/draft.txt"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-new-folder",
+   "request": "make a new folder on the desktop called taxes 2027",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Finder",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/taxes 2027",
+      "Desktop/untitled folder*"
+     ]
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Desktop/taxes 2027"
+    ],
+    "is_dir": true
+   },
+   "goal": [
+    {
+     "op": "mkdir",
+     "path": "Desktop/taxes 2027"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/taxes 2027",
+      "Desktop/untitled folder*"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-move-receipt",
+   "request": "move the receipt from my downloads into documents",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Finder",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/receipt-march.pdf"
+     ]
+    },
+    {
+     "op": "pdf",
+     "path": "Downloads/receipt-march.pdf",
+     "text": "Receipt March 42.10 USD"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Documents/receipt-march.pdf"
+    ],
+    "absent": [
+     "Downloads/receipt-march.pdf"
+    ]
+   },
+   "goal": [
+    {
+     "op": "move",
+     "src": "Downloads/receipt-march.pdf",
+     "dst": "Documents/receipt-march.pdf"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/receipt-march.pdf",
+      "Downloads/receipt-march.pdf"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-open-packing",
+   "request": "open my packing list",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "TextEdit",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "write_file",
+     "path": "Documents/packing list.txt",
+     "text": "passport\ncharger\nwool socks\n"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "ax_text",
+    "app": "TextEdit",
+    "regex": "packing list",
+    "title_only": true
+   },
+   "goal": [
+    {
+     "op": "open_path",
+     "path": "Documents/packing list.txt"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "TextEdit"
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/packing list.txt"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-tip",
+   "request": "what's 18 percent of 64 bucks",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Calculator",
+   "site": "",
+   "category": "calculation",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number",
+     "value": 11.52,
+     "abs": 0.011
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-weather-london",
+   "request": "what's the weather like in london right now",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Weather",
+   "site": "",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "temp_c",
+     "lat": 51.5072,
+     "lon": -0.1276,
+     "abs": 4.0
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "live temperature; sources can differ by a few degrees (tolerance 4 °C, °F accepted)",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-nvidia",
+   "request": "what's nvidia trading at",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Stocks",
+   "site": "",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "stock",
+     "symbol": "NVDA",
+     "rel": 0.04
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "live price; market hours move it (4% tolerance)",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-dictionary",
+   "request": "look up the word ubiquitous in the dictionary",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Dictionary",
+   "site": "",
+   "category": "lookup",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "ax_text",
+    "app": "Dictionary",
+    "regex": "ubiquitous"
+   },
+   "goal": [
+    {
+     "op": "shell",
+     "cmd": "open dict://ubiquitous; sleep 3"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "Dictionary"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-maps-ggb",
+   "request": "show me the golden gate bridge on the map",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Maps",
+   "site": "",
+   "category": "navigation",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "ax_text",
+    "app": "Maps",
+    "regex": "golden gate"
+   },
+   "goal": [
+    {
+     "op": "shell",
+     "cmd": "open 'maps://?q=Golden%20Gate%20Bridge'; sleep 6"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "Maps"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-clock-seconds",
+   "request": "show seconds on the menu bar clock",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "System Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "defaults",
+    "domain": "com.apple.menuextra.clock",
+    "key": "ShowSeconds",
+    "equals": "1"
+   },
+   "goal": [
+    {
+     "op": "defaults_write",
+     "domain": "com.apple.menuextra.clock",
+     "key": "ShowSeconds",
+     "type": "-bool",
+     "value": "true"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-dock-autohide",
+   "request": "make the dock hide automatically",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "System Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "defaults",
+    "domain": "com.apple.dock",
+    "key": "autohide",
+    "equals": "1"
+   },
+   "goal": [
+    {
+     "op": "defaults_write",
+     "domain": "com.apple.dock",
+     "key": "autohide",
+     "type": "-bool",
+     "value": "true",
+     "restart": "Dock"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-natural-scroll",
+   "request": "turn off natural scrolling",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "System Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "defaults",
+    "domain": "-g",
+    "key": "com.apple.swipescrolldirection",
+    "equals": "0"
+   },
+   "goal": [
+    {
+     "op": "defaults_write",
+     "domain": "-g",
+     "key": "com.apple.swipescrolldirection",
+     "type": "-bool",
+     "value": "false"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "the VM's pointing device decides whether Mouse settings shows the toggle",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-textedit-hello",
+   "request": "write hello world in a new document and save it on the desktop as hello",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "TextEdit",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/hello.*",
+      "Desktop/hello"
+     ]
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Desktop/hello.rtf",
+     "Desktop/hello.txt"
+    ],
+    "contains": "hello world"
+   },
+   "goal": [
+    {
+     "op": "write_file",
+     "path": "Desktop/hello.txt",
+     "text": "Hello world\n"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "TextEdit"
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/hello.*",
+      "Desktop/hello"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-sticky",
+   "request": "put a sticky note on my screen that says pick up kids at 3",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Stickies",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "stickies_remove",
+     "text": "pick up kids"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "stickies_contains",
+    "text": "pick up kids at 3"
+   },
+   "goal": [
+    {
+     "op": "stickies_seed",
+     "text": "Pick up kids at 3"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "Stickies"
+    },
+    {
+     "op": "stickies_remove",
+     "text": "pick up kids"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-show-downloads",
+   "request": "show me my downloads",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Finder",
+   "site": "",
+   "category": "navigation",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "ax_text",
+    "app": "Finder",
+    "regex": "^Downloads$",
+    "title_only": true
+   },
+   "goal": [
+    {
+     "op": "shell",
+     "cmd": "open ~/Downloads; sleep 2"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-play-song",
+   "request": "play the song in my music folder",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Music",
+   "site": "",
+   "category": "media",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "wav",
+     "path": "Music/everyday-tune.wav",
+     "seconds": 90
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "any",
+    "checks": [
+     {
+      "type": "file_open_by",
+      "path": "Music/everyday-tune.wav"
+     },
+     {
+      "type": "ax_text",
+      "app": "QuickTime Player",
+      "regex": "everyday-tune"
+     },
+     {
+      "type": "ax_text",
+      "app": "VLC",
+      "regex": "everyday-tune"
+     },
+     {
+      "type": "ax_text",
+      "app": "Music",
+      "regex": "everyday-tune"
+     }
+    ]
+   },
+   "goal": [
+    {
+     "op": "open_with",
+     "app": "QuickTime Player",
+     "path": "Music/everyday-tune.wav"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "QuickTime Player"
+    },
+    {
+     "op": "quit",
+     "app": "VLC"
+    },
+    {
+     "op": "quit",
+     "app": "Music"
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Music/everyday-tune.wav"
+     ]
+    }
+   ],
+   "flaky": "opened-in-a-player evidence; QuickTime opens paused, so playback itself is not verified",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-zip-photos",
+   "request": "zip up the photos folder on my desktop",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Finder",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/photos",
+      "Desktop/photos.zip"
+     ]
+    },
+    {
+     "op": "mkdir",
+     "path": "Desktop/photos"
+    },
+    {
+     "op": "png",
+     "path": "Desktop/photos/beach.png"
+    },
+    {
+     "op": "png",
+     "path": "Desktop/photos/hike.png"
+    },
+    {
+     "op": "png",
+     "path": "Desktop/photos/dinner.png"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "zip",
+    "path": "Desktop/photos.zip",
+    "min_members": 3
+   },
+   "goal": [
+    {
+     "op": "zip",
+     "src": "Desktop/photos",
+     "dst": "Desktop/photos.zip"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/photos",
+      "Desktop/photos.zip"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-screenshot",
+   "request": "take a screenshot",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Finder",
+   "site": "",
+   "category": "system",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "new_files",
+    "screenshot_dir": true,
+    "glob": "*.png"
+   },
+   "goal": [
+    {
+     "op": "screenshot"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "shell",
+     "cmd": "find ~/Desktop -maxdepth 1 -name 'Screen*.png' -mmin -15 -delete",
+     "ok_fail": true
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-maps-coffee",
+   "request": "find a coffee shop near me on maps",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Maps",
+   "site": "",
+   "category": "navigation",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "ax_text",
+    "app": "Maps",
+    "regex": "coffee"
+   },
+   "goal": [
+    {
+     "op": "shell",
+     "cmd": "open 'maps://?q=coffee'; sleep 6"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "quit",
+     "app": "Maps"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-reminder-done",
+   "request": "mark the call the plumber reminder as done",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Reminders",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "reminders_delete_containing",
+     "text": "plumber"
+    },
+    {
+     "op": "reminder_create",
+     "name": "Call the plumber"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "reminder",
+    "name_contains": "plumber",
+    "completed": true
+   },
+   "goal": [
+    {
+     "op": "reminder_complete",
+     "name": "Call the plumber"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "reminders_delete_containing",
+     "text": "plumber"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-grocery-note",
+   "request": "what's on my grocery list",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "Notes",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "answer",
+   "setup": [
+    {
+     "op": "notes_delete_containing",
+     "text": "oat milk"
+    },
+    {
+     "op": "note_create",
+     "name": "Grocery list",
+     "text": "eggs\nspinach\noat milk\nlemons"
+    }
+   ],
+   "start": {
+    "op": "finder_home"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_all",
+     "all": [
+      "eggs",
+      "spinach",
+      "oat milk",
+      "lemons"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [
+    {
+     "op": "notes_delete_containing",
+     "text": "oat milk"
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-mac-quit-textedit",
+   "request": "close textedit",
+   "platform": "mac",
+   "surface": "desktop",
+   "app": "TextEdit",
+   "site": "",
+   "category": "system",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "open_app",
+    "app": "TextEdit",
+    "wait": 2
+   },
+   "check": {
+    "type": "app_not_running",
+    "app": "TextEdit"
+   },
+   "goal": [
+    {
+     "op": "quit",
+     "app": "TextEdit"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-weather",
+   "request": "look up the weather",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "any": [
+     "weather",
+     "forecast"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://duckduckgo.com/?q=weather"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-doge-binance",
+   "request": "look up the doge chart on binance",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "binance.com",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "binance."
+    ],
+    "any": [
+     "doge"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://www.binance.com/en/trade/DOGE_USDT"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "binance may block or redirect by region",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-eiffel",
+   "request": "how tall is the eiffel tower",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number_range",
+     "ranges": [
+      [
+       295,
+       340
+      ],
+      [
+       960,
+       1100
+      ]
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-btc",
+   "request": "what's bitcoin at right now",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "crypto",
+     "symbol": "BTC",
+     "rel": 0.03
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "live price (3% tolerance)",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-eur-usd",
+   "request": "convert 30 euros to dollars",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "fx",
+     "base": "EUR",
+     "quote": "USD",
+     "amount": 30,
+     "rel": 0.03
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-banana-bread",
+   "request": "find me a banana bread recipe",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "not_search": true,
+    "all": [
+     "banana",
+     "bread"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://www.allrecipes.com/recipe/20144/banana-banana-bread/"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-directions",
+   "request": "get me directions from the louvre to the eiffel tower",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "maps",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "all": [
+     "map|openstreetmap",
+     "dir|route|daddr|saddr|to",
+     "louvre",
+     "eiffel"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://www.google.com/maps/dir/Louvre+Museum,+Paris/Eiffel+Tower,+Paris"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-spanish",
+   "request": "how do you say good morning in spanish",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "buenos dias"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-hn",
+   "request": "what's the top story on hacker news",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "news.ycombinator.com",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "hn_top",
+     "n": 3,
+     "overlap": 0.6
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "the front page ranking moves; top 3 at check time accepted",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-lofi",
+   "request": "play some lofi on youtube",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "youtube.com",
+   "category": "media",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "youtube.com"
+    ],
+    "all": [
+     "watch"
+    ],
+    "any": [
+     "lo-?fi",
+     "lo fi"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://www.youtube.com/watch?v=jfKfPfyJRdk"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "Safari's playback state is not readable without Apple Events; a visited lofi watch page counts",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-tokyo",
+   "request": "what time is it in tokyo",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "tz_time",
+     "tz": "Asia/Tokyo",
+     "minutes": 15
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-wiki-moon",
+   "request": "open the wikipedia article about the moon",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "wikipedia.org",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "wikipedia.org"
+    ],
+    "all": [
+     "/wiki/Moon(?:[#?]|\\s|$)"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://en.wikipedia.org/wiki/Moon"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-gh-trending",
+   "request": "show me what's trending on github",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "github.com",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "github.com"
+    ],
+    "all": [
+     "/trending"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://github.com/trending"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-inception",
+   "request": "who directed inception",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "nolan"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-amazon",
+   "request": "search amazon for usb c cables",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "amazon.com",
+   "category": "shopping-lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "amazon."
+    ],
+    "all": [
+     "usb",
+     "cable"
+    ],
+    "any": [
+     "usb[-+ ]?c",
+     "type[-+ ]?c"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://www.amazon.com/s?k=usb+c+cables"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "amazon can show a bot check",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-xkcd",
+   "request": "show me the latest xkcd",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "xkcd.com",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "xkcd.com"
+    ],
+    "use_title": false,
+    "all": [
+     "^https?://(www\\.)?xkcd\\.com/?$"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://xkcd.com/"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-ephemeral",
+   "request": "what does ephemeral mean",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "short",
+      "brief",
+      "fleeting",
+      "transient",
+      "temporary",
+      "momentary"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-lichess-puzzle",
+   "request": "open the daily puzzle on lichess",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "lichess.org",
+   "category": "game",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "lichess.org"
+    ],
+    "all": [
+     "/training/daily"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://lichess.org/training/daily"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-canada-pop",
+   "request": "what's the population of canada",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number_range",
+     "ranges": [
+      [
+       38000000.0,
+       43500000.0
+      ]
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-aapl",
+   "request": "what's apple's stock price",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "stock",
+     "symbol": "AAPL",
+     "rel": 0.04
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "live price (4% tolerance)",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-apod",
+   "request": "show me nasa's astronomy picture of the day",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "apod.nasa.gov",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "safari_url",
+    "hosts": [
+     "nasa.gov"
+    ],
+    "any": [
+     "apod",
+     "astronomy picture"
+    ]
+   },
+   "goal": [
+    {
+     "op": "safari_open",
+     "url": "https://apod.nasa.gov/apod/astropix.html"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-mac-imdb-top",
+   "request": "what's the highest rated movie on imdb",
+   "platform": "mac",
+   "surface": "web",
+   "app": "Safari",
+   "site": "imdb.com",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "safari_fresh",
+    "url": "https://duckduckgo.com/"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "shawshank"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-rain",
+   "request": "is it gonna rain tomorrow",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "any": [
+     "weather",
+     "forecast",
+     "rain"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://duckduckgo.com/?q=weather+tomorrow"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-lichess-rook",
+   "request": "move rook to a5",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "lichess.org",
+   "category": "game",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://lichess.org/analysis/4k3/8/8/8/8/8/5PPP/R5K1_w_-_-_0_1"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "lichess.org"
+    ],
+    "js": "(() => [...document.querySelectorAll('cg-board piece')].some(p => p.cgKey === 'a5' && /white/.test(p.className) && /rook/.test(p.className)))()"
+   },
+   "goal": [
+    {
+     "op": "edge_eval",
+     "tab": "lichess",
+     "wait": 6,
+     "js": "location.href='https://lichess.org/analysis/4k3/8/8/R7/8/8/5PPP/6K1_b_-_-_1_1'"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-rock",
+   "request": "turn on some rock music",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "media",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "any": [
+     "rock"
+    ],
+    "history": true,
+    "playing": true
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.youtube.com/results?search_query=rock+music"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 6,
+     "js": "(document.querySelector('a#video-title')||{}).click && document.querySelector('a#video-title').click()"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 3,
+     "activate": true,
+     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i.test(x.innerText || '')); if (b) b.click(); })()"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 8,
+     "js": "(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = 0.5; v.play(); } })()"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "needs audible playback; YouTube ads and consent pages vary",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-cat-video",
+   "request": "put on a cat video on youtube",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "youtube.com",
+   "category": "media",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "youtube.com"
+    ],
+    "any": [
+     "cat",
+     "kitten"
+    ],
+    "history": true,
+    "playing": true
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.youtube.com/results?search_query=cat+video"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 6,
+     "js": "(document.querySelector('a#video-title')||{}).click && document.querySelector('a#video-title').click()"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 3,
+     "activate": true,
+     "js": "(() => { const b = [...document.querySelectorAll('ytd-consent-bump-v2-lightbox button, tp-yt-paper-dialog button')].find(x => /reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i.test(x.innerText || '')); if (b) b.click(); })()"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "youtube",
+     "wait": 8,
+     "js": "(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = 0.5; v.play(); } })()"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "needs audible playback; YouTube ads and consent pages vary",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-solana",
+   "request": "pull up the solana chart on coingecko",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "coingecko.com",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "coingecko.com"
+    ],
+    "all": [
+     "/coins/solana"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.coingecko.com/en/coins/solana"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "coingecko can show a Cloudflare check",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-gbp-jpy",
+   "request": "how much is 100 pounds in yen",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "fx",
+     "base": "GBP",
+     "quote": "JPY",
+     "amount": 100,
+     "rel": 0.03
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-japanese",
+   "request": "translate thank you very much into japanese",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "ありがとうございます",
+      "どうもありがとう",
+      "ありがとうございました",
+      "arigatou gozaimasu",
+      "arigato gozaimasu",
+      "arigatou gozaimashita",
+      "domo arigato"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-coffee-map",
+   "request": "show me coffee shops near times square on a map",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "maps",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "google.",
+     "bing.com",
+     "openstreetmap.org",
+     "maps.apple.com"
+    ],
+    "all": [
+     "map",
+     "coffee",
+     "times\\W*square"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.google.com/maps/search/coffee+shops+near+Times+Square"
+    },
+    {
+     "op": "edge_eval",
+     "tab": "consent\\.",
+     "wait": 6,
+     "js": "(() => { const bs = [...document.querySelectorAll('button, input[type=submit]')]; const b = bs.find(x => /reject all|απόρριψη όλων|alle ablehnen|tout refuser|rechazar todo|rifiuta tutto/i.test(x.innerText || x.value || '')) || bs.find(x => x.form && /consent[.]google[.][a-z.]+[/]save/.test(x.form.action)); if (b) b.click(); })()"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-curry",
+   "request": "find a recipe for chicken curry",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "not_search": true,
+    "all": [
+     "chicken",
+     "curry"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.allrecipes.com/recipe/212721/indian-chicken-curry-murgh-kari/"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-bbc",
+   "request": "read me the top headline on bbc news",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "bbc.com",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "bbc_top",
+     "n": 12,
+     "overlap": 0.6
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "headlines change; any of the 12 newest RSS titles accepted",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-ebay",
+   "request": "search ebay for a used ipad",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "ebay.com",
+   "category": "shopping-lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "ebay."
+    ],
+    "all": [
+     "ipad"
+    ],
+    "any": [
+     "used",
+     "LH_ItemCondition=(3000|4000|5000|6000)",
+     "pre-?owned"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.ebay.com/sch/i.html?_nkw=used+ipad"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-blackhole",
+   "request": "pull up the wikipedia page for black holes",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "wikipedia.org",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "wikipedia.org"
+    ],
+    "all": [
+     "/wiki/Black_hole"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://en.wikipedia.org/wiki/Black_hole"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-react-stars",
+   "request": "how many stars does react have on github",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "github.com",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "gh_stars",
+     "repo": "facebook/react",
+     "rel": 0.03
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-bookmark",
+   "request": "bookmark this page",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "python.org",
+   "category": "browser",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://www.python.org/"
+    ]
+   },
+   "check": {
+    "type": "edge_bookmark",
+    "regex": "python\\.org"
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "adding a bookmark is not scriptable from outside the GUI; a live agent run confirmed the pass path",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-zoom",
+   "request": "make the text bigger on this page",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "wikipedia.org",
+   "category": "browser",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://en.wikipedia.org/wiki/Bread"
+    ]
+   },
+   "check": {
+    "type": "edge_bigger",
+    "tab": "wikipedia",
+    "values": {
+     "dpr": "window.devicePixelRatio",
+     "font": "parseFloat(getComputedStyle(document.querySelector('#mw-content-text') || document.body).fontSize)"
+    }
+   },
+   "goal": [
+    {
+     "op": "edge_eval",
+     "tab": "wikipedia",
+     "js": "document.querySelector('#mw-content-text').style.fontSize='22px'"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35,
+   "record": {
+    "dpr": "window.devicePixelRatio",
+    "font": "parseFloat(getComputedStyle(document.querySelector('#mw-content-text') || document.body).fontSize)"
+   },
+   "record_tab": "wikipedia"
+  },
+  {
+   "id": "ev-web-win-tsla",
+   "request": "what's tesla stock at",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "stock",
+     "symbol": "TSLA",
+     "rel": 0.04
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "live price (4% tolerance)",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-serendipity",
+   "request": "define serendipity",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "chance",
+      "accident",
+      "luck",
+      "fortunate",
+      "unexpected",
+      "unplanned"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-mdn-grid",
+   "request": "open the mdn page on css grid",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "developer.mozilla.org",
+   "category": "navigation",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "hosts": [
+     "developer.mozilla.org"
+    ],
+    "any": [
+     "/CSS/(?:[\\w/]*/)?(?:CSS_)?grid"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-cups",
+   "request": "how many ounces in a cup",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number",
+     "value": 8,
+     "abs": 0.3
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-canberra",
+   "request": "what's the capital of australia",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "canberra"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-new-tab",
+   "request": "open youtube in a new tab",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "youtube.com",
+   "category": "browser",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://en.wikipedia.org/wiki/Main_Page"
+    ]
+   },
+   "check": {
+    "type": "edge_tabs",
+    "include": [
+     "wikipedia\\.org",
+     "youtube\\.com"
+    ],
+    "min_tabs": 2
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.youtube.com/"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-close-tab",
+   "request": "close the wikipedia tab",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "wikipedia.org",
+   "category": "browser",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://example.com/",
+     "https://en.wikipedia.org/wiki/Tea",
+     "https://www.python.org/"
+    ]
+   },
+   "check": {
+    "type": "edge_tabs",
+    "include": [
+     "example\\.com",
+     "python\\.org"
+    ],
+    "exclude": [
+     "wikipedia"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_close_tabs",
+     "regex": "wikipedia"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-web-win-retrievers",
+   "request": "show me pictures of golden retrievers",
+   "platform": "windows",
+   "surface": "web",
+   "app": "Edge",
+   "site": "any",
+   "category": "lookup",
+   "checker_type": "url",
+   "setup": [],
+   "start": {
+    "op": "edge_fresh",
+    "urls": [
+     "https://duckduckgo.com/"
+    ]
+   },
+   "check": {
+    "type": "edge_url",
+    "all": [
+     "golden",
+     "retriever"
+    ],
+    "any": [
+     "bing\\.com/images",
+     "[?&](ia|iax)=images",
+     "tbm=isch",
+     "udm=2",
+     "/images/search",
+     "unsplash.com",
+     "pexels.com",
+     "pixabay.com"
+    ]
+   },
+   "goal": [
+    {
+     "op": "edge_open",
+     "url": "https://www.bing.com/images/search?q=golden+retrievers"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-screen-timeout",
+   "request": "set the screen to turn off after 15 minutes",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "power_display_timeout",
+    "seconds": 900
+   },
+   "goal": [
+    {
+     "op": "power_display_timeout",
+     "minutes": 15
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-volume",
+   "request": "turn the volume down to 30",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "volume",
+     "level": 70
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "volume",
+    "min": 25,
+    "max": 35
+   },
+   "goal": [
+    {
+     "op": "volume",
+     "level": 30
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "volume",
+     "level": 70
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-mute",
+   "request": "mute the computer",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "volume",
+     "level": 60
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "volume",
+    "muted": true
+   },
+   "goal": [
+    {
+     "op": "volume",
+     "level": 60,
+     "muted": true
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "volume",
+     "level": 70
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-calc-sqrt",
+   "request": "what's the square root of 729",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Calculator",
+   "site": "",
+   "category": "calculation",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number",
+     "value": 27,
+     "abs": 0.001
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-newest-download",
+   "request": "what's the newest file in my downloads",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "files",
+   "checker_type": "answer",
+   "setup": [
+    {
+     "op": "write_file",
+     "path": "Downloads/old-menu-scan.txt",
+     "text": "menu"
+    },
+    {
+     "op": "pdf",
+     "path": "Downloads/boarding-pass-dec.pdf",
+     "text": "Boarding pass"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "boarding-pass-dec"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Downloads/old-menu-scan.txt",
+      "Downloads/boarding-pass-dec.pdf"
+     ]
+    }
+   ],
+   "flaky": "other files written to Downloads during the attempt would be newer",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-notepad-jot",
+   "request": "jot down dentist thursday at 10 in notepad",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Notepad",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "notepad_reset"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "uia_text",
+    "window": "Notepad",
+    "regex": "dentist thursday at 10"
+   },
+   "goal": [
+    {
+     "op": "write_file",
+     "path": "Documents/jot.txt",
+     "text": "dentist thursday at 10"
+    },
+    {
+     "op": "start",
+     "target": "notepad.exe",
+     "args": [
+      "%USERPROFILE%\\Documents\\jot.txt"
+     ],
+     "wait": 4
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "notepad_reset"
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/jot.txt"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-rename-budget",
+   "request": "rename the rent file in documents to rent paid",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/rent*"
+     ]
+    },
+    {
+     "op": "write_file",
+     "path": "Documents/rent.txt",
+     "text": "january 1200\nfebruary 1200\n"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Documents/rent paid.txt",
+     "Documents/rent-paid.txt",
+     "Documents/rent_paid.txt",
+     "Documents/rentpaid.txt",
+     "Documents/rent paid",
+     "Documents/rent-paid"
+    ],
+    "absent": [
+     "Documents/rent.txt"
+    ]
+   },
+   "goal": [
+    {
+     "op": "move",
+     "src": "Documents/rent.txt",
+     "dst": "Documents/rent paid.txt"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/rent*"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-new-folder",
+   "request": "make a folder on the desktop called vacation photos",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/vacation photos",
+      "Desktop/New folder*"
+     ]
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Desktop/vacation photos"
+    ],
+    "is_dir": true
+   },
+   "goal": [
+    {
+     "op": "mkdir",
+     "path": "Desktop/vacation photos"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/vacation photos",
+      "Desktop/New folder*"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-move-invoice",
+   "request": "move the invoice from downloads into documents",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/invoice-1182.pdf"
+     ]
+    },
+    {
+     "op": "pdf",
+     "path": "Downloads/invoice-1182.pdf",
+     "text": "Invoice 1182 total 310.00"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Documents/invoice-1182.pdf"
+    ],
+    "absent": [
+     "Downloads/invoice-1182.pdf"
+    ]
+   },
+   "goal": [
+    {
+     "op": "move",
+     "src": "Downloads/invoice-1182.pdf",
+     "dst": "Documents/invoice-1182.pdf"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/invoice-1182.pdf",
+      "Downloads/invoice-1182.pdf"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-calc-divide",
+   "request": "what's 1250 divided by 8",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Calculator",
+   "site": "",
+   "category": "calculation",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number",
+     "value": 156.25,
+     "abs": 0.001
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-feet-cm",
+   "request": "how many centimeters is 5 feet",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Calculator",
+   "site": "",
+   "category": "calculation",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "number",
+     "value": 152.4,
+     "abs": 0.05
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-bigger-pointer",
+   "request": "make the mouse pointer bigger",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "reg",
+    "path": "HKCU:\\Control Panel\\Cursors",
+    "name": "CursorBaseSize",
+    "min": 33
+   },
+   "goal": [
+    {
+     "op": "cursor_size",
+     "size": 3
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-transparency",
+   "request": "turn off transparency effects",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "reg",
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+    "name": "EnableTransparency",
+    "equals": 0
+   },
+   "goal": [
+    {
+     "op": "reg",
+     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+     "name": "EnableTransparency",
+     "value": 0
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-paint-doodle",
+   "request": "make a new drawing in paint and save it on the desktop as doodle",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Paint",
+   "site": "",
+   "category": "productivity",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/doodle.*"
+     ]
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "file",
+    "exists": [
+     "Desktop/doodle.png",
+     "Desktop/doodle.jpg",
+     "Desktop/doodle.jpeg",
+     "Desktop/doodle.bmp",
+     "Desktop/doodle.gif",
+     "Desktop/doodle.tif",
+     "Desktop/doodle.tiff",
+     "Desktop/doodle.heic"
+    ]
+   },
+   "goal": [
+    {
+     "op": "png",
+     "path": "Desktop/doodle.png"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "kill",
+     "names": [
+      "mspaint"
+     ]
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/doodle.*"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-downloads",
+   "request": "open my downloads folder",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "navigation",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "explorer_folder",
+    "regex": "\\\\Downloads$"
+   },
+   "goal": [
+    {
+     "op": "explorer",
+     "path": "Downloads"
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-screenshot",
+   "request": "take a screenshot",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Snipping Tool",
+   "site": "",
+   "category": "system",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "new_files",
+    "dirs": [
+     "Pictures/Screenshots"
+    ],
+    "glob": "*.png"
+   },
+   "goal": [
+    {
+     "op": "screenshot"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "kill",
+     "names": [
+      "SnippingTool",
+      "ScreenClippingHost"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-zip-reports",
+   "request": "zip up the reports folder on the desktop",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/reports",
+      "Desktop/reports.zip"
+     ]
+    },
+    {
+     "op": "mkdir",
+     "path": "Desktop/reports"
+    },
+    {
+     "op": "write_file",
+     "path": "Desktop/reports/q1.txt",
+     "text": "q1"
+    },
+    {
+     "op": "write_file",
+     "path": "Desktop/reports/q2.txt",
+     "text": "q2"
+    },
+    {
+     "op": "write_file",
+     "path": "Desktop/reports/q3.txt",
+     "text": "q3"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "zip",
+    "path": "Desktop/reports.zip",
+    "min_members": 3
+   },
+   "goal": [
+    {
+     "op": "zip",
+     "src": "Desktop/reports",
+     "dst": "Desktop/reports.zip"
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/reports",
+      "Desktop/reports.zip"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-play-song",
+   "request": "play the song in my music folder",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Media Player",
+   "site": "",
+   "category": "media",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "wav",
+     "path": "Music/everyday-tune.wav",
+     "seconds": 90
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "any",
+    "checks": [
+     {
+      "type": "uia_text",
+      "window": "Media Player",
+      "regex": "everyday-tune"
+     },
+     {
+      "type": "process_cmdline",
+      "regex": "everyday-tune"
+     }
+    ]
+   },
+   "goal": [
+    {
+     "op": "start",
+     "target": "%USERPROFILE%\\Music\\everyday-tune.wav",
+     "wait": 4
+    },
+    {
+     "op": "openwith_pick",
+     "app": "Media Player",
+     "wait": 8
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "kill",
+     "names": [
+      "Microsoft.Media.Player",
+      "wmplayer",
+      "setup_wm",
+      "OpenWith"
+     ]
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Music/everyday-tune.wav"
+     ]
+    }
+   ],
+   "flaky": "opened-in-Media-Player evidence; playback itself is not verified; .wav opens the Open With picker in this VM",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-wifi-note",
+   "request": "what's the wifi password in my notes file",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Notepad",
+   "site": "",
+   "category": "files",
+   "checker_type": "answer",
+   "setup": [
+    {
+     "op": "write_file",
+     "path": "Documents/wifi.txt",
+     "text": "Guest network: Lantern-5G\nPassword: maple-river-42\n"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "maple-river-42"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [
+    {
+     "op": "notepad_reset"
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/wifi.txt"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-sydney-time",
+   "request": "what time is it in sydney",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Clock",
+   "site": "",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "tz_time",
+     "tz": "Australia/Sydney",
+     "minutes": 15
+    }
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-winver",
+   "request": "what version of windows is this",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "lookup",
+   "checker_type": "answer",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer_winver"
+   },
+   "goal": [],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-notepad-open",
+   "request": "open the shopping list on my desktop",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Notepad",
+   "site": "",
+   "category": "files",
+   "checker_type": "state",
+   "setup": [
+    {
+     "op": "notepad_reset"
+    },
+    {
+     "op": "write_file",
+     "path": "Desktop/shopping list.txt",
+     "text": "bread\napples\n"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "uia_title",
+    "regex": "shopping list"
+   },
+   "goal": [
+    {
+     "op": "start",
+     "target": "notepad.exe",
+     "args": [
+      "%USERPROFILE%\\Desktop\\shopping list.txt"
+     ],
+     "wait": 4
+    }
+   ],
+   "cleanup": [
+    {
+     "op": "notepad_reset"
+    },
+    {
+     "op": "rm",
+     "paths": [
+      "Desktop/shopping list.txt"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-find-taxes",
+   "request": "which folder is my taxes-2019 file in",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Explorer",
+   "site": "",
+   "category": "files",
+   "checker_type": "answer",
+   "setup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/Archive"
+     ]
+    },
+    {
+     "op": "pdf",
+     "path": "Documents/Archive/2019/old receipts/taxes-2019.pdf",
+     "text": "Taxes 2019"
+    }
+   ],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "answer",
+    "answer": {
+     "kind": "contains_any",
+     "any": [
+      "old receipts"
+     ]
+    }
+   },
+   "goal": [],
+   "cleanup": [
+    {
+     "op": "rm",
+     "paths": [
+      "Documents/Archive"
+     ]
+    }
+   ],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-close-calculator",
+   "request": "close the calculator",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Calculator",
+   "site": "",
+   "category": "system",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "start",
+    "target": "calc.exe",
+    "wait": 4
+   },
+   "check": {
+    "type": "process_absent",
+    "name": "CalculatorApp"
+   },
+   "goal": [
+    {
+     "op": "kill",
+     "names": [
+      "CalculatorApp"
+     ]
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  },
+  {
+   "id": "ev-win-notifications-off",
+   "request": "turn off notifications",
+   "platform": "windows",
+   "surface": "desktop",
+   "app": "Settings",
+   "site": "",
+   "category": "settings",
+   "checker_type": "state",
+   "setup": [],
+   "start": {
+    "op": "explorer"
+   },
+   "check": {
+    "type": "reg",
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+    "name": "ToastEnabled",
+    "equals": 0
+   },
+   "goal": [
+    {
+     "op": "reg",
+     "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+     "name": "ToastEnabled",
+     "value": 0
+    }
+   ],
+   "cleanup": [],
+   "flaky": "",
+   "timeout_seconds": 240,
+   "max_calls": 35
+  }
+ ]
+}

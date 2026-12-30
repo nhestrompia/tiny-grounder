@@ -471,7 +471,7 @@ class Conversation:
                  trace: Trace | None = None, goal_writer: GoalWriter | None = None, default_location: str = "",
                  include_instructions: bool = True, turn_wall_seconds: float | None = None,
                  clock: Callable[[], float] = time.perf_counter, arm: str = "plain", max_elements: int = 40) -> None:
-        if arm not in ("plain", "compact"):
+        if arm not in ("plain", "compact", "skills"):
             raise ValueError(f"unknown planner arm {arm!r}")
         self.arm = arm
         self.max_elements = max_elements
@@ -588,6 +588,12 @@ class Conversation:
 
     def _session(self, goal: str, limits: Limits, preamble: Receipt | None) -> PlannerSession:
         """One attempt's session in the configured arm; both observe the conversation's gate and cancel event."""
+        if self.arm == "skills":
+            from .skills_session import SkillsSession
+
+            return SkillsSession(self.client, self.provider, goal, self.platform, limits, self.trace,
+                                 include_instructions=self.include_instructions, gate=self.gate, cancel=self.cancel,
+                                 desktop_os=self.desktop_os, max_elements=self.max_elements)
         if self.arm == "compact":
             from .compact import CompactSession
 
