@@ -9,12 +9,13 @@ POST /v1/chat/completions takes OpenAI-shaped `messages` (images as data-URL `im
 raw model text plus timings: prompt tokens, prefill and decode tokens/s, peak memory and the load time. GET /health
 answers when the model is loaded. Local only: it binds 127.0.0.1.
 
-`--prefix-cache` (Qwen3.5-family models: Fara1.5, ScaleCUA) keeps the KV/recurrent state of the prompt up to the
-first image token, which is the system prompt plus tools and identical at every step. A request with the same prefix
-restores that snapshot and prefills only the image and the text after it. mlx-vlm's own automatic prefix caching
-cannot do this: it only reuses a prefix when the rest of the prompt is text. The positions stay exact because the
-full prompt's multimodal RoPE positions are computed up front and sliced at the cache offset; mlx-vlm's own
-generate_step then runs the vision encoder, the rest of the prefill and the greedy decode. Temperature 0 only.
+`--prefix-cache` (experimental, not yet measured; Qwen3.5-family models: Fara1.5, ScaleCUA) keeps the KV/recurrent
+state of the prompt up to the first image token, which is the system prompt plus tools and identical at every step.
+A request with the same prefix restores that snapshot and prefills only the image and the text after it. mlx-vlm's
+own automatic prefix caching cannot do this: it only reuses a prefix when the rest of the prompt is text. The
+positions stay exact because the full prompt's multimodal RoPE positions are computed up front and sliced at the
+cache offset; mlx-vlm's own generate_step then runs the vision encoder, the rest of the prefill and the greedy
+decode. Temperature 0 only.
 
 `think_budget` in the request caps a `<think>` block at that many tokens and then closes it (Mage), through
 mlx-vlm's thinking budget. (Mage is not a Qwen3.5 model, so the cached path never needs it.)
@@ -221,7 +222,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--port", type=int, default=8095)
-    ap.add_argument("--prefix-cache", action="store_true", help="reuse the system-prompt prefix (Qwen3.5 family)")
+    ap.add_argument("--prefix-cache", action="store_true",
+                    help="EXPERIMENTAL, unmeasured: reuse the system-prompt prefix (Qwen3.5 family)")
     a = ap.parse_args()
     engine = Engine(a.model, prefix_cache=a.prefix_cache)
     print(json.dumps({"ready": True, "load_s": round(engine.load_s, 1), "prefix_cache": engine.prefix_cache}),

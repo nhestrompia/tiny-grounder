@@ -164,9 +164,14 @@ rounded to multiples of 32: Mage 1920×1088 → 2040; Fara 1440×896 → 1260.
     action; the rest are small coordinate shifts and a few different choices. mlx-vlm documents the same effect for
     its own cache (different attention tile shapes for a short warm suffix than for a long cold prefill).
 
-  So the cache saves prefill but is not yet a net win, and it stays off by default. The next step is to decode with
-  mlx-vlm's own `generate_step` on top of the restored cache instead of my loop. Expected: about −0.6 s/step for
-  Fara-4B and, by the same arithmetic, about −2 s for Fara-9B.
+  So in this version the cache saved prefill but was not a net win.
+
+  **`--prefix-cache` is experimental and unmeasured in its current form, and off by default.** After the run above
+  the cached path was rewritten: it now decodes with mlx-vlm's own `generate_step` on the restored cache, prefills
+  the prefix with `logits_to_keep=1`, and runs the vision encoder once (the first version computed logits for every
+  prompt token and encoded the image twice). It passes the unit tests but has not run on a model. Expected, not
+  measured: about −0.6 s/step for Fara-4B and, by the same arithmetic, about −2 s for Fara-9B. Do not enable it for
+  live runs until a 56-item check shows the s/step and the cold/warm match.
 - **Resolution.** A 1024×640 canvas would cut Fara's image from 1260 to 640 tokens: about −0.5 s (4B) or −1.0 s
   (9B). It is implemented (`cua_canvas = "1024x640"` or `--canvas`) but not measured yet. The run was queued, then
   dropped when the lock went to voice-v0.
@@ -179,9 +184,8 @@ rounded to multiples of 32: Mage 1920×1088 → 2040; Fara 1440×896 → 1260.
 1. Snapshot, then each turn: take a screenshot (`max_side` 1280), fit it into the family's canvas, and send the
    goal, the action history, and (grounded) the refs.
 2. Parse the reply in the model's native format and map points back to screenshot pixels. Execute up to 5 actions:
-   - Desktop: a pixel click becomes `act click_at {x, y}` in delivered-image pixels. Double and triple clicks
-     repeat it. A right click needs a ref (`context_menu`), so a right click at a bare point is reported back to the
-     model as unavailable.
+   - Desktop: a pixel click becomes `act click_at {x, y}` (window points on macOS, delivered-image pixels on
+     Windows). Double and triple clicks pass `clicks: 2|3`; a right click passes `button: "right"`.
    - Web: a pixel click becomes the smallest element whose box holds the point. Boxes come from
      `screenshot(ref=…)` crops (capture offset and source size), cached per surface revision.
    - Type becomes `act type`. A type that names a point (Fara's harness) clicks it first; (0, 0) means "at the
@@ -214,7 +218,7 @@ Each run holds the host model lock for its whole duration, serving the model on 
 until mkdir /tmp/tg-llama.lock 2>/dev/null; do sleep 20; done
 echo "cua live <model> $(date)" > /tmp/tg-llama.lock/owner; trap 'rm -rf /tmp/tg-llama.lock' EXIT
 PYTHONPATH=planner/src ~/.cache/tg-cua-models/venv/bin/python -m grounder_planner.cua.mlx_server \
-  --model ~/.cache/tg-cua-models/mlx-fara9b-4bit --port 8095 &
+  --model ~/.cache/tg-cua-models/mlx-fara9b-4bit --port 8095 &   # no --prefix-cache: experimental, unmeasured
 until curl -sf http://127.0.0.1:8095/health; do sleep 2; done
 ```
 
@@ -244,3 +248,39 @@ one-shot: it is bound to the revision and window frame of the screenshot it came
 most one coordinate action per screenshot. On macOS it converts image pixels to window points (÷ `image.scale`);
 Windows takes delivered-image pixels as they are.
 
+### Everyday benchmark
+
+Run from a checkout that has both `everyday/` (branch `t3/everyday-bench`) and this branch's planner CUA code. It
+follows `runs/everyday/e2b.sh`: one model server under the host lock, then Mac and Windows in parallel. The
+everyday runner reuses the demo benches' tool launch, so `--allow-desktop-click-at` is already on.
+
+```
+#!/bin/zsh
+M=${M:-fara9b}                                   # or fara4b; add -grounded to the agent for grounded mode
+source runs/everyday/env.sh                      # the VM env, as for e2b.sh
+D=$PWD/runs/everyday/cua-$M; mkdir -p $D
+export PLANNER_COST_LOG=$D/cost.jsonl
+until mkdir /tmp/tg-llama.lock 2>/dev/null; do sleep 20; done
+echo "everyday cua-$M serve $(date)" > /tmp/tg-llama.lock/owner
+trap 'kill $SRV 2>/dev/null; wait $SRV 2>/dev/null; rm -f /tmp/tg-llama.lock/owner; rmdir /tmp/tg-llama.lock 2>/dev/null' EXIT INT TERM
+PYTHONPATH=planner/src ~/.cache/tg-cua-models/venv/bin/python -m grounder_planner.cua.mlx_server \
+  --model ~/.cache/tg-cua-models/mlx-$M-4bit --port 8095 > $D/serve.log 2>&1 &
+SRV=$!
+for i in {1..120}; do curl -sf http://127.0.0.1:8095/health >/dev/null && break; sleep 2; done
+PIDS=()
+for P in mac win; do
+  uv run --extra demo python -m everyday.bench run --agent planner:cua-$M --platform $P --out $D \
+    --max-minutes ${MAXMIN:-105} >> $D/run-$P.log 2>&1 &
+  PIDS+=($!)
+done
+wait $PIDS
+```
+
+## Which models to test live
+
+1. **Fara1.5-9B 4-bit**, native (`planner:cua-fara9b`). It ties for the best strict score (29%, about 63% with valid
+   alternatives counted), has a clear MIT licence, and takes 9.5 s/step.
+2. **Fara1.5-4B 4-bit** (`planner:cua-fara4b-grounded`) when speed matters: 5.0 s/step, 23% grounded. voice-v0 uses
+   it as its web fallback.
+3. Not now: ScaleCUA (same score as Fara-9B, slower, licence unclear), Mage (10–15 s/step for 20–25%), and the 8-bit
+   builds (slower, no consistent gain).
