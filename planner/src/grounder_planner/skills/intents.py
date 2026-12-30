@@ -148,8 +148,71 @@ def _words(text: str) -> list[str]:
     return [w for w in words if w and w not in SPOKEN_GLUE]
 
 
+SPOKEN_FOLDERS = r"(?:desktop|documents|downloads|pictures|photos|music|movies|videos|home)"
+
+
+def _spoken_item(x: str) -> str:
+    x = re.sub(r"^(?:the|my|a|an)\s+", "", x.strip(), flags=re.I)
+    return _clean(re.sub(r"\s+(?:file|document|doc|folder)$", "", x, flags=re.I))
+
+
+def _spoken_files(t: str) -> list[Intent]:
+    """What a spoken file, folder, note or reminder request asks for (desktop only). These short shapes say neither
+    quotes nor paths, so the written-goal patterns above misread them ("move invoice to the desktop" is no setting)."""
+    file_noun = r"(?:file|document|doc|folder)"
+    place = r"(?:\s+(?:on|in|inside|into|to)\s+(?:the\s+|my\s+)?(?:" + SPOKEN_FOLDERS + r"|here|this folder)(?:\s+folder)?)?"
+    m = re.match(r"^(?:rename|re-name)\s+(?P<x>.+?)\s+(?:to|as|into)\s+(?P<y>.+)$", t, re.I) \
+        or re.match(r"^(?:change|switch)\s+the\s+name\s+of\s+(?P<x>.+?)\s+to\s+(?P<y>.+)$", t, re.I)
+    if m:
+        return [Intent("rename", target=_spoken_item(m.group("x")), new=_clean(m.group("y")))]
+    m = re.match(r"^(?:make|create)\s+(?:a\s+)?(?:copy|duplicate)\s+of\s+(?P<x>.+)$|^duplicate\s+(?P<y>.+)$", t, re.I)
+    if m:
+        return [Intent("copy", target=_spoken_item(m.group("x") or m.group("y")))]
+    m = re.match(r"^(?P<v>copy|move|put|drop)\s+(?P<x>.+?)\s+(?:to|into|in|onto|on)\s+(?P<y>.+)$", t, re.I)
+    if m and (m.group("v").lower() in ("copy", "move") or re.search(SPOKEN_FOLDERS + r"(?:\s+folder)?$|\bfolder$", m.group("y"), re.I)):
+        return [Intent("copy" if m.group("v").lower() == "copy" else "move", target=_spoken_item(m.group("x")))]
+    m = re.match(r"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?folder\s+(?:called|named|for)\s+(?P<n>.+?)" + place + "$", t, re.I) \
+        or re.match(r"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?P<n>[\w '&.-]+?)\s+folder" + place + "$", t, re.I)
+    if m:
+        return [Intent("create", new=_clean(m.group("n")))]
+    m = re.match(r"^(?:make|create|write|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|document)\s+(?:called|named)\s+(?P<n>[\w '&.-]+?)"
+                 + place + r"\s+(?:that says|saying|with|containing|that reads)\s+(?P<x>.+)$", t, re.I)
+    if m:
+        return [Intent("create", new=_clean(m.group("n"))), Intent("append", new=_clean(m.group("x")))]
+    m = re.match(r"^(?:make|take|write|create|add|jot down|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+|quick\s+)?note\s*"
+                 r"(?:that says|saying|that reads|to say|reading|:|-|that)?\s+(?P<x>.+)$", t, re.I) \
+        or re.match(r"^(?:remind me to|remember to|set a reminder to|add a reminder to|make a reminder to)\s+(?P<x>.+)$", t, re.I) \
+        or re.match(r"^(?:add|put)\s+(?P<x>.+?)\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:reminders|reminder list|notes)$", t, re.I) \
+        or re.match(r"^open\s+(?:the\s+)?(?:notes|reminders)(?: app)?\s+and\s+(?:add|write|put)\s+(?P<y>.+)$", t, re.I)
+    if m:
+        return [Intent("create", new=_clean(m.group("x") if "x" in m.groupdict() and m.group("x") else m.group("y")))]
+    m = re.match(r"^open\s+(?:the\s+|my\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})\s+and\s+(?:add|write|put)\s+(?P<x>.+)$", t, re.I)
+    if m:
+        return [Intent("navigate", target=_clean(m.group("n"))), Intent("append", new=_clean(m.group("x")))]
+    m = re.match(r"^(?:find|locate|look for|search for|where is|where's)\s+(?:the\s+|my\s+)?" + file_noun + r"\s+(?:called|named)\s+(?P<n>.+)$", t, re.I) \
+        or re.match(r"^(?:find|locate|look for|search for|where is|where's)\s+(?:the\s+|my\s+)?(?P<n>[\w '&.-]+?)\s+" + file_noun + "$", t, re.I)
+    if m:
+        return [Intent("select", target=_clean(m.group("n")))]
+    m = re.match(r"^(?:open|show(?: me)?|pull up|bring up|take me to|go to|get me|jump to|navigate to)\s+(?:the\s+|my\s+)?(?P<f>"
+                 + SPOKEN_FOLDERS + r")(?:\s+folder)?(?:\s+(?:in|with)\s+(?:finder|file explorer|explorer|files))?$", t, re.I)
+    if m:
+        f = m.group("f").lower()
+        return [Intent("navigate", target={"photos": "pictures"}.get(f, f))]
+    m = re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?" + file_noun + r"\s+(?:called|named)\s+(?P<n>.+?)(?:\s+(?:in|with)\s+[\w ]+)?$", t, re.I) \
+        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})(?:\s+(?:in|with)\s+[\w ]+)?$", t, re.I)
+    if m:
+        return [Intent("navigate", target=_clean(m.group("n")))]
+    return []
+
+
 def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
     t = g.strip().rstrip(".!?")
+    files = [] if web else _spoken_files(t)
+    if files:
+        out[:] = []
+        for i in files:
+            add(i)
+        return
     m = re.match(r"^(?:close|quit|exit|shut down)\s+(?!" + NOT_AN_APP + r"$)(?P<x>.+?)$", t, re.I)
     if m and not web and not re.search(r"\btab\b", t, re.I):
         add(Intent("quit", target=_clean(m.group("x"))))

@@ -36,7 +36,7 @@ from ..skills.registry import response_format
 from ..skills_session import SkillsSession
 from ..state import CompactState, goal_core
 from .cleanup import clean
-from .steps import BROWSERS, STEP_TYPES, Step, compile_request
+from .steps import BROWSERS, STEP_TYPES, USER_FOLDERS, Step, compile_request
 
 PICK_CANDIDATES = 48  # a whole settings sidebar (about 35 rows) fits
 
@@ -575,7 +575,8 @@ class VoiceSession(SkillsSession):
         for i in range(tries):
             snap = await self.snap()
             title = self.front_title()
-            if title and same_place(title, label):
+            # "Downloads - File Explorer", "poem.txt - Notepad": the title's first part is the place
+            if title and (same_place(title, label) or same_place(re.split(r" [-\u2013\u2014] ", title)[0], label)):
                 self.mark_verified("landed", {}, f"front window {title!r}")
                 return True
             heads = [e for e in (elements_of(snap) if snap is not None else []) if "heading" in str(e.get("role") or "")
@@ -1106,7 +1107,188 @@ class VoiceSession(SkillsSession):
         await self._skill_step(rep, "copy_files", {"item": step.args["item"], "destination": step.args["destination"]})
 
     async def do_move(self, step: Step, rep: StepReport) -> None:
-        await self._skill_step(rep, "move_item", {"item": step.args["item"], "destination": step.args["destination"]})
+        item, dest = step.args["item"], step.args["destination"]
+        if dest not in USER_FOLDERS.values():
+            await self._skill_step(rep, "move_item", {"item": item, "destination": dest})
+            return
+        # a user folder (Desktop, Documents, ...) is no subfolder here: cut, open it from the sidebar, paste-move
+        windows = self.platform_key() == "windows"
+        res = await self.front_file_browser()
+        if res.ok:
+            res = await self.skill("find_and_select", {"item": item, "search": None})
+        if not (res.ok and res.verified):
+            self.settle(rep, res, "skill")
+            return
+        ref = self.selected_ref()
+        await self.act({"op": "key", "chord": "CTRL+X" if windows else "CMD+C", **({"ref": ref} if ref else {})})
+        await self.do_open_folder(Step("open_folder", {"folder": dest}, step.source), rep)
+        if not rep.verified:
+            return
+        rep.ok = rep.verified = False
+        ref = next((str(e["ref"]) for e in elements_of(self._last_receipt) if e.get("ref")), None) if self._last_receipt else None
+        await self.act({"op": "key", "chord": "CTRL+V" if windows else "CMD+OPTION+V", **({"ref": ref} if ref else {})})
+        rep.path = "skill"
+        for _ in range(6):
+            await asyncio.sleep(0.5)
+            try:
+                got = await self.call("find", {"text": item, "k": 10}, skill="voice")
+            except MacroStop:
+                got = None
+            hits = [m for m in ((got.data or {}).get("matches") or []) if norm_label(str(m.get("text") or "")).startswith(norm_label(item))] \
+                if got is not None and got.ok else []
+            if hits:
+                rep.ok = rep.verified = True
+                rep.evidence = f"{hits[0].get('text')!r} is listed in {dest}"
+                self.mark_verified("move_item", {"item": item, "destination": dest}, rep.evidence)
+                return
+        rep.error = f"{item!r} is not listed in {dest} after the paste"
+
+
+    # ------------------------------------------------------------------ files, folders, notes, reminders
+
+    def file_browser_app(self) -> str:
+        return "File Explorer" if self.platform_key() == "windows" else "Finder"
+
+    async def front_file_browser(self) -> SkillResult:
+        """The file browser's window in front (the one the user is looking at, if any)."""
+        return await self.skill("open_app", {"app": self.file_browser_app(), "window": None})
+
+    def selected_ref(self) -> str | None:
+        r = self._last_receipt
+        for e in elements_of(r) if r is not None else []:
+            if e.get("selected") and e.get("ref"):
+                return str(e["ref"])
+        return next((str(e["ref"]) for e in (elements_of(r) if r is not None else []) if e.get("ref")), None)
+
+    async def opened_item(self, item: str, tries: int = 8) -> bool:
+        """A file opened when a window whose title names it is in front ("poem.txt - Notepad", "budget.txt")."""
+        want = [w for w in re.findall(r"[\w']+", item.casefold()) if w not in ("txt", "rtf", "doc", "docx", "pdf")]
+        title = ""
+        for i in range(tries):
+            await self.snap()
+            title = self.front_title()
+            have = re.findall(r"[\w']+", title.casefold())
+            if want and all(w in have for w in want) and not same_place(title, self.file_browser_app()):
+                self.mark_verified("landed", {}, f"front window {title!r}")
+                return True
+            await asyncio.sleep(0.5)
+        self.trace.write("voice_not_landed", label=item, title=title)
+        return False
+
+    async def do_open_folder(self, step: Step, rep: StepReport) -> None:
+        """A user folder (Desktop, Documents, Downloads, ...) from the file browser's sidebar: a place step there."""
+        res = await self.front_file_browser()
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return
+        self.current_app = self.file_browser_app()
+        await self.do_go_to(Step("go_to", {"place": step.args["folder"]}, step.source), rep)
+
+    async def do_new_folder(self, step: Step, rep: StepReport) -> None:
+        place = step.args.get("place")
+        if place:
+            await self.do_open_folder(Step("open_folder", {"folder": place}, step.source), rep)
+            if not rep.verified:
+                return
+        else:
+            res = await self.front_file_browser()
+            if not res.ok:
+                self.settle(rep, res, "rule")
+                return
+        res = await self.skill("create_new", {"name": step.args["name"], "kind": "folder", "menu": None})
+        self.settle(rep, res, "skill")
+
+    async def do_add_note(self, step: Step, rep: StepReport) -> None:
+        await self._new_in_app(rep, "Notes", "note", step.args["text"])
+
+    async def do_add_reminder(self, step: Step, rep: StepReport) -> None:
+        await self._new_in_app(rep, "Reminders", "reminder", step.args["text"])
+
+    async def _new_in_app(self, rep: StepReport, app: str, kind: str, text: str) -> None:
+        if self.platform_key() == "windows":
+            rep.path, rep.error = "rule", f"no {app} app on Windows"
+            return
+        res = await self.skill("open_app", {"app": app, "window": None})
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return
+        self.current_app = app
+        res = await self.skill("create_new", {"name": text, "kind": kind, "menu": None})
+        self.settle(rep, res, "skill")
+
+    async def do_find_file(self, step: Step, rep: StepReport) -> None:
+        res = await self.front_file_browser()
+        if res.ok:
+            res = await self.skill("find_and_select", {"item": step.args["name"], "search": None})
+        self.settle(rep, res, "skill")
+
+    async def do_open_item(self, step: Step, rep: StepReport) -> None:
+        """Select the file in the file browser (searching when it isn't listed), open it, and see its window."""
+        item = step.args["item"]
+        res = await self.front_file_browser()
+        if res.ok:
+            res = await self.skill("find_and_select", {"item": item, "search": None})
+        if not (res.ok and res.verified):
+            self.settle(rep, res, "skill")
+            return
+        ref = self.selected_ref()
+        chord = "ENTER" if self.platform_key() == "windows" else "CMD+DOWN"
+        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
+        rep.path = "skill"
+        if await self.opened_item(item):
+            rep.ok = rep.verified = True
+            rep.evidence = f"{item} is open"
+        else:
+            rep.error = f"{item} did not open"
+
+    async def do_duplicate(self, step: Step, rep: StepReport) -> None:
+        item = step.args["item"]
+        res = await self.front_file_browser()
+        if res.ok:
+            res = await self.skill("find_and_select", {"item": item, "search": None})
+        if not (res.ok and res.verified):
+            self.settle(rep, res, "skill")
+            return
+        ref = self.selected_ref()
+        keys = ["CTRL+C", "CTRL+V"] if self.platform_key() == "windows" else ["CMD+D"]
+        for k in keys:
+            await self.act({"op": "key", "chord": k, **({"ref": ref} if ref else {})})
+        rep.path = "skill"
+        for _ in range(6):
+            await asyncio.sleep(0.5)
+            snap = await self.snap()
+            labels = [elem_label(e) for e in (elements_of(snap) if snap is not None else [])]
+            copy = next((lab for lab in labels if re.match(rf"(?i)^{re.escape(item)}\b.*\bcopy\b", lab)), None)
+            if copy:
+                rep.ok = rep.verified = True
+                rep.evidence = f"new item {copy!r}"
+                self.mark_verified("copy_files", {"item": item, "destination": "the same folder"}, rep.evidence)
+                return
+        rep.error = f"no copy of {item!r} appeared"
+
+    async def do_new_text_file(self, step: Step, rep: StepReport) -> None:
+        """A new text document with the text, saved under its name in the named folder."""
+        windows = self.platform_key() == "windows"
+        app = "Notepad" if windows else "TextEdit"
+        res = await self.skill("open_app", {"app": app, "window": None})
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return
+        self.current_app = app
+        ref = next((str(e["ref"]) for e in elements_of(self._last_receipt) if e.get("ref")), None) if self._last_receipt else None
+        await self.act({"op": "key", "chord": "CTRL+N" if windows else "CMD+N", **({"ref": ref} if ref else {})})
+        await self.snap()
+        res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": False})
+        if not (res.ok and res.verified):
+            self.settle(rep, res, "skill")
+            return
+        folder = step.args.get("place") or "Documents"
+        name = step.args["name"] if re.search(r"\.\w{2,4}$", step.args["name"]) else step.args["name"] + ".txt"
+        path = f"%USERPROFILE%\\{folder}\\{name}" if windows else f"~/{folder}/{name}"
+        res = await self.skill("save_as", {"path": path, "menu": None, "format": None})
+        self.settle(rep, res, "skill")
+        if rep.verified:
+            self.mark_verified("create_new", {"name": step.args["name"], "kind": "file"}, f"saved as {path}")
 
     async def do_menu(self, step: Step, rep: StepReport) -> None:
         await self._skill_step(rep, "menu_path", {"path": step.args["path"]})

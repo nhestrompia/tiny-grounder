@@ -18,7 +18,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 STEP_TYPES = ("quit", "open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
-              "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab")
+              "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab",
+              "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file")
+
+# the user folders a spoken request names ("my documents", "the desktop"), by their listed name
+USER_FOLDERS = {"desktop": "Desktop", "documents": "Documents", "my documents": "Documents", "downloads": "Downloads",
+                "pictures": "Pictures", "photos": "Pictures", "music": "Music", "movies": "Movies", "videos": "Videos",
+                "home": "Home", "home folder": "Home"}
+FOLDER_WORDS = "|".join(sorted((re.escape(k) for k in USER_FOLDERS), key=len, reverse=True))
+FILE_NOUN = r"(?:file|document|doc|folder)"
 
 
 @dataclass
@@ -229,7 +237,7 @@ def web_intent(text: str) -> WebIntent | None:
         return WebIntent("directions", addr, f"directions to {b}" + (f" from {a}" if a else ""), site="google maps",
                          site_query=b, expect=("maps",))
     m = re.search(r"\b(?:show me|find|where is|where's|locate|show)\s+(?P<p>.+?)\s+on (?:a |the )?(?:map|maps|google maps)$", t) \
-        or re.search(r"^(?:where is|where's)\s+(?P<p>.+)$", t)
+        or re.search(r"^(?:where is|where's)\s+(?P<p>(?!.*\b(?:file|folder|document|doc|note|download)s?$).+)$", t)
     if m:
         p = strip_article(m.group("p"))
         return WebIntent("place", f"google.com/maps/search/{url_q(p)}", f"{p} map", site="google maps", site_query=p,
@@ -380,6 +388,12 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         on = m.group("x") == "dark"
         return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
 
+
+    # ---- files, folders, notes and reminders (Finder / File Explorer, Notes, Reminders, Notepad)
+    files = _file_clause(c, t, platform)
+    if files is not None:
+        return files
+
     # quit an app: "quit the calculator" (a tab or a window is not an app)
     m = re.match(r"^(?:close|quit|exit|shut down)\s+(?P<x>.+?)$", t)
     if m and not re.search(r"\b(?:tab|tabs|window|dialog|popup)$", m.group("x")):
@@ -519,6 +533,110 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
     return None
 
 
+def user_folder(spoken: str) -> str | None:
+    """The listed name of a user folder the words name ("my documents" -> Documents), else None."""
+    x = re.sub(r"^(?:the|my)\s+", "", spoken.strip())
+    x = re.sub(r"\s+folder$", "", x)
+    return USER_FOLDERS.get(x) or USER_FOLDERS.get("my " + x)
+
+
+def _item(c: str, x: str) -> str:
+    """An item's name as said, without "the"/"my" and a trailing "file"/"folder" ("the projects folder" -> projects)."""
+    x = re.sub(r"^(?:the|my|a|an)\s+", "", x.strip())
+    x = re.sub(r"\s+(?:file|document|doc|folder)$", "", x)
+    return _orig(c, x)
+
+
+def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
+    browser_word = r"(?:finder|file explorer|explorer|files)"
+    place = rf"(?:on|in|inside|into|to|under)\s+(?:the\s+|my\s+)?(?P<p>{FOLDER_WORDS}|here|this folder)(?:\s+folder)?"
+
+    # open a user folder: "take me to my downloads", "pull up downloads in finder", "show me the desktop folder"
+    m = re.match(rf"^(?:open|show(?: me)?|pull up|bring up|take me to|go to|get me|jump to|navigate to)\s+(?:the\s+|my\s+)?"
+                 rf"(?P<f>{FOLDER_WORDS})(?:\s+folder)?(?:\s+(?:in|with)\s+{browser_word})?$", t)
+    if m:
+        return [Step("open_folder", {"folder": USER_FOLDERS[m.group("f")]}, c)]
+
+    # a new folder: "make a new folder called receipts on the desktop", "set up a receipts folder on my desktop"
+    m = re.match(rf"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?folder\s+(?:called|named|for)\s+"
+                 rf"(?P<n>.+?)(?:\s+{place})?$", t) \
+        or re.match(rf"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?P<n>[\w '&.-]+?)\s+folder"
+                    rf"(?:\s+{place})?$", t) \
+        or re.match(rf"^new folder\s+(?:called|named)\s+(?P<n>.+?)(?:\s+{place})?$", t)
+    if m:
+        p = m.group("p")
+        return [Step("new_folder", {"name": _orig(c, m.group("n")), "place": USER_FOLDERS.get(p or "", None)}, c)]
+
+    # a text file with its text: "make a text file called shopping on the desktop that says buy milk"
+    m = re.match(rf"^(?:make|create|write|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|document)\s+(?:called|named)\s+"
+                 rf"(?P<n>[\w '&.-]+?)\s+{place}\s+(?:that says|saying|with|containing|that reads)\s+(?P<x>.+)$", t)
+    if m:
+        return [Step("new_text_file", {"name": _orig(c, m.group("n")), "place": USER_FOLDERS.get(m.group("p"), None),
+                                       "text": _orig(c, m.group("x"))}, c)]
+
+    # a note: "make a note that says buy milk", "take a note: call the bank", "note down pick up the keys"
+    m = re.match(r"^(?:make|take|write|create|add|jot down|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+|quick\s+)?note\s*"
+                 r"(?:that says|saying|that reads|to say|reading|:|-|that)?\s+(?P<x>.+)$", t) \
+        or re.match(r"^(?:note down|jot down|write down)\s+(?P<x>.+)$", t)
+    if m:
+        return [Step("add_note", {"text": _orig(c, m.group("x"))}, c)]
+
+    # a reminder: "remind me to water the plants", "add renew passport to my reminders"
+    m = re.match(r"^(?:remind me to|remember to|set a reminder to|add a reminder to|make a reminder to)\s+(?P<x>.+)$", t)
+    if m:
+        return [Step("add_reminder", {"text": _orig(c, m.group("x"))}, c)]
+    m = re.match(r"^(?:add|put)\s+(?P<x>.+?)\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:reminders|reminder list|to-do list|todo list|to do list)$", t)
+    if m and platform != "windows":
+        return [Step("add_reminder", {"text": _orig(c, m.group("x"))}, c)]
+    m = re.match(r"^(?:add|put)\s+(?P<x>.+?)\s+(?:to|in)\s+(?:my\s+|the\s+)?notes(?: app)?$", t)
+    if m and platform != "windows":
+        return [Step("add_note", {"text": _orig(c, m.group("x"))}, c)]
+
+    # find a file: "find the file called taxes", "look for the file named lighthouse", "where's the taxes file"
+    m = re.match(rf"^(?:find|locate|look for|search for|where is|where's|wheres)\s+(?:the\s+|my\s+)?{FILE_NOUN}\s+"
+                 rf"(?:called|named)\s+(?P<n>.+)$", t) \
+        or re.match(rf"^(?:find|locate|look for|search for|where is|where's|wheres)\s+(?:the\s+|my\s+)?(?P<n>[\w '&.-]+?)\s+{FILE_NOUN}$", t)
+    if m:
+        return [Step("find_file", {"name": _orig(c, m.group("n"))}, c)]
+
+    # open a file: "open the file called poem", "open budget.txt in textedit", "open my report in notepad"
+    m = re.match(rf"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?{FILE_NOUN}\s+(?:called|named)\s+(?P<n>.+?)"
+                 r"(?:\s+(?:in|with)\s+(?P<a>[\w ]+))?$", t) \
+        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})"
+                    r"(?:\s+(?:in|with)\s+(?P<a>[\w ]+))?$", t) \
+        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?(?P<n>[\w '&.-]+?)\s+(?:in|with)\s+(?P<a>[\w ]+)$", t)
+    if m:
+        app = app_name(m.group("a"), platform) if m.group("a") else None
+        if m.group("a") and not app:
+            return None
+        if app in ("Finder", "File Explorer", "System Settings", "Settings") or app_name(m.group("n"), platform) \
+                or re.search(r"\bsettings$", m.group("a") or ""):
+            return None
+        return [Step("open_item", {"item": _item(c, m.group("n")), "app": app}, c)]
+
+    # rename: "rename X to Y", "change the name of X to Y", "call X Y instead"
+    m = re.match(r"^(?:rename|re-name)\s+(?P<x>.+?)\s+(?:to|as|into)\s+(?P<y>.+)$", t) \
+        or re.match(r"^(?:change|switch)\s+the\s+name\s+of\s+(?P<x>.+?)\s+to\s+(?P<y>.+)$", t)
+    if m:
+        return [Step("rename", {"item": _item(c, m.group("x")), "new_name": _orig(c, m.group("y"))}, c)]
+
+    # a copy in place: "make a copy of the lease", "duplicate the budget"
+    m = re.match(r"^(?:make|create)\s+(?:a\s+)?(?:copy|duplicate)\s+of\s+(?P<x>.+)$", t) or re.match(r"^duplicate\s+(?P<x>.+)$", t)
+    if m:
+        return [Step("duplicate", {"item": _item(c, m.group("x"))}, c)]
+
+    # move / copy: "move invoice to the desktop", "put the photo list in the archive folder"
+    m = re.match(r"^(?P<v>copy|move|put|drop|stick)\s+(?P<x>.+?)\s+(?:to|into|in|onto|on)\s+(?P<y>.+)$", t)
+    if m:
+        y = m.group("y")
+        dest = user_folder(y)
+        is_folder = dest is not None or re.search(r"\bfolder$", y)
+        if m.group("v") in ("copy", "move") or is_folder:
+            return [Step("copy" if m.group("v") == "copy" else "move",
+                         {"item": _item(c, m.group("x")), "destination": dest or _item(c, y)}, c)]
+    return None
+
+
 def _orig(clause: str, lowered: str) -> str:
     """The original words (case and punctuation kept) that ``lowered`` came from: the grammar matched on normalised
     text, but typed text must be exactly what was said."""
@@ -541,7 +659,7 @@ QUESTION = re.compile(r"^(?:what|what's|whats|how|how's|who|who's|when|where|whi
 
 def compile_request(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
     got = _compile(text, platform, strict)
-    if got is not None and QUESTION.match(text.strip()) and not any(s.type == "read" for s in got[0]):
+    if got is not None and QUESTION.match(text.strip()) and not any(s.type in ("read", "find_file") for s in got[0]):
         got[0].append(Step("read", {"question": "question"}, source="question"))  # a question ends with its answer
     return got
 
@@ -564,7 +682,21 @@ def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step]
         if got is None:
             return None
         steps += got
+    steps = _fold(steps)
     return (steps, "grammar") if steps else None
+
+
+def _fold(steps: list[Step]) -> list[Step]:
+    """Merge app + text pairs that mean one item: "open notes and add X" is a new note X, not text typed into
+    whatever Notes shows; the same for Reminders."""
+    out: list[Step] = []
+    for s in steps:
+        if s.type == "append" and out and out[-1].type == "open" and out[-1].args.get("app") in ("Notes", "Reminders"):
+            app = out.pop().args["app"]
+            out.append(Step("add_note" if app == "Notes" else "add_reminder", {"text": s.args["text"]}, s.source))
+            continue
+        out.append(s)
+    return out
 
 
 __all__ = ["Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]

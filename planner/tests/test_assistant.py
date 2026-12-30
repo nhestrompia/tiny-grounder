@@ -658,3 +658,35 @@ def test_a_confirmed_row_that_is_selected_but_does_not_open_is_not_learned(tmp_p
     pending = {"request": "open the juice settings", "phrase": "juice", "labels": ["Energy"], "app": "System Settings"}
     asyncio.run(s.answer_ask(s.result, pending))
     assert "blocked" in sent[0] and s.memory.aliases("System Settings") == []
+
+
+def test_file_and_note_requests_compile_to_their_own_steps() -> None:
+    from grounder_planner.assistant.steps import compile_request
+    cases = {
+        "change the name of the cover letter to cover letter v2": [("rename", {"item": "cover letter", "new_name": "cover letter v2"})],
+        "move the scan to my downloads": [("move", {"item": "scan", "destination": "Downloads"})],
+        "put the tickets in the travel folder": [("move", {"item": "tickets", "destination": "travel"})],
+        "make a copy of the contract": [("duplicate", {"item": "contract"})],
+        "create a new folder called invoices in documents": [("new_folder", {"name": "invoices", "place": "Documents"})],
+        "start a music folder": [("new_folder", {"name": "music", "place": None})],
+        "where's the passport scan file": [("find_file", {"name": "passport scan"})],
+        "open notes.txt with notepad": [("open_item", {"item": "notes.txt", "app": "Notepad"})],
+        "bring up my pictures": [("open_folder", {"folder": "Pictures"})],
+        "jot down call the vet": [("add_note", {"text": "call the vet"})],
+        "open notes and add bring a jacket": [("add_note", {"text": "bring a jacket"})],
+        "remind me to pay the gas bill": [("add_reminder", {"text": "pay the gas bill"})],
+    }
+    for text, want in cases.items():
+        steps = compile_request(text, "windows" if "notepad" in text else "macos")[0]
+        assert [(s.type, s.args) for s in steps] == want, text
+
+
+def test_spoken_file_intents_are_what_the_done_gate_checks() -> None:
+    from grounder_planner.skills.intents import goal_intents
+    k = lambda g: [(i.kind, i.target, i.new) for i in goal_intents(g, spoken=True)]
+    assert k("change the name of the cover letter to cover letter v2") == [("rename", "cover letter", "cover letter v2")]
+    assert k("move the scan to my downloads") == [("move", "scan", "")]
+    assert k("create a new folder called invoices in documents") == [("create", "", "invoices")]
+    assert k("remind me to pay the gas bill") == [("create", "", "pay the gas bill")]
+    assert k("where's the passport scan file") == [("select", "passport scan", "")]
+    assert k("bring up my pictures") == [("navigate", "pictures", "")]
