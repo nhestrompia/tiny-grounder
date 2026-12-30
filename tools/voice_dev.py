@@ -183,6 +183,8 @@ def win_check(vm, t: dict) -> bool:
 
 def win_cleanup(vm, t: dict) -> None:
     win_ps(vm, win_prelude(t) + f"Remove-Item -Recurse -Force $D -ErrorAction SilentlyContinue; {t.get('cleanup', '')}")
+    if t.get("cleanup_gui"):  # per-user state (HKCU) is restored in the logged-in session, not the ssh one
+        win_gui(vm, t, t["cleanup_gui"])
 
 
 # ------------------------------------------------------------------ run
