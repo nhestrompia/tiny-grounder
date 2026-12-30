@@ -375,10 +375,13 @@ class VoiceSession(SkillsSession):
         step = Step("go_to", {"place": label}, "confirm")
         rep = StepReport(step.record())
         await self.resolve_or_pick(rep, step, "click", {"target": label}, "target")
+        if rep.verified and not await self.landed(label):
+            rep.ok = rep.verified = False
+            rep.error = f"{label!r} was selected but did not open"
         rep.path = "confirmed"
         self.reports.append(rep)
         intents = self._goal_intents(goal_core("Goal: " + str(pending.get("request") or "")))
-        problems = unmet(intents, Facts(steps=list(self.history), aliases={phrase: [label]})) if rep.verified else ["the click did not verify"]
+        problems = unmet(intents, Facts(steps=list(self.history), aliases={phrase: [label]})) if rep.verified else [rep.error or "the click did not verify"]
         assert self.memory is not None
         self.memory.set_pending_ask(None)
         if problems:
@@ -564,6 +567,26 @@ class VoiceSession(SkillsSession):
                 return res
         self.settle(rep, res, "skill" if name not in ("click", "toggle") else "rule")
         return res
+
+    async def landed(self, label: str, tries: int = 6) -> bool:
+        """A place is open when the front window's title is its label, or the page shows it as a heading (Windows
+        Settings keeps the title "Settings"). Selecting a row is not enough: some panes don't open on select."""
+        title = ""
+        for i in range(tries):
+            snap = await self.snap()
+            title = self.front_title()
+            if title and same_place(title, label):
+                self.mark_verified("landed", {}, f"front window {title!r}")
+                return True
+            heads = [e for e in (elements_of(snap) if snap is not None else []) if "heading" in str(e.get("role") or "")
+                     and same_place(elem_label(e), label)]
+            if heads:
+                self.mark_verified("landed", {}, f"heading {elem_label(heads[0])!r}")
+                return True
+            if i < tries - 1:
+                await asyncio.sleep(0.4)
+        self.trace.write("voice_not_landed", label=label, title=title)
+        return False
 
     def expansions(self, phrase: str) -> list[str]:
         """The phrase and the labels the alias skill (and, with learning on, confirmed asks) give it in this app."""
@@ -899,8 +922,9 @@ class VoiceSession(SkillsSession):
             label = ((hit or {}).get("control") or {}).get("label")
             if hit and label:
                 res = await self.skill("click", {"target": label})
-                self.memory.hit(hit["id"], bool(res.ok and res.verified))
-                if res.ok and res.verified:
+                ok = bool(res.ok and res.verified) and await self.landed(label)
+                self.memory.hit(hit["id"], ok)
+                if ok:
                     self.settle(rep, res, "memory")
                     return
         label, path = await self.choose(step, place, places=True)
@@ -910,6 +934,9 @@ class VoiceSession(SkillsSession):
         await self.resolve_or_pick(rep, step, "click", {"target": label}, "target")
         if rep.path == "rule" and path == "alias":
             rep.path = "alias"
+        if rep.verified and not await self.landed(label):
+            rep.ok = rep.verified = False
+            rep.error = f"{label!r} was selected but did not open (front window {self.front_title()!r})"
 
     async def do_quit(self, step: Step, rep: StepReport) -> None:
         """Quit the app (not just its window): its quit shortcut by ref, then its surface must be gone. A save prompt

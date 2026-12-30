@@ -417,8 +417,13 @@ def test_go_to_acts_on_an_alias_label_without_the_model(monkeypatch) -> None:
         clicks.append(args["target"])
         return Res(ok=True, verified=True, error="", evidence="clicked")
 
+    async def no_snap(**args):
+        return None
+
     monkeypatch.setattr(s, "candidates", fake_candidates)
     monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "snap", no_snap)
+    monkeypatch.setattr(s, "front_title", lambda: "Settings - Power & battery" if clicks else "Settings")
     rep = vs.StepReport({})
     asyncio.run(s.do_go_to(vs.Step("go_to", {"place": "battery"}), rep))
     assert clicks == ["Power & battery"] and rep.path == "alias" and rep.verified and s.model_calls == 0
@@ -462,9 +467,14 @@ def test_a_confirmed_ask_is_learned_only_when_the_postcondition_holds(tmp_path, 
         sent.append(payload)
         return "done"
 
+    async def no_snap(**args):
+        return None
+
     monkeypatch.setattr(s, "skill", fake_skill)
     monkeypatch.setattr(s, "skill_settled", fake_settled)
     monkeypatch.setattr(s, "_send_done", fake_done)
+    monkeypatch.setattr(s, "snap", no_snap)
+    monkeypatch.setattr(s, "front_title", lambda: "Energy")
     pending = {"request": "open the juice settings", "phrase": "juice", "labels": ["Energy"], "app": "System Settings"}
     asyncio.run(s.answer_ask(s.result, pending))
     assert sent == [{"completed": True}]
@@ -612,3 +622,39 @@ def test_scroll_more_stops_on_the_page_that_shows_the_wanted_row(monkeypatch) ->
     monkeypatch.setattr(s, "snap", fake_snap)
     asyncio.run(s.scroll_more({"sidebar", "wi-fi"}, stop=lambda e: e["label"] == "Users & Groups"))
     assert [a["direction"] for a in acts] == ["down"]  # the row stays on screen for the click
+
+
+
+def test_a_confirmed_row_that_is_selected_but_does_not_open_is_not_learned(tmp_path, monkeypatch) -> None:
+    from grounder_planner.assistant.memory import RecipeStore
+    s = make_session()
+    s.memory = RecipeStore(tmp_path / "r.jsonl")
+    s.settings.learn = True
+    sent: list = []
+
+    async def fake_skill(name, args):
+        r = _r(name, dict(args), "state_changes: change")
+        s.history.append(r)
+        return r
+
+    async def fake_settled(name, args, tries=3):
+        return await fake_skill(name, args)
+
+    async def fake_done(payload, result):
+        sent.append(payload)
+
+    async def no_snap(**args):
+        return None
+
+    async def no_sleep(t):
+        return None
+
+    monkeypatch.setattr(s, "skill", fake_skill)
+    monkeypatch.setattr(s, "skill_settled", fake_settled)
+    monkeypatch.setattr(s, "_send_done", fake_done)
+    monkeypatch.setattr(s, "snap", no_snap)
+    monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(s, "front_title", lambda: "Accessibility")  # the row was selected, the old pane stayed
+    pending = {"request": "open the juice settings", "phrase": "juice", "labels": ["Energy"], "app": "System Settings"}
+    asyncio.run(s.answer_ask(s.result, pending))
+    assert "blocked" in sent[0] and s.memory.aliases("System Settings") == []

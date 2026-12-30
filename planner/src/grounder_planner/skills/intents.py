@@ -173,12 +173,12 @@ def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
                 i.target = _clean(m.group("x"))
 
 
-def _shown(target: str, facts: Facts, names: Iterable[str] | None = None) -> bool:
+def _shown(target: str, facts: Facts, names: Iterable[str] | None = None, evidence_only: bool = False) -> bool:
     """Every content word of ``target`` is in what a verified step acted on or showed (its arguments and evidence).
     Arguments that only repeat the request (the app it named, the question it asked) are not evidence: an open of
     "my X" that lands on another window, or a read whose query names X, shows nothing about X."""
     want = _words(target)
-    seen = " ".join(" ".join(str(v) for k, v in r.args.items() if k not in REQUEST_ARGS) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
+    seen = " ".join(" ".join(str(v) for k, v in r.args.items() if k not in REQUEST_ARGS and not evidence_only) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
                     for r in facts.steps if r.ok and r.verified is True and (names is None or r.skill in names))
     have = set(_words(seen)) | {w.rstrip("s") for w in _words(seen)}
     if not want:
@@ -347,7 +347,8 @@ def unmet(intents: list[Intent], facts: Facts) -> list[str]:
             if not _shown(it.target, facts, ("read_value", "read_rows")):
                 why.append(f"nothing was read from {it.target!r}: the answer must come from that item")
         elif it.kind == "navigate" and it.target:
-            if not _shown(it.target, facts):
+            # what is shown, not what was clicked: a selected row whose pane did not open shows nothing
+            if not _shown(it.target, facts, evidence_only=True):
                 why.append(f"{it.target!r} is not shown: no verified step opened or showed it")
         elif it.kind in ("navigate", "submit"):
             if not any(str(r.evidence).startswith("navigated to") or r.skill in ("open_page", "press_buttons", "open_app", "open_file")
