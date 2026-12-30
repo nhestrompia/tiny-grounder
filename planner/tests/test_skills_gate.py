@@ -128,3 +128,39 @@ def test_a_task_whose_model_failed_mid_run_is_set_aside_and_rerun_once(tmp_path)
     assert any((out / "invalid").iterdir())
     rows = score.rows_of(str(out))
     assert [(r.task, r.ok, r.invalid) for r in rows] == [("t-1", True, "")]
+
+
+def test_score_marks_a_failed_run_with_an_ssh_reset_invalid(tmp_path):
+    for task, ok in (("t-reset", False), ("t-pass", True)):
+        d = tmp_path / "cfg" / task
+        d.mkdir(parents=True)
+        (d / "results.jsonl").write_text(json.dumps({"task_id": task, "success": ok, "tool_calls": 3}) + "\n")
+        (tmp_path / "cfg" / f"{task}.log").write_text("Connection reset by 10.0.0.9 port 22\n")
+    rows = {r.task: r for r in score.rows_of(str(tmp_path))}
+    assert rows["t-reset"].invalid == "ssh connection reset"
+    assert rows["t-pass"].invalid == "" and rows["t-pass"].ok  # a pass that survived a reset still counts
+
+
+@ZSH
+def test_a_task_whose_ssh_link_reset_is_set_aside_and_rerun_once(tmp_path):
+    port, out = free_port(), tmp_path / "out"
+    fake = tmp_path / "fake_bench.sh"
+    count = tmp_path / "count"
+    fake.write_text(textwrap.dedent(f'''\
+        #!/bin/zsh
+        DIR=$4; n=$(cat {count} 2>/dev/null || echo 0); echo $((n+1)) > {count}
+        mkdir -p $DIR
+        if [[ $n == 0 ]]; then OK=false; echo "Connection reset by 10.0.0.9 port 22"; else OK=true; fi
+        echo "{{\\"task_id\\": \\"$3\\", \\"success\\": $OK, \\"tool_calls\\": 2}}" > $DIR/results.jsonl
+    '''))
+    fake.chmod(0o755)
+    env = env_for(tmp_path, port, SKILLS_GATE_RUN=str(fake))
+    subprocess.run([str(GATE / "serve_ctl.sh"), "start", str(out)], env=env, timeout=60, check=True)
+    try:
+        subprocess.run([str(GATE / "task.sh"), "web", "cfg", "t-1", str(out)], env=env, timeout=120, check=True)
+    finally:
+        subprocess.run([str(GATE / "serve_ctl.sh"), "stop", str(out)], env=env, timeout=30)
+    assert count.read_text().strip() == "2"
+    assert "ssh_reset mid-task" in (out / "watchdog.log").read_text()
+    rows = score.rows_of(str(out))
+    assert [(r.task, r.ok, r.invalid) for r in rows] == [("t-1", True, "")]

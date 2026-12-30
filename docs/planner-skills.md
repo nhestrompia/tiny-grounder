@@ -347,8 +347,9 @@ diagnosed. Web fixtures are dev.
     creating another: "Do not add any tracks" still allows Add playlist when the goal creates a playlist.
 - **Open known instability: fx-ticket-followup-1.** It was a false success in v1 and a stall in v2. The follow-up
   asks for the assignment and the opening date, and E2B answered with the date line alone, which the evidence
-  supports. The planner does not check that an answer covers every part the question names. That check is not
-  built in this PR.
+  supports. Since 2d92776f, an answered finish must cover every part the question names (skills/answers.py:
+  a conservative check on record nouns and wh-words; a replay of the 85 dev web answered finishes refuses both
+  ticket-followup-1 false successes and flips no recorded pass). In v4 it fails without a claim (0 false).
 
 **v3** (all 36 Mac, 42 Windows and 24 web fixture tasks) ran on 3a622c1e (planner code 1e49b035) on Dec 28,
 09:20–10:05. At 09:45:17 the local llama-server stopped answering: every model call after that got "Connection
@@ -369,6 +370,22 @@ No Windows or Mac run had an ssh, scp or setup error. The new guards (consent, t
 prepend and set checks, the question rule) fired in no v3 run except booking-stop-1/2, which they turned into
 passes. The Windows validation false successes (prepend, set) are unmeasured until validation is rerun on a live
 server.
+
+**v4** reran every v3 INVALID run (11 Windows dev, 12 Windows validation, 1 Mac dev, 6 Mac validation) and all
+24 web fixtures on 19ee7a03 (planner code 2d92776f: v3 plus the answer-coverage check) on Dec 30, 21:37–22:00,
+through the committed runner (planner/skills_gate/), with the llama-server watchdog and a run-local ssh/scp shim
+for the Windows VM (one multiplexed connection, forwards over the master). No server failure, no ssh reset and
+no setup error: **0 INVALID, 0 reruns.**
+
+| set | v3 | v4 | false success | vs before |
+|---|---|---|---|---|
+| Windows dev (11 reruns) | 0/11 valid | 7/11 | 0 | with v3's 19 valid runs: **16/30, 0 false**, the same 16 tasks d2 passed |
+| Windows validation | 0/12 valid | 2/12 | **0** | v2 2/12 with 2 false (dev-services-startup-type, v7-notepad-prepend-line): the same 2 passes, and both false successes are now plain fails |
+| Mac dev (1 rerun) | 0/1 valid | 0/1 | 0 | with v3: 1/30, 0 false (d2 2/27). The one lost d2 pass is textedit-nondefault-font, a v3 run (see above) |
+| Mac validation | 0/6 valid | 0/6 | 0 | v2 0/3 valid; now all 6 valid, none passes |
+| web fixtures | 14/24, 1 false | 14/24 | **0** | the same 14 passes; fx-ticket-followup-1 is refused by the coverage check and fails without a claim |
+
+False successes are 0 on every set. E2B still does not generalise: Windows validation 2/12, Mac validation 0/6.
 
 **Earlier numbers that relied on the QUESTION bug:** 4 of 37 completed->answered conversions were on goals
 that ask nothing. E2B Mac g3 finder-search-select passed only through it (unverified text changes were still
@@ -484,7 +501,11 @@ uv run pytest -q tests/test_planner_skills_leakage.py           # leakage
 # web (host)
 uv run --extra demo python -m tools.local_agent_bench --models planner:skills-haiku --arms grounder \
   --max-turns 25 --max-wall-seconds 300 --task-set fx --task-ids <ids> --repeats 1 --out <dir>
-# Mac / Windows VMs: one task per lock hold
+# the E2B gate: llama-server under /tmp/tg-llama.lock with a health watchdog, one VM task per lock hold; a run
+# whose model server failed (model_error) or whose ssh link reset is INVALID, set aside and rerun once
+planner/skills_gate/gate.sh <outroot> skills-e2b <mac ids|none> <win ids|none> <web ids|none> fx
+python3 planner/skills_gate/score.py name=<outroot>/win@<ids> ... --list
+# Mac / Windows VMs by hand: one task per lock hold
 uv run --extra demo python -m demo.macapps.bench --agent planner:skills-haiku --tasks <id> --repeats 1 --out <dir>
 uv run --extra demo python -m demo.winapps.bench --agent planner:skills-haiku \
   --tasks-file demo/winapps/planner_families.json --tasks <id> --repeats 1 --out <dir>
