@@ -3,7 +3,8 @@
 #   task.sh mac|win|web CFG TASK OUTROOT [WEBSET]
 # mac/win run under the shared VM lock (/tmp/tg-macvm.lock, /tmp/tg-winvm.lock: owner file, released by trap, then
 # 30 s). A run whose planner trace ended in model_error (the local model server did not answer) is INVALID: it is
-# moved to OUTROOT/invalid/ and the task runs once more after the server is healthy again.
+# moved to OUTROOT/invalid/ and the task runs once more after the server is healthy again. So is a failed run whose
+# log or results show an ssh reset ('Connection reset by <host> port'): the VM link dropped, not the planner.
 # Env (read, never printed): SKILLS_GATE_MACENV / SKILLS_GATE_WINENV, scripts that export the VM settings
 # (MACVM_HOST/MACVM_KEY, WINVM_KEY/WINVM_KNOWN_HOSTS). A TASK of the form id@tasks.json picks the Windows task file.
 set -u
@@ -16,6 +17,12 @@ DIR=$OUT/$CFG/$TASK
 [[ -f $DIR/results.jsonl ]] && { echo "skip $CFG $TASK (done)"; exit 0; }
 
 model_down() { find $DIR -name '*.planner.jsonl' -exec grep -l '"outcome": "model_error"' {} + 2>/dev/null | grep -q . }
+
+ssh_reset() {
+  grep -rqsE '"success": *true' $DIR --include=results.jsonl && return 1
+  grep -qsE 'Connection reset by [^ ]+ port' $DIR.log && return 0
+  grep -rqsE 'Connection reset by [^ ]+ port' $DIR
+}
 
 run_once() {
   mkdir -p $DIR
@@ -46,10 +53,11 @@ locked() {
 
 $HERE/serve_ctl.sh ensure $OUT || { echo "INVALID $TASK: llama-server down"; exit 1; }
 locked
-if model_down; then
+why=""; if model_down; then why=model_error; elif ssh_reset; then why=ssh_reset; fi
+if [[ -n $why ]]; then
   mkdir -p $OUT/invalid
-  mv $DIR $OUT/invalid/$TASK-$(date +%s); mv $DIR.log $OUT/invalid/ 2>/dev/null
-  echo "$(date '+%F %T') $TASK: model_error mid-task, INVALID; rerunning once" >> $OUT/watchdog.log
+  ts=$(date +%s); mv $DIR $OUT/invalid/$TASK-$ts; mv $DIR.log $OUT/invalid/$TASK-$ts.log 2>/dev/null
+  echo "$(date '+%F %T') $TASK: $why mid-task, INVALID; rerunning once" >> $OUT/watchdog.log
   $HERE/serve_ctl.sh ensure $OUT || { echo "INVALID $TASK: llama-server down"; exit 1; }
   locked
 fi

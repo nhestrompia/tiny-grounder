@@ -6,6 +6,7 @@ A run is INVALID (infrastructure, left out of the rates) when:
 - the bench marks it invalid or harness_error, or its setup or reset failed;
 - it made no tool call and left no planner trace;
 - the planner session ended in ``model_error``: the local model server did not answer, so no decision was made;
+- it failed and its results or its task log (``<task dir>.log``) show an ssh reset (``Connection reset by <host> port``);
 - with an IDSFILE, a listed task left no result at all.
 
 A false success is a run the planner finished as ``completed`` or ``answered`` while the checker failed.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 
@@ -51,6 +53,22 @@ def _trace_facts(path: str) -> dict:
     return out
 
 
+SSH_RESET = re.compile(r"Connection reset by \S+ port")
+
+
+def _ssh_reset(record_line: str, base: str, top: str) -> bool:
+    if SSH_RESET.search(record_line):
+        return True
+    d = base
+    while True:  # the task log sits beside the task dir: OUT/CFG/TASK.log
+        log = d.rstrip(os.sep) + ".log"
+        if os.path.isfile(log) and SSH_RESET.search(open(log, encoding="utf-8", errors="replace").read()):
+            return True
+        if os.path.abspath(d) == os.path.abspath(top) or os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
+
+
 def task_id(raw: str) -> str:
     return raw.strip().split("@")[0]
 
@@ -76,6 +94,8 @@ def rows_of(directory: str) -> list[Row]:
                 why = "no tool call and no planner trace"
             elif facts["model_down"]:
                 why = "model server did not answer (model_error)"
+            elif not r.get("success") and _ssh_reset(line, base, directory):
+                why = "ssh connection reset"
             rows.append(Row(task=tid, ok=bool(r.get("success")), invalid=why,
                             false=bool(facts["claimed"] and not r.get("success")),
                             calls=int(r.get("tool_calls") or 0), wall=float(r.get("wall_seconds") or 0),
