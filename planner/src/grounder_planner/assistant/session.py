@@ -1300,7 +1300,7 @@ class VoiceSession(SkillsSession):
 
     # ------------------------------------------------------------------ helpers
 
-    async def skill(self, name: str, args: dict[str, Any]) -> SkillResult:
+    async def skill(self, name: str, args: dict[str, Any], retries: int | None = None) -> SkillResult:
         skill = self.registry.get(name)
         assert skill is not None, name
         args = {k: v for k, v in args.items() if k in skill.properties}
@@ -1309,7 +1309,7 @@ class VoiceSession(SkillsSession):
         res = self.history[-1]
         if name == "open_app" and res.ok and args.get("app"):
             self.current_app = str(args["app"])
-        for _ in range(2 if name == "open_app" else 0):
+        for _ in range((2 if retries is None else retries) if name == "open_app" else 0):
             # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
             if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
                 break
@@ -3869,20 +3869,59 @@ class VoiceSession(SkillsSession):
             if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", named) or not re.search(r"\.\w{2,4}$", named) else step.args.get("app")
         if not app and self.platform_key() == "macos":
             app = next((a for pat, a in MAC_VIEWERS if re.search(pat, named)), None)
+        started = time.monotonic()
         if app:
-            # the app that opened the document, raised (a plain snapshot stays on the file browser's surface); by the
-            # window's name only when the app's front window is another document (each miss waits out a timeout)
+            # v8: the opened document usually comes to the front by itself; a look first, then the app's own list of
+            # open documents (a read-only shell readback), and only then one raise of the app (an app the grounder
+            # can't observe waits out a 5 s timeout per open: three tries of two opens took 30 s or more)
             stem = re.sub(r"\.\w{2,4}$", "", item)
-            await self.nap(0.5)
-            raised = await self.skill("open_app", {"app": app, "window": None})
-            # v6: an app the grounder can't raise (each open waits out a 5 s timeout) is not tried again by window
-            if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3):
-                await self.skill("open_app", {"app": app, "window": stem})
-        if await self.opened_item(item):
+            if await self.opened_item(item, tries=3):
+                rep.ok = rep.verified = True
+                rep.evidence = f"{item} is open"
+                return
+            if await self.opened_by_shell(app, item, rep):
+                return
+            raised = await self.skill("open_app", {"app": app, "window": None}, retries=0)
+            if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3) \
+                    and time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
+                await self.skill("open_app", {"app": app, "window": stem}, retries=0)
+        left = self.OPEN_ITEM_SECONDS - (time.monotonic() - started)
+        if left > 0 and await self.opened_item(item, tries=max(2, min(8, int(left / 0.7)))):
             rep.ok = rep.verified = True
             rep.evidence = f"{item} is open"
+        elif app and await self.opened_by_shell(app, item, rep):
+            return
         else:
             rep.error = f"{item} did not open"
+
+    OPEN_ITEM_SECONDS = 14.0  # v8: a failed open_item gives up within this (after the open key)
+    WIN_PROCESS = {"notepad": "notepad", "paint": "mspaint", "wordpad": "wordpad", "photos": "Microsoft.Photos",
+                   "media player": "Microsoft.Media.Player"}
+
+    async def opened_by_shell(self, app: str, item: str, rep: StepReport) -> bool:
+        """v8: the file is open when ``app``'s own list of open documents (macOS: its documents; Windows: its
+        window titles) names it, read through the target's shell (read-only). False without a shell."""
+        from .shell import mac_app_documents, win_app_windows
+
+        if self.target_shell() is None:
+            return False
+        if self.platform_key() == "windows":
+            proc = self.WIN_PROCESS.get(app.casefold())
+            if not proc:
+                return False
+            got = await self.shell_readback(win_app_windows(proc), "app windows")
+        else:
+            got = await self.shell_readback(mac_app_documents(app), "app documents")
+        names = [n for n in str((got or {}).get("NAMES") or "").split("|") if n.strip()]
+        want = [w for w in re.findall(r"[\w']+", re.sub(r"\.\w{2,4}$", "", item).casefold())]
+        hit = next((n for n in names if want and all(w in re.findall(r"[\w']+", n.casefold()) for w in want)), None)
+        if hit is None:
+            return False
+        rep.ok = rep.verified = True
+        rep.path = "skill+shell"
+        rep.evidence = f"{app} has {hit!r} open"
+        self.mark_verified("landed", {}, rep.evidence)
+        return True
 
     HOME_SEARCH_SECONDS = 8.0
 

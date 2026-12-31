@@ -377,3 +377,72 @@ def test_v8_quit_at_most_five_windows(monkeypatch) -> None:
     rep = vs.StepReport({})
     asyncio.run(s.quit_windows("Notepad", win.receipt("uia-10", "open"), rep))
     assert not rep.ok and "still open" in rep.error and len(win.windows) == 2
+
+
+# ------------------------------------------------------------------ 6. open_item: bounded, and the app's own document list
+
+def test_v8_app_document_readbacks_are_read_only() -> None:
+    from grounder_planner.assistant import shell as vsh
+    mac = vsh.mac_app_documents("QuickTime Player")
+    assert "is running then" in mac and "name of every document" in mac and "activate" not in mac and "launch" not in mac
+    win = vsh.win_app_windows("notepad")
+    assert "Get-Process -Name 'notepad'" in win and "MainWindowTitle" in win and "Stop-Process" not in win
+    assert vsh.readback("NAMES=doorbell recording.aiff|other.mov")["NAMES"] == "doorbell recording.aiff|other.mov"
+
+
+def _open_item_session(monkeypatch, os_key, shell_names):
+    s = make_session()
+    s.platform_key = lambda: os_key
+    calls: list[tuple[str, Any]] = []
+
+    async def front_file_browser():
+        return SimpleNamespace(ok=True, verified=True, error="")
+
+    async def listed_here(item):
+        return {"ref": "ax-finder:r1:ax75", "label": "doorbell recording.aiff"}
+
+    async def act(*steps):
+        calls.append(("act", steps))
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def press(chord, row=None):
+        calls.append(("press", chord))
+        return True
+
+    async def opened_item(item, tries=8):
+        calls.append(("look", tries))
+        return False
+
+    async def skill(name, args, retries=None):
+        calls.append(("skill", name, retries))
+        return SimpleNamespace(ok=False, verified=None, error="open_failed: did not become observable")
+
+    async def shell_readback(script, what):
+        calls.append(("shell", what))
+        return {"NAMES": shell_names}
+
+    async def fast(_):
+        return None
+    for k, v in dict(front_file_browser=front_file_browser, listed_here=listed_here, act=act, press=press,
+                     opened_item=opened_item, skill=skill, shell_readback=shell_readback, nap=fast).items():
+        monkeypatch.setattr(s, k, v)
+    monkeypatch.setattr(s, "target_shell", lambda: object())
+    return s, calls
+
+
+def test_v8_a_viewer_the_grounder_cannot_raise_is_checked_by_its_document_list(monkeypatch) -> None:
+    s, calls = _open_item_session(monkeypatch, "macos", "doorbell recording.aiff")
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open_item(vs.Step("open_item", {"item": "doorbell recording"}), rep))
+    assert rep.verified and rep.path == "skill+shell" and "QuickTime Player" in rep.evidence
+    assert not [c for c in calls if c[0] == "skill"]  # no 5 s raise attempts once the app's own list shows it
+
+
+def test_v8_a_failed_open_item_tries_the_app_once_without_retries(monkeypatch) -> None:
+    s, calls = _open_item_session(monkeypatch, "macos", "")
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open_item(vs.Step("open_item", {"item": "doorbell recording"}), rep))
+    assert not rep.ok and rep.error == "doorbell recording did not open"
+    raises = [c for c in calls if c[0] == "skill"]
+    assert raises and all(c[2] == 0 for c in raises) and len(raises) <= 2
+    assert sum(c[1] for c in calls if c[0] == "look") <= 3 + 3 + 20

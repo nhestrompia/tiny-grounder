@@ -172,6 +172,14 @@ def mac_file_exists(folder: str, name: str) -> str:
     return f'if [ -e "{folder}"/{shlex.quote(name)} ]; then echo EXISTS=yes; else echo EXISTS=no; fi'
 
 
+def mac_app_documents(app: str) -> str:
+    """The names of the documents ``app`` has open (nothing when it isn't running; it is never launched); print
+    NAMES=a|b|... (read-only)."""
+    script = (f"set AppleScript's text item delimiters to \"|\"\n"
+              f"if application {_aq(app)} is running then tell application {_aq(app)} to return (name of every document) as text")
+    return f"echo NAMES=$(osascript -e {shlex.quote(script)} 2>/dev/null)"
+
+
 # --------------------------------------------------------------------------- Windows (the logged-in session, no admin)
 
 WIN_AUDIO = r"""Add-Type -TypeDefinition @'
@@ -256,6 +264,12 @@ def win_file_exists(folder: str, name: str) -> str:
     return f"if (Test-Path -LiteralPath (Join-Path ({base}) {_pq(name)})) {{ 'EXISTS=yes' }} else {{ 'EXISTS=no' }}"
 
 
+def win_app_windows(process: str) -> str:
+    """The window titles of a process (notepad, mspaint, ...) in the logged-in session; print NAMES=a|b|... (read-only)."""
+    return (f"'NAMES=' + ((Get-Process -Name {_pq(process)} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowTitle }} | "
+            "ForEach-Object { $_.MainWindowTitle }) -join '|')")
+
+
 def readback(out: str) -> dict[str, Any]:
     """The builders' printed values, typed: VOL as int, MUTED/DARK as bool, SIZE as int, SHOT as a path."""
     kv = parse_kv(out)
@@ -274,4 +288,4 @@ def readback(out: str) -> dict[str, Any]:
 
 __all__ = ["TargetShell", "shell_from_env", "parse_kv", "readback", "mac_volume", "mac_dark", "mac_maps", "mac_screenshot",
            "mac_reminder_state", "mac_reminder_find",
-           "mac_reminder_complete", "mac_file_exists", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
+           "mac_reminder_complete", "mac_file_exists", "mac_app_documents", "win_app_windows", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
