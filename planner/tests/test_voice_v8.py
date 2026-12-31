@@ -285,3 +285,95 @@ def test_v8_the_act_is_retried_once_after_the_popup_is_closed(monkeypatch) -> No
     assert [t for t, _ in sent] == ["act", "snapshot", "act", "open", "act"]
     assert sent[2][1] == {"actions": [{"op": "click", "ref": "u01:001"}]}  # by ref, never a keyless key
     assert sent[3][1] == {"destination": "uia-1115058"} and sent[4][1]["actions"] == acts
+
+
+# ------------------------------------------------------------------ 5. Windows: quit an app with several windows
+
+class FakeWin:
+    """A Windows desktop: windows by surface id (two may share a title); a closed window's surface stays readable
+    (the server's retention) but leaves the window list."""
+
+    def __init__(self, windows: dict[str, str], prompt: str = "") -> None:
+        self.windows = dict(windows)
+        self.retained: set[str] = set()
+        self.prompt = prompt
+        self.log: list[tuple[str, Any]] = []
+        self.front = next(iter(windows))
+
+    def listing(self) -> list[dict[str, str]]:
+        return [{"surface": sf, "title": t} for sf, t in self.windows.items()] + [{"surface": "uia-1", "title": "Taskbar"}]
+
+    def receipt(self, surface: str, kind: str, extra: dict | None = None) -> SimpleNamespace:
+        title = self.windows.get(surface, "")
+        data = {"surface": {"id": surface, "title": title}, "windows": self.listing(),
+                "controls": [{"ref": f"{surface}:tab", "role": "tab", "label": "notes"},
+                             {"ref": f"{surface}:close", "role": "button", "label": "Close"}], **(extra or {})}
+        return SimpleNamespace(ok=True, surface=surface, kind=kind, data=data, payload={"data": data}, text=self.prompt and
+                               f"Do you want to save changes to {title}?" or "", error_code="")
+
+    async def call(self, tool, args, skill=""):
+        self.log.append((tool, args))
+        if tool == "open":
+            sf = args["destination"]
+            if sf not in self.windows:
+                return SimpleNamespace(ok=False, surface="", kind="open", data={}, payload={}, text="", error_code="unknown_surface")
+            self.front = sf
+            return self.receipt(sf, "open")
+        if tool == "snapshot":
+            sf = args.get("surface") or self.front
+            if sf in self.retained or sf in self.windows:
+                r = self.receipt(sf, "snapshot")
+                return r
+            return SimpleNamespace(ok=False, surface="", kind="snapshot", data={}, payload={}, text="", error_code="unknown_surface")
+        if tool == "act":
+            a = args["actions"][0]
+            sf = a["ref"].split(":")[0]
+            if a.get("chord") == "ALT+F4" and not self.prompt:
+                self.windows.pop(sf, None)
+                self.retained.add(sf)
+                self.front = next(iter(self.windows), "uia-desktop")
+            return SimpleNamespace(ok=True, surface=sf, kind="act", data={"steps": [{"op": a["op"], "status": "settled"}]},
+                                   payload={}, text="", error_code="")
+        raise AssertionError(tool)
+
+
+def _quit_session(monkeypatch, win: FakeWin):
+    s = make_session()
+    s.platform_key = lambda: "windows"
+
+    async def fast(_):
+        return None
+    monkeypatch.setattr(s, "nap", fast)
+    monkeypatch.setattr(s, "call", win.call)
+    return s
+
+
+def test_v8_quit_closes_every_window_by_its_surface(monkeypatch) -> None:
+    win = FakeWin({"uia-10": "Untitled - Notepad", "uia-11": "Untitled - Notepad", "uia-12": "shopping.txt - Notepad",
+                   "uia-20": "Inbox - Mail"})
+    s = _quit_session(monkeypatch, win)
+    rep = vs.StepReport({})
+    first = win.receipt("uia-10", "open")
+    asyncio.run(s.quit_windows("Notepad", first, rep))
+    assert rep.verified and "3 window(s)" in rep.evidence and list(win.windows) == ["uia-20"]
+    keys = [a["actions"][0] for t, a in win.log if t == "act"]
+    assert [k["ref"] for k in keys] == ["uia-10:tab", "uia-11:tab", "uia-12:tab"]  # each by its own ref, never keyless
+    assert all(k["chord"] == "ALT+F4" for k in keys)
+    opens = [a["destination"] for t, a in win.log if t == "open"]
+    assert opens == ["uia-11", "uia-12"]  # the same-titled second window by surface id
+
+
+def test_v8_quit_stops_at_a_save_prompt_and_asks(monkeypatch) -> None:
+    win = FakeWin({"uia-10": "draft - Notepad"}, prompt="save")
+    s = _quit_session(monkeypatch, win)
+    rep = vs.StepReport({})
+    asyncio.run(s.quit_windows("Notepad", win.receipt("uia-10", "open"), rep))
+    assert not rep.ok and "save" in rep.error and "unsaved" in s.ask and "uia-10" in win.windows
+
+
+def test_v8_quit_at_most_five_windows(monkeypatch) -> None:
+    win = FakeWin({f"uia-{i}": f"n{i}.txt - Notepad" for i in range(10, 17)})
+    s = _quit_session(monkeypatch, win)
+    rep = vs.StepReport({})
+    asyncio.run(s.quit_windows("Notepad", win.receipt("uia-10", "open"), rep))
+    assert not rep.ok and "still open" in rep.error and len(win.windows) == 2

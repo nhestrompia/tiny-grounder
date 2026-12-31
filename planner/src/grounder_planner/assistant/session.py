@@ -2904,37 +2904,17 @@ class VoiceSession(SkillsSession):
             rep.error = res.error or f"{app} is not open"
             return
         surface = r.surface
-        chord = "ALT+F4" if self.platform_key() == "windows" else "CMD+Q"
-        if self.platform_key() == "windows":  # a terminal can hold focus there: never a keyless key (see SHELL_WINDOW)
-            ref = next((str(e["ref"]) for e in elements_of(r) if e.get("ref")), None)
-            await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
-        else:
-            await self.press(chord)
-        closes = 0
+        if self.platform_key() == "windows":
+            await self.quit_windows(app, r, rep)
+            return
+        await self.press("CMD+Q")
         for _ in range(3 + 4):
             await self.nap(1.2)
             try:
                 after = await self.call("snapshot", {"surface": surface}, skill="voice")
             except MacroStop:
                 after = None
-            gone = after is None or not after.ok or (after.surface and after.surface != surface)
-            if gone and self.platform_key() == "windows" and closes < 4:
-                # a Windows app quits per window: another window of the same app ("x.txt - Notepad") is closed too
-                # (only windows the receipts list as open: never a launch)
-                other = next((t for t, sid in self.window_targets.items()
-                              if isinstance(sid, str) and sid != surface
-                              and re.search(rf"(?i)(?:^|\s[-–—]\s){re.escape(app)}$", clean_title(t))), None)
-                if other is not None:
-                    try:
-                        r2 = await self.call("open", {"destination": self.window_targets[other]}, skill="voice")
-                    except MacroStop:
-                        r2 = None
-                    if r2 is not None and r2.ok and r2.surface:
-                        surface, closes = r2.surface, closes + 1
-                        ref = next((str(e["ref"]) for e in elements_of(r2) if e.get("ref")), None)
-                        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
-                        continue
-            if gone:
+            if after is None or not after.ok or (after.surface and after.surface != surface):
                 rep.ok = rep.verified = True
                 rep.evidence = f"{app} quit: its window {surface} is gone"
                 self.mark_verified("quit_app", {"app": app}, rep.evidence)
@@ -2944,6 +2924,86 @@ class VoiceSession(SkillsSession):
                 self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
                 return
         rep.error = f"{app} is still open"
+
+    QUIT_WINDOWS = 5  # Windows: at most this many windows of one app are closed per request
+    SAVE_PROMPT = re.compile(r"(?i)don.t save|do you want to (?:save|keep)|save changes")
+
+    async def front_window(self, surface: str, opened: Receipt | None = None) -> Receipt | None:
+        """v8, Windows: ``surface`` opened (brought to the front) by its own id, once more when the open didn't
+        arrive on it. The open receipt, None when the window is gone or never came up. (tiny-grounder refuses a key
+        by ref unless that window holds the foreground, so the key after this goes to it or nowhere.)"""
+        for attempt in range(2):
+            if opened is None or attempt:
+                try:
+                    opened = await self.call("open", {"destination": surface}, skill="voice")
+                except MacroStop:
+                    opened = None
+            if opened is not None and opened.ok and opened.surface == surface:
+                return opened
+            await self.nap(POLL_SECONDS)
+        return None
+
+    async def quit_windows(self, app: str, first: Receipt, rep: StepReport) -> None:
+        """v8, Windows: an app quits per window. Each remaining window of ``app`` (from a fresh window list, at most
+        QUIT_WINDOWS) is opened and confirmed in front, then Alt+F4 by its ref; a window that won't come forward is
+        closed by its own Close button by ref instead (never a key that could land on another window: the desktop
+        takes Alt+F4 as shut down). A save prompt stops the step with a question: unsaved work is never discarded."""
+        mine = re.compile(rf"(?i)(?:^|\s[-\u2013\u2014]\s){re.escape(app)}$")
+        closed: list[str] = []
+        surface, opened = first.surface, first
+        for _ in range(self.QUIT_WINDOWS):
+            opened = await self.front_window(surface, opened)
+            if opened is None:
+                rep.error = f"{app}'s window {surface} would not come to the front"
+                return
+            ref = next((str(e["ref"]) for e in elements_of(opened) if e.get("ref")), None)
+            sent = await self.act({"op": "key", "chord": "ALT+F4", **({"ref": ref} if ref else {})}) if ref else None
+            if sent is None or not sent.ok or step_failed(sent, "unavailable"):
+                # the key was refused (the window didn't hold the foreground): its own Close button, by ref
+                close = next((str(e["ref"]) for e in elements_of(opened) if e.get("ref") and elem_label(e).strip() == "Close"
+                              and "button" in str(e.get("role") or "")), None)
+                self.trace.write("voice_quit_close_button", surface=surface, found=bool(close))
+                if close is None:
+                    rep.error = f"{app}'s window {clean_title(active_title(opened))!r} would not come to the front"
+                    return
+                await self.act({"op": "click", "ref": close})
+            gone = False
+            for _ in range(7):
+                await self.nap(POLL_SECONDS * 2)
+                try:
+                    after = await self.call("snapshot", {"surface": surface}, skill="voice")
+                except MacroStop:
+                    after = None
+                listed = [str(w.get("surface")) for w in window_list(after)] if after is not None and after.ok else []
+                # the server keeps a closed window's surface for a while: the fresh window list is the authority
+                if after is None or not after.ok or (after.surface and after.surface != surface) \
+                        or (listed and surface not in listed):
+                    gone = True
+                    break
+                if self.SAVE_PROMPT.search(after.text or ""):
+                    rep.error = f"{app} asks whether to save changes"
+                    self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
+                    return
+            if not gone:
+                rep.error = f"{app} is still open"
+                return
+            closed.append(surface)
+            # the next window of the same app ("x.txt - Notepad"), from the server's current window list (two windows
+            # can share a title, so never by title alone); only windows that list shows: never a launch
+            try:
+                look = await self.call("snapshot", {}, skill="voice")
+            except MacroStop:
+                look = None
+            wins = window_list(look) if look is not None and look.ok else window_list(self._last_receipt)
+            nxt = next((str(w["surface"]) for w in wins if w.get("surface") and str(w["surface"]) not in closed
+                        and mine.search(clean_title(str(w.get("title") or "")))), None)
+            if nxt is None:
+                rep.ok = rep.verified = True
+                rep.evidence = f"{app} quit: {len(closed)} window(s) closed, none left"
+                self.mark_verified("quit_app", {"app": app}, rep.evidence)
+                return
+            surface, opened = nxt, None
+        rep.error = f"{app} is still open" + (f" ({len(closed)} windows closed)" if closed else "")
 
     async def do_append(self, step: Step, rep: StepReport) -> None:
         res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": None})
