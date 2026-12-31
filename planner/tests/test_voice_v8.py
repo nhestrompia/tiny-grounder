@@ -654,3 +654,10 @@ def test_v8_a_search_for_a_question_reads_the_answer() -> None:
                      "roughly how many github stars has the vue framework got", "windows")
     assert [s.type for s in st] == ["search", "read"]
     assert [s.type for s in sp.to_steps([{"type": "search", "args": {"query": "cat videos"}}], "search for cat videos", "windows")] == ["search"]
+
+
+def test_v8_stick_on_one_of_those_videos() -> None:
+    from grounder_planner.assistant.steps import web_intent
+    w = web_intent("can you stick on one of those crackling fireplace videos")
+    assert w.address == "youtube.com/results?search_query=crackling+fireplace+videos" and w.play
+    assert web_intent("turn on the lights") is None

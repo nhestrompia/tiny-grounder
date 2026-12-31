@@ -364,15 +364,18 @@ def web_intent(text: str) -> WebIntent | None:
                          expect=(sym,), answer="price" if question else "")
 
     # media: play X (on a free web player)
-    m = re.search(r"^(?:play|put on|turn on|listen to|i want to (?:hear|listen to)|start playing)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
+    # v8: "can you stick on ...", "throw on ...", "pop on ..." too
+    m = re.search(r"^(?:(?:can|could|would) you\s+|please\s+)?(?:play|put on|turn on|listen to|i want to (?:hear|listen to)|start playing|"
+                  r"stick on|throw on|pop on|blast)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
     if m and t.startswith("turn on") and not re.search(r"\b(?:music|songs?|radio|playlist|podcast|jazz|rock|pop|blues|hip hop|rap|"
                                                        r"classical|country|reggae|metal|lofi|lo-fi|techno|edm|soul|funk|disco)\b", t):
         m = None  # "turn on bluetooth" is a toggle, "turn on some jazz" is media
     if m and not re.search(r"\b(?:file|song file|local|my music library|from my|the music app|in music|downloads?|"
                            r"recording|voice memo|on my desktop)\b", t) and not HERE.search(t):  # v6: a file here is opened
-        x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", m.group("x")).strip()
+        x = re.sub(r"^(?:one of (?:those|these|them|the)|any of (?:those|these)|some of (?:those|these|the))\s+", "", m.group("x").strip())
+        x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", x).strip()
         if x:
-            q = x if re.search(r"\b(?:music|song|songs|playlist|album|mix|video|radio|podcast)\b", x) or len(x.split()) > 3 else f"{x} music"
+            q = x if re.search(r"\b(?:music|song|songs|playlist|album|mix|videos?|radio|podcast|sounds?|asmr|ambience)\b", x) or len(x.split()) > 3 else f"{x} music"
             dom = site if site in ("open.spotify.com", "soundcloud.com") else "youtube.com"
             return WebIntent("music", SEARCH_TEMPLATES[dom].format(q=url_q(q)), f"{q} {dom.split('.')[0]}",
                              site=site_name or "youtube", site_query=q, expect=("youtube",) if dom == "youtube.com" else (),
