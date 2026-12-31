@@ -5,7 +5,7 @@ did and whether it checked the result. No cloud model runs at any point: speech 
 clip on the host), the only language model is Gemma 4 E4B (Q4_K_M, llama.cpp, local; E2B in voice-v0), and every action goes through
 tiny-grounder's MCP tools.
 
-## Run it (current setup: voice-v3, Gemma 4 E4B, `planner/configs/voice-v1.toml`)
+## Run it (current setup: voice-v4, Gemma 4 E4B, `planner/configs/voice-v4.toml`)
 
 Everything runs on the host Mac. The only GUI it drives is the VM's (`--target mac-vm` or `--target win-vm`); the
 host microphone is used only for push to talk. One shell for the model server, one for the agent.
@@ -16,7 +16,7 @@ cd <repo>                                        # this worktree
 
 # shell 1: the local E4B server on 127.0.0.1:8091. It takes /tmp/tg-llama.lock and refuses to start if another
 # model server holds it; Ctrl-C stops the server and releases the lock. Ready in ~10 s.
-tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v1.toml
+tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v4.toml (-np 3)
 
 # shell 2: the agent. The VM credentials come from the existing env scripts (MACVM_*, winenv.sh);
 # runs/voice/env.sh (local, not in git) sources them.
@@ -36,16 +36,18 @@ grounder-voice --no-address-bar ...                      # strict mode, see belo
 grounder-voice recipes list|show ID|delete ID|clear
 ```
 
-`--config` defaults to `planner/configs/voice-v1.toml` (rules, then the E4B grammar splitter, no free planner). Each
-request starts `tools/vm_mcp.py`, a stdio relay that takes the VM's lock (`/tmp/tg-macvm.lock` or `/tmp/tg-winvm.lock`)
-for that request only, starts tiny-grounder in the VM and tunnels it back. If another run holds the lock the request
-waits. Each request ends with one line: `done-verified`, `done-unverified`, `asked: <question>` or
+`--config` defaults to `planner/configs/voice-v4.toml` (rules, then the E4B grammar splitter, no free planner; the
+server keeps 3 prompt slots: split, re-plan, other). One grounder-voice run opens one `tools/vm_mcp.py --session`
+relay and keeps it for all its requests: the VM's lock (`/tmp/tg-macvm.lock` or `/tmp/tg-winvm.lock`) is held for the
+session and released on exit and on Ctrl-C. A dropped connection is reopened once (a request that had not acted yet
+is rerun; one that had acted asks to be said again). On Windows the relay carries its ssh and tunnels over one mux
+master (`tools/sshmux`). `--fresh-session` brings back one relay per request. If another run holds the lock the
+session waits. Each request ends with one line: `done-verified`, `done-unverified`, `asked: <question>` or
 `blocked: <reason>`, plus timings (speech end → transcript, → first action, → done) and the path that handled each
 step. Sessions are logged to `~/.grounder-voice/sessions.jsonl` (no audio is kept).
 
-Windows, long sessions: the VM's sshd resets new tunnels after several in a row. If requests start failing with a
-connection error, put the multiplexing shim first on PATH (`export PATH=<frozen worktree>/runs/voice/sshwrap:$PATH`,
-local, not in git) or wait a minute.
+Windows: the VM's sshd resets new tunnels after several in a row; `--session` puts `tools/sshmux` (an ssh/scp shim:
+one ControlMaster connection, forwards carried over it, 0.3 s between new connections) first on PATH by itself.
 
 Stop everything: Ctrl-C in shell 2 (the relay releases the VM lock when it exits), then Ctrl-C in shell 1 (the
 server exits and `/tmp/tg-llama.lock` is removed). Check: `ls -d /tmp/tg-*.lock` lists nothing of yours, and
@@ -61,24 +63,24 @@ Each check released its VM lock; the server was stopped and `/tmp/tg-llama.lock`
 
 Works well (most dev and benchmark passes):
 - Mac: notes and reminders; open, new folder, rename, move, copy for items in a named folder ("in Downloads");
-  timers, alarms, calendar events (Clock and Calendar); opening apps and common Settings panes.
+  "open my <file>" with no folder (the front folder, then a home search; it asks when several match); timers, alarms, calendar events (Clock and Calendar); opening apps and common Settings panes.
 - Windows web (Edge): weather, unit and currency conversions, "search X", "open X on <site>", play a video on a
   named site, new tab, bookmark this page.
 - Windows Settings toggles that exist on the unactivated VM: clipboard history, scroll bars, animations,
   Do not disturb.
 
 Known to fail or be unreliable:
-- Reading facts off a page on the Mac (prices, tips, weather in Safari): the agent opens the page but often can't
-  read the answer back.
+- Reading facts off a page (prices, tips, definitions, numbers in prose), on both OSes: v4 reads tables and OCR and
+  copies only a value of the asked type, so it rarely invents one, but it often ends done-unverified.
 - Volume and mute on the Mac (the slider doesn't take the value).
-- File requests without a folder ("open the budget file"), and Windows desktop file operations (Explorer shows
-  extensions, names don't match).
+- Windows desktop file operations (Explorer shows extensions, names don't match); the Windows no-folder search is
+  untested.
 - Windows Personalization settings (disabled: the VM isn't activated), games (chess moves), multi-site
   comparisons, and anything that needs more than 6 steps or 2 re-plans.
 - macOS autocorrect can change typed note text; the agent then says done-unverified rather than claiming success.
 - A request it can't split into known steps becomes a question (`asked: ...`); rephrasing as one action helps.
 
-In the everyday benchmark the agent is `planner:planner/configs/voice-v1.toml` (product mode); the older
+In the everyday benchmark the agent is `planner:planner/configs/voice-v4.toml` (product mode); the older
 `voice-v0.toml` / `voice-v0-strict.toml` (E2B) still work and set `planner.mode = "voice"` too.
 
 ## Architecture: the model chooses, it never plans freely
@@ -888,8 +890,157 @@ apps.
 
 `python3 tools/voice_latency.py RUN_DIR...` prints these numbers from planner traces.
 
+## voice-v4: speed and accuracy (frozen commit e34d9b67, Dec 31)
+
+**Speed (all generic, with unit tests):**
+- **Polls instead of fixed sleeps.** navigate, search and click-first-result had fixed 1.2 s and 2.0 s sleeps. They now
+  use a server-side wait in the same act (until the old page's title text is gone), then client looks every 0.25 s
+  (`POLL_SECONDS`; at most `POLL_LOOKS` = 8 looks, the later ones spread over the rest of the bound). The looks stop as soon as the title or the address changes,
+  within the same 9.6 s bound as before. A refused look ends the wait, because polling costs tool calls. Unit tests
+  with a fake clock cover the early exit and the timeout.
+- **One VM MCP session per grounder-voice run** (`tools/vm_mcp.py --session`: the proxy's multi-turn mode, no
+  per-request call budget). The lock is held for the session and released on exit, Ctrl-C and SIGHUP. A dropped
+  connection is reopened once: a request that hadn't acted is rerun, and one that had acted asks to be said again.
+  Windows carries ssh and its tunnels over one ControlMaster (`tools/sshmux`).
+- **The E4B split starts with the first snapshot**, in parallel. The split and re-plan prompts share one prefix (the
+  split's system prompt and few-shot, then the recovery turns), and llama-server runs 3 slots (split, re-plan,
+  other), so each keeps its cache. `tools/voice_cache_eval.py` (generic requests, 12 calls each, prefill median /
+  p90):
+
+  | prompt | cached tokens | split prefill | re-plan prefill |
+  |---|---|---|---|
+  | v3 (separate prompts, 1 slot) | 0 | 1299 / 1322 ms | 1320 / 1350 ms |
+  | v4 shared prefix, 1 slot | 1948 / 1952 | 118 / 121 ms | 638 / 655 ms |
+  | **v4 shared prefix, 3 slots** | 1954 / 2776 | **76 / 99 ms** | **108 / 110 ms** |
+
+  In the benchmark traces the split prefill is 68–96 ms with ~1960 cached tokens. Decode (~0.6 s for a split) is now
+  most of the split time.
+
+**Accuracy (all generic, with unit tests):**
+- **Landing from the address, not the title.**
+  - Edge: `read_text` on the address field.
+  - Safari: the focused field's value (ax has no `read_text`), with Escape after.
+  - A search-engine host (Bing, Google, DuckDuckGo, Yahoo results) never counts as an asked site.
+  - When the address can't be read, the open is done-unverified, never done-verified.
+  - The tests cover the three v3 shapes: a title without the site, a results page, the real site.
+  - A site's own search that goes straight to an article (Wikipedia's Go) is a landing.
+  - A website asked for by name with no known address ("go to the … website") compiles to a search. The search's
+    first result is then opened, and the results page is never the landing.
+- **Opening the first result.**
+  - The candidates are organic results by block: a cite line ("Site https://… › path"), then that block's title
+    link. AI-overview sources, carousels, news, ads and "people also ask" are skipped.
+  - On Windows the snapshot budget is 12000: the 3000-token tree held none of Bing's results, and the bigger budget
+    costs the same ~20 ms.
+  - Edge on a results page: a UIA click on a result link does nothing, and Enter on the focused link opens it in a
+    new tab. So the keys go first, without the old-title wait.
+  - It's confirmed by the address moving off the search host.
+  - Links whose labels hold "…" or an emoji go last: their refs never resolve (`stale_ref`, the live name differs).
+  - A stale ref is relocated by label once. There's one retry with the next result, and only from a results page.
+- **Files with no folder** ("open my …").
+  - The folder the file browser shows is checked first; else the home folder is searched (Finder: Home, Find,
+    the home scope; Explorer: `%USERPROFILE%` and its search box).
+  - Exactly one match opens. Several (counted per result row) ask "Which one…?". None says so.
+  - A rule takes "open / pull up / bring up my <name>" when the name isn't an app, folder, site or setting.
+  - The Windows half was not exercised.
+- **Reading answers off pages.**
+  - The page is re-walked first (on Windows the cached walk dates from when the old page left). The text is read
+    from the find matches for the subject and the asked attribute.
+  - The tables of matched rows are read with `read_rows`; on the Mac, where find names no table, the page's first
+    two tables. An infobox read one cell per row is paired label → value.
+  - Then OCR (both receipt shapes).
+  - A rule copies a typed value only from a line that names the asked attribute, in that attribute's unit family. A
+    depth is a length, never a percent or a weight. Short and "max" lines come first, and in prose the attribute must
+    stand right before the number.
+  - A temperature in the asked scale; a price with a currency.
+  - A model answer that isn't of the asked type is refused. No grounded answer ends done-unverified, with what was
+    found.
+- **Robustness found on my own dev requests:**
+  - Edge sometimes refuses typing after losing the foreground (the act is ok, its step failed). The agent raises the
+    window, presses Escape and types once more.
+  - A Finder search that hadn't finished filling in stopped too early. It now needs two stable looks and 1.5 s.
+  - Raising TextEdit by window name wasted ~12 s on server timeouts; the app is raised instead.
+  - The consent decline polls every 0.5 s instead of a fixed 2 s.
+- **Dev harness:** each web request starts from a clean Edge (one tab; `--hide-crash-restore-bubble`). Tabs left from
+  earlier requests had made UIA calls take seconds. Six new read requests (3 Mac, 3 Windows), 3 no-folder file
+  requests, a first-result request and a site-by-name request. All are under the word-Jaccard bound, and the leakage
+  tests pass.
+
+**Dev check (my own requests, at the frozen code):**
+- Windows web: 17/19, 0 false successes (start of round: 10/19 with 2). The 2 misses end unverified: a definition
+  read, and a distance the page answers only in prose.
+  - One pass is the harness's: a video-site first result whose labels all carry emoji ends blocked, but the title
+    check passes.
+- Mac: 31/32, 0 false successes. The new requests are 5/6 (3 reads 2/3; 3 no-folder 3/3, including the ask). The
+  miss is a boiling-point read that ends unverified.
+
+**Everyday runs, frozen at e34d9b67** (all 30 Mac tasks, Win web 23, Win settings 4). Haiku numbers are the existing
+records on the same tasks; Haiku turns are the records' `turns` field.
+
+| set | tasks | voice-v4 pass | Haiku pass | v4 claimed-but-failed | Haiku claimed-but-failed | median done (v4 / Haiku) | p90 done (v4 / Haiku) | median tool calls (v4 / Haiku) | model calls (v4) / Haiku turns |
+|---|---|---|---|---|---|---|---|---|---|
+| Mac desktop | 30 | 14 | 26 | **0** | 2 | **6.0 s** / 16.3 s | **12.4 s** / 36.6 s | 13.5 / 12.5 | **44** / 437 |
+| Win web, product | 23 | 9 | 14 | 5 | 9 | **4.5 s** / 12.8 s | **18.1 s** / 38.7 s | 8 / 8 | **29** / 274 |
+| Win settings (dev) | 4 | 2 | n/a | 0 | n/a | 8.0 s | 11.6 s | n/a | 6 |
+
+Against v3:
+- Mac, on the same 15 tasks as the stopped v3 run: 9 → 11 passes (a file opened without its folder, and a weather
+  read), none lost; median done 9.4 → 7.3 s. Claimed-but-failed stays 0.
+- Win web (v3 rerun at 3ef5d7d2: 8/23, 5 claimed-but-failed, 5.2 s, 6 calls, 30 model calls): 9/23, 5, 4.5 s, 8
+  calls, 29.
+- Win settings: 2/4 again, the same two misses.
+
+The gap to Haiku is 12 tasks on the Mac and 5 on Win web. Tool calls are at Haiku's median on Win web and one above it
+on the Mac.
+
+**Root causes (counts and categories only; no fixes from these traces):**
+- **Mac (16 misses, 0 claimed):**
+  - no step type for the request (zip, screenshot, mark a reminder done, sticky note, play a file): 5;
+  - System Settings or Sound controls not found (volume, mute, clock seconds, natural scrolling): 4;
+  - reads that ended unverified (a percent calculation, a stock price, a note's contents): 3;
+  - Maps place or search not opened: 2;
+  - the finish rule refused an unverified change (a dictionary lookup, a TextEdit save): 2.
+- **Win web (14 misses, 5 claimed):**
+  - 3 claimed: a named site compiled to a plain search, so the results page passed as the landing (the plan's own
+    address was the search). The site-by-name rule above covers only "… website / site" phrasings.
+  - 1 claimed: a chart opened on another exchange's site.
+  - 1 claimed: a headline read that wasn't the top one.
+  - 4 reads ended unverified: price, count, definition, a number in prose.
+  - 4 asked or refused: a board move, zoom, a recipe search with a refused finish, a translation.
+  - 1 close-tab miss.
+- **Win settings (2):** 24-hour time (the toggle isn't on the named page) and dark mode (Personalization is disabled on
+  the unactivated VM).
+
+**Latency.** The bench clock starts at the request text. Speech end → transcript is ASR (84 ms; unchanged).
+
+| from request start | Mac v3 (15) median / p90 | **Mac v4 (30)** | Win web v3 rerun (23) | **Win web v4 (23)** |
+|---|---|---|---|---|
+| plan ready | 1.94 / 3.51 s | **0.86 / 1.02 s** | 0.81 / 2.13 s | **0.70 / 0.97 s** |
+| first action | 2.08 / 4.81 s | **0.92 / 1.49 s** | 0.82 / 2.13 s | **0.71 / 0.97 s** |
+| done | 9.11 / 13.97 s | **5.83 / 12.18 s** | 4.95 / 15.88 s | **4.20 / 17.84 s** |
+
+- Idle time between calls ("rest") on Win web went from 63 s to 17 s over the same 23 tasks (42% → 10% of the wall
+  time). On the Mac it's 12%.
+- A re-plan takes 0.12 s on average on Win web (v3: 0.29 s) and 0.23 s on the Mac (v3: 0.51 s).
+- Win web's done p90 rose: reads now do more work (re-walk, tables, OCR) instead of giving up.
+- Interactive MCP setup is now paid once per session. The first request pays 0.97 s on the Mac and 3.5 s on Windows;
+  later requests pay 0 (typed checks: Mac first action 1.5 ms and done 0.43 s on the second request; Windows first
+  action 5.7 ms).
+- Where the time goes now on Win web: act 42%, snapshot 22%.
+
+**VM state after the round:**
+- Windows: clipboard history and scroll bars were set back to their defaults after the settings run (checked in the
+  registry). The dev harness leaves Edge with one tab.
+- Mac: the dev files the no-folder requests create are removed by each request's cleanup.
+
+**Tests:** planner 837 passed, 2 skipped (leakage tests included). Root 3416 passed, 81 skipped.
+
 ## Known gaps
 
+- **voice-v4:** Mac desktop 14/30 against Haiku's 26/30 (0 claimed-but-failed against 2). Win web 9/23 against 14/23
+  (5 claimed-but-failed against 9). Three of the five claimed failures come from a site named without "website" that
+  compiles to a plain search, so the results page passes as its landing. Edge result links whose labels hold "…" or an
+  emoji can't be clicked. There's no step type for zip, screenshot, sticky notes or marking a reminder done. See the
+  voice-v4 section.
 - **voice-v1 (E4B splitter):** the splitter is rarely reached. Most losses are rule mis-parses that run first, and
   executor or done-rule failures after a correct plan (see the voice-v1 section).
 - **voice-v3:** Mac desktop 9/15 against Haiku's 14/15 (Safari reads, volume, open without a folder). Win web 8/23
