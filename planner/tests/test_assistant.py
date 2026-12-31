@@ -2507,3 +2507,23 @@ def test_v5_maps_route_form_with_both_ends_is_a_route(monkeypatch) -> None:
     rep = vs.StepReport(step={})
     asyncio.run(s.do_maps(vs.Step("maps", {"origin": "fairview", "destination": "gresham"}), rep))
     assert rep.verified, rep
+
+
+def test_v5_file_ops_act_on_the_item_never_the_selected_folder_in_the_tree(monkeypatch) -> None:
+    s = _mac("windows")
+    matches = [{"type": "navigation", "role": "treeitem", "label": "Local Disk (C:)", "ref": "nav", "selected": True},
+               {"type": "control", "role": "option", "label": "budget.txt", "ref": "item"}]
+
+    async def call(name, args, skill=""):
+        data = {"matches": matches if name == "find" else []}
+        return SimpleNamespace(ok=True, text="", data=data, payload=data)
+
+    monkeypatch.setattr(s, "call", call)
+    assert asyncio.run(s.item_ref("budget")) == "item"
+    s._last_receipt = SimpleNamespace(data={"navigation": [{"ref": "nav", "role": "unknown", "label": "Local Disk (C:)", "selected": True}],
+                                            "other_controls": [{"ref": "item", "role": "option", "label": "budget.txt", "selected": True}]},
+                                      text="", ok=True, surface="uia-1")
+    s._last_receipt.payload = s._last_receipt.data
+    assert s.selected_ref() == "item"
+    matches[:] = matches[:1]  # only the tree's folder: no item to act on
+    assert asyncio.run(s.item_ref("budget")) is None

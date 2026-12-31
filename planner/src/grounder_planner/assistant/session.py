@@ -1854,6 +1854,16 @@ class VoiceSession(SkillsSession):
                 self.nav_landed = rep.evidence
             if step.args.get("site_search") and step.args.get("site_query"):
                 await self.site_search(step, rep, title)
+            if step.args.get("intent") == "wiki" and re.search(r"(?i)\bsearch results\b", title):
+                # Wikipedia's Go found no article by that name: its first result is the article, never the results
+                # page itself (a snippet there is not the article's answer)
+                sub = StepReport(step={})
+                await self.click_first_result(sub)
+                self.trace.write("voice_wiki_first_result", ok=sub.ok, verified=sub.verified, error=sub.error[:120])
+                if not sub.verified:
+                    rep.verified, rep.soft = False, True
+                    rep.evidence = f"Wikipedia showed search results for {step.args.get('site_query')!r}, and no article opened"
+                    self.unverified.append(rep.evidence)
         else:
             rep.ok = bool(title)
             rep.error = f"the page title {title!r} does not show {expect}"
@@ -2827,8 +2837,7 @@ class VoiceSession(SkillsSession):
                 got = await self.call("find", {"text": str(step.args["item"]), "k": 20}, skill="voice")
             except MacroStop:
                 got = None
-            listed = [str(x.get("text") or "") for x in (got.data.get("matches") or [] if got is not None and got.ok
-                                                          and isinstance(got.data, dict) else []) if isinstance(x, dict)]
+            listed = [elem_label(e) for e in (elements_of(got) if got is not None and got.ok else [])]
             exts = {m.group(0) for t in listed if same_file(t, str(step.args["item"]))
                     for m in [re.search(r"\.[A-Za-z0-9]{1,5}$", t.strip())] if m and norm_label(t) != norm_label(str(step.args["item"]))}
             if len(exts) == 1:
@@ -2895,7 +2904,11 @@ class VoiceSession(SkillsSession):
         if not (res.ok and res.verified):
             self.settle(rep, res, "skill")
             return
-        await self.press("CTRL+X" if windows else "CMD+C", self.selected_ref())
+        row = await self.item_ref(item)  # never the navigation pane's selected folder: a cut there moves the folder
+        if not row:
+            rep.error = f"{item!r} is not listed"
+            return
+        await self.press("CTRL+X" if windows else "CMD+C", row)
         await self.do_open_folder(Step("open_folder", {"folder": dest}, step.source), rep)
         if not rep.verified:
             return
@@ -2953,11 +2966,27 @@ class VoiceSession(SkillsSession):
             got = await self.act({"op": "key", "chord": chord, "ref": ref})
         return bool(got is not None and got.ok)
 
+    async def item_ref(self, item: str) -> str | None:
+        """The listed item's own ref (a find match that is the named file), never the navigation pane's current folder,
+        which is selected too in File Explorer: a copy or a menu on that one acts on the whole folder."""
+        try:
+            got = await self.call("find", {"text": item, "k": 20}, skill="voice")
+        except MacroStop:
+            got = None
+        hits = [e for e in (elements_of(got) if got is not None and got.ok else []) if same_file(elem_label(e), item)
+                and e.get("ref") and str(e.get("type") or "") != "navigation" and "tree" not in str(e.get("role") or "")]
+        return str(hits[0]["ref"]) if hits else None
+
     def selected_ref(self) -> str | None:
         r = self._last_receipt
-        for e in elements_of(r) if r is not None else []:
-            if e.get("selected") and e.get("ref"):
-                return str(e["ref"])
+        picked = [e for e in (elements_of(r) if r is not None else []) if e.get("selected") and e.get("ref")]
+        # the navigation pane's current folder is selected too (Explorer's tree): the item is the selected one outside it
+        items = [e for e in picked if re.search(r"(?i)option|listitem|list item|row|cell|dataitem", str(e.get("role") or ""))] \
+            or [e for e in picked if "tree" not in str(e.get("role") or "").casefold()
+                and str(e.get("type") or "") != "navigation" and str(e.get("kind") or "") != "tree"
+                and str(e.get("role") or "") != "unknown"]
+        if items or picked:
+            return str((items or picked)[0]["ref"])
         return next((str(e["ref"]) for e in (elements_of(r) if r is not None else []) if e.get("ref")), None)
 
     async def opened_item(self, item: str, tries: int = 8) -> bool:
@@ -3079,6 +3108,7 @@ class VoiceSession(SkillsSession):
 
     async def do_open_item(self, step: Step, rep: StepReport) -> None:
         """Select the file in the file browser (searching when it isn't listed), open it, and see its window."""
+        opened_ref: str | None = None
         if step.args.get("from") and not await self.open_from(step, rep):
             return
         item = step.args["item"]
@@ -3095,6 +3125,7 @@ class VoiceSession(SkillsSession):
                 self.settle(rep, res, "skill")
                 return
             here = await self.listed_here(item)
+            opened_ref = str(here["ref"]) if here is not None and here.get("ref") else None
             if here is not None:
                 sel = await self.act({"op": "select", "ref": here["ref"]})
                 if sel is None or not sel.ok:
@@ -3104,7 +3135,7 @@ class VoiceSession(SkillsSession):
             elif not await self.search_home(item, rep):
                 return
         chord = "ENTER" if self.platform_key() == "windows" else "CMD+DOWN"
-        await self.press(chord, self.selected_ref())
+        await self.press(chord, opened_ref or await self.item_ref(item) or self.selected_ref())
         rep.path = "skill"
         app = step.args.get("app") or ("Notepad" if self.platform_key() == "windows" else "TextEdit") \
             if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", item) or not re.search(r"\.\w{2,4}$", item) else step.args.get("app")
@@ -3272,7 +3303,10 @@ class VoiceSession(SkillsSession):
         if not (res.ok and res.verified):
             self.settle(rep, res, "skill")
             return
-        row = self.selected_ref()
+        row = await self.item_ref(item)
+        if not row:
+            rep.error = f"{item!r} is not listed"
+            return
         keys = ["CTRL+C", "CTRL+V"] if self.platform_key() == "windows" else ["CMD+D"]
         for i, k in enumerate(keys):
             await self.press(k, row if i == 0 else None)
