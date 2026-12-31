@@ -1378,6 +1378,8 @@ is pinned to the browser surface it opened.
   registry values 1). The resident shell is stopped, the E4B server is stopped, and no `/tmp/tg-*.lock` remains.
 - **Defaults stay at voice-v5.** voice-v6 isn't validated on Windows web, and its safety fix came after the freeze.
 
+**Tests:** planner 922 passed, 2 skipped (leakage tests included). Root 3416 passed, 81 skipped.
+
 ## Known gaps
 
 - **voice-v6:** Mac desktop 21/30 (1 claimed-but-failed, fixed after the run, not re-measured), median done 5.2 s,
