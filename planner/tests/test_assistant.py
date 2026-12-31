@@ -2175,6 +2175,39 @@ def test_v4_a_read_takes_a_matched_rows_value_and_refuses_an_answer_of_another_t
     assert rep2.soft and not rep2.verified and not s2.answer and "not the kind of value" in rep2.error
 
 
+def test_v6_windows_read_walks_once_more_when_the_page_had_only_browser_chrome(monkeypatch) -> None:
+    s = _mac("windows")
+    chrome = SimpleNamespace(ok=True, data={"other_controls": [{"ref": "c", "role": "button", "label": "Refresh"}]},
+                             payload={}, text="", surface="uia-edge")
+    page = SimpleNamespace(ok=True, data={"other_controls": [{"ref": "p", "role": "text", "label": "Lake Alpha is 42 metres deep"}]},
+                           payload={}, text="", surface="uia-edge")
+    walks = [chrome, page]
+    naps: list = []
+
+    async def rewalk(*_a, **_k):
+        return walks.pop(0)
+
+    async def same(r):
+        return r
+
+    async def nothing(name, args, skill=None):
+        return SimpleNamespace(ok=False, data={}, payload={}, text="")
+
+    async def nap(sec):
+        naps.append(sec)
+
+    async def model_answer(q, text):
+        return "42 metres" if "42 metres" in text else ""
+    for k, v in dict(call=nothing, rewalk=rewalk, dismiss_consent=same, nap=nap, model_answer=model_answer,
+                     mark_verified=lambda *a, **k: None, front_title=lambda: "Lake Alpha - Wikipedia").items():
+        monkeypatch.setattr(s, k, v)
+    s.client = SimpleNamespace(tools={})
+    s.request = "how deep is lake alpha"
+    rep = vs.StepReport({})
+    asyncio.run(s.do_read(vs.Step("read", {"question": "question"}), rep))
+    assert rep.verified and s.answer == "42 metres" and naps == [vs.READ_SETTLE_SECONDS] and not walks
+
+
 def test_v4_one_session_reconnects_once_and_reruns_only_a_request_that_had_not_acted(monkeypatch) -> None:
     from grounder_planner.assistant import cli as vc
 
@@ -2807,13 +2840,17 @@ def _recovery_session(monkeypatch, os_key, first_code):
 
 def test_v6_window_recovery_refocuses_the_browser_and_retries_a_refused_act_once(monkeypatch) -> None:
     s, sent = _recovery_session(monkeypatch, "windows", "ambiguous_surface")
+    s.browser_surface = "uia-edge-1"
     got = asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+L"}]}))
     assert got.ok
     assert [t for t, _ in sent] == ["act", "open", "act", "act"]
-    assert sent[1][1] == {"destination": "uia-edge-1"} and sent[2][1]["actions"] == [{"op": "key", "chord": "ESCAPE"}]
+    # every keyless key is pinned to the verified browser surface (never "whatever window is active")
+    assert sent[0][1]["actions"] == [{"op": "key", "chord": "CTRL+L", "surface": "uia-edge-1"}]
+    assert sent[1][1] == {"destination": "uia-edge-1"} and sent[2][1]["actions"] == [{"op": "key", "chord": "ESCAPE", "surface": "uia-edge-1"}]
     # an act that failed in the server part-way is not run twice (the browser is still brought back)
     s, sent = _recovery_session(monkeypatch, "windows", "server_error")
-    got = asyncio.run(s.call("act", {"actions": [{"op": "type", "text": "x"}]}))
+    s.browser_surface = "uia-edge-1"
+    got = asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "RETURN"}]}))
     assert not got.ok and [t for t, _ in sent] == ["act", "open", "act"]
     # a read is retried after a server error
     s, sent = _recovery_session(monkeypatch, "windows", "server_error")
@@ -2890,3 +2927,147 @@ def test_v6_a_listed_sound_file_is_looked_for_in_its_player_not_the_text_editor(
     pats = dict((a, p) for p, a in vs.MAC_VIEWERS)
     assert re.search(pats["QuickTime Player"], "doorbell recording.aiff")
     assert re.search(pats["Preview"], "scan.pdf") and not re.search(pats["Preview"], "notes.txt")
+
+
+def test_v6_no_consent_look_on_a_site_that_shows_none(monkeypatch) -> None:
+    s = _mac("windows")
+    calls: list = []
+
+    async def call(name, args, skill=None):
+        calls.append(name)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+    monkeypatch.setattr(s, "call", call)
+    s.browsing, s.consent_looked = True, False
+    page = SimpleNamespace(ok=True, data={}, payload={}, text="")
+    s.last_address = "https://en.wikipedia.org/wiki/Lake_Alpha"
+    asyncio.run(s.dismiss_consent(page))
+    assert calls == [] and not s.consent_looked
+    s.last_address = "https://www.example-news.com/story"
+    asyncio.run(s.dismiss_consent(page))
+    assert calls == ["find"] and s.consent_looked
+
+
+def test_v6_a_play_asked_another_way_opens_the_first_result_and_a_site_only_title_waits() -> None:
+    for req in ("get a harp music video going on youtube", "i'd love to hear some harp music"):
+        v = sp.to_steps([{"type": "open", "args": {"intent": "video", "query": "harp music"}}], req, "windows")
+        assert [x.type for x in v] == ["open", "click"] and v[1].args.get("first_result"), req
+        assert vs.PLAY_ASK.search(req), req
+    assert vs.site_only_title("YouTube - Profile 1 - Microsoft​ Edge")
+    assert not vs.site_only_title("harp music for sleep - YouTube - Profile 1 - Microsoft Edge")
+    assert not vs.site_only_title("")
+
+
+def test_v6_playing_is_the_landing_only_when_the_title_named_just_the_site(monkeypatch) -> None:
+    async def call(name, args, skill=None):
+        m = [{"ref": "b", "role": "button", "label": "Pause (k)"}]
+        return SimpleNamespace(ok=True, data={"matches": m}, payload={"matches": m}, text="")
+
+    async def nap(_s):
+        return None
+    for lag, landed in ((True, True), (False, False)):
+        s = _mac("windows")
+        monkeypatch.setattr(s, "call", call)
+        monkeypatch.setattr(s, "nap", nap)
+        s.request, s.nav_landed, s.title_lag = "put on some harp music", "", lag
+        rep = vs.StepReport({})
+        rep.evidence = "opened 'harp'"
+        asyncio.run(s.play_state(rep))
+        assert bool(s.nav_landed) is landed and "Pause" in rep.evidence
+
+
+def test_v6_a_plan_whose_steps_all_verified_is_the_change_unless_a_landing_was_refused_or_it_asks() -> None:
+    def session(request: str, **kw: Any) -> Any:
+        s = _mac("macos")
+        s.request, s.change_done, s.nav_landed, s.answer = request, "", "", ""
+        s.unverified, s.refused_landing = [], False
+        s.reports = [vs.StepReport({"type": "move", "args": {}}, ok=True, verified=True, evidence="'a.txt' is in Archive")]
+        for k, v in kw.items():
+            setattr(s, k, v)
+        return s
+    assert session("throw the old invoice into the archive folder")._unmet([], {}) == []
+    assert session("throw the old invoice into the archive folder", refused_landing=True)._unmet([], {})
+    assert session("do i need an umbrella in oslo today")._unmet([], {})  # a question needs its answer
+    assert session("put on some harp music")._unmet([], {})  # a play request needs its player playing
+    assert session("put on some harp music", nav_landed="the player shows Pause")._unmet([], {}) == []
+    soft = session("throw the old invoice into the archive folder")
+    soft.reports.append(vs.StepReport({"type": "open", "args": {}}, ok=True, verified=False, soft=True))
+    assert soft._unmet([], {})
+    text = session("make a text file that says hi")
+    text.reports = [vs.StepReport({"type": "new_text_file", "args": {}}, ok=True, verified=True, evidence="hi.txt exists")]
+    assert text._unmet([], {})  # a step that writes content leaves the judgement to the goal check
+
+
+def test_v6_rewalk_after_a_find_uses_the_landed_walks_address_field(monkeypatch) -> None:
+    s = _mac("windows")
+    acts: list = []
+
+    async def act(*a):
+        acts.append(a)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def snap(**_k):
+        return "walk"
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "snap", snap)
+    s._last_receipt = SimpleNamespace(ok=True, data={}, payload={"matches": []}, text="")  # a find's receipt
+    s.addr_ref = None
+    s.landed_receipt = SimpleNamespace(payload={"controls": [{"ref": "u02:00a", "label": "Address and search bar"}]})
+    assert asyncio.run(s.rewalk()) == "walk" and acts[0][0]["ref"] == "u02:00a"
+
+
+def test_v6_a_dictionarys_usage_note_is_not_the_definition() -> None:
+    note, meaning = "suggests a quick vanishing and an airy quality.", "lasting a very short time"
+    body = note + "\n" + meaning
+    req = "give me a quick definition for wistful please"
+    assert "usage note" in vs.answer_problem(req, note, body, "Wistful - Dictionary")
+    assert not vs.answer_problem(req, meaning, body, "Wistful - Dictionary")
+
+
+def test_v6_keyless_keys_are_pinned_to_the_verified_surface_and_text_goes_only_into_a_ref(monkeypatch) -> None:
+    s, sent = _recovery_session(monkeypatch, "windows", "")
+    sent.append(("prime", {}))  # every call succeeds
+    s.browser_surface = ""
+    # browsing: keyless text is never sent, even with a verified browser
+    s.browser_surface = "uia-edge-1"
+    with pytest.raises(vs.MacroStop):
+        asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+L"}, {"op": "type", "text": "hi"},
+                                               {"op": "key", "chord": "RETURN"}]}))
+    assert len(sent) == 1
+    # a batch anchored by a ref keeps its keys on that ref's surface (no pin needed)
+    asyncio.run(s.call("act", {"actions": [{"op": "focus", "ref": "u02:00a"}, {"op": "type", "ref": "u02:00a", "text": "x"},
+                                           {"op": "key", "chord": "RETURN"}]}))
+    assert sent[-1][1]["actions"][2] == {"op": "key", "chord": "RETURN"}
+    # no verified surface: refused
+    s.browsing, s.browser_surface, s.verified_surface = False, "", ""
+    with pytest.raises(vs.MacroStop):
+        asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+W"}]}))
+    # a verified surface whose window is a chat or a terminal: refused
+    s.verified_surface = "uia-chat"
+    s._last_receipt = SimpleNamespace(ok=True, data={"windows": [{"surface": "uia-chat", "title": "Chat | Microsoft Teams", "active": True}]},
+                                      payload={"windows": [{"surface": "uia-chat", "title": "Chat | Microsoft Teams", "active": True}]}, text="")
+    with pytest.raises(vs.MacroStop):
+        asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "RETURN"}]}))
+    # the app this request opened: pinned there
+    s.verified_surface = "uia-notepad"
+    s._last_receipt = None
+    asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+S"}]}))
+    assert sent[-1][1]["actions"] == [{"op": "key", "chord": "CTRL+S", "surface": "uia-notepad"}]
+
+
+def test_v6_navigate_never_types_the_address_without_the_fields_ref(monkeypatch) -> None:
+    s = _mac("windows")
+    s.browsing = True
+    acts: list = []
+
+    async def act(*a):
+        acts.append(a)
+        return None
+
+    async def no_ref():
+        return None
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "address_bar_ref", lambda: None)
+    monkeypatch.setattr(s, "find_address_ref", no_ref)
+    monkeypatch.setattr(s, "front_title", lambda: "Start - Microsoft Edge")
+    s._last_receipt = None
+    assert asyncio.run(s.navigate("bing.com/search?q=x")) == "Start - Microsoft Edge" and acts == []

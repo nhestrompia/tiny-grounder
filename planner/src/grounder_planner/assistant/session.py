@@ -320,6 +320,24 @@ def host_of(address: str) -> str:
     return re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(address or "").casefold().strip()).split("/")[0].split("?")[0]
 
 
+# v6: sites that show no cookie consent dialog (the read skips its look for a decline button there)
+NO_CONSENT_HOST = re.compile(r"(?:^|\.)(?:wikipedia|wiktionary|wikimedia)\.org$")
+
+
+TITLE_LAG_SECONDS = 3.0  # a followed video page whose title names only the site: how long its title may take
+
+
+def site_only_title(title: str) -> bool:
+    """A window title that names only a site ("YouTube - Profile 1 - Microsoft Edge"): one or two words, no query."""
+    bare = BROWSER_SUFFIX.sub("", clean_title(title or "")).strip()
+    return bool(bare) and len(bare.split()) <= 2 and not re.search(r"[-–—|:]", bare)
+
+
+# v6 safety: windows that never get a keyless key (a key or text there could send a message or run a command)
+UNSAFE_KEY_WINDOW = re.compile(r"(?i)\b(?:microsoft teams|teams|slack|discord|outlook|mail|messages|whatsapp|telegram|skype|zoom)\b"
+                               r"|powershell|command prompt|\bcmd(?:\.exe)?\b|terminal|windows terminal|bash|\bssh\b")
+
+
 def is_search_results(address: str) -> bool:
     """A search engine's results page (Bing, Google, DuckDuckGo, Yahoo): never the page of another site that was asked
     for, even when the query names that site ("bing.com/search?q=ebay" is not eBay). A map or another service of the
@@ -382,6 +400,7 @@ def landing_problem(title: str, text: str, address: str, args: dict[str, Any], f
 
 NAV_SECONDS = 9.6  # how long a page may take to show (the bound the fixed polls had: 8 looks x 1.2 s)
 POLL_SECONDS = 0.25  # between client-side looks at the window title
+READ_SETTLE_SECONDS = 1.0  # Windows, a read that found nothing: once, before the page is walked again (failure path only)
 POLL_LOOKS = 8  # at most this many looks per wait (each look is one tool call); later looks spread over the rest
 WAIT_MS = 5000  # the server-side wait in the same act: until the old page's title text is gone (one call)
 
@@ -623,6 +642,8 @@ MAC_VIEWERS = ((r"(?i)\.(?:aiff?|wav|mp3|m4a|aac|mov|mp4|m4v)$", "QuickTime Play
 
 
 DEFINE_ASK = re.compile(r"(?i)\b(?:meaning|define|definitions?)\b|\bmeans?\s*[?.!]*\s*$|\bdoes\b.*\bmean\b")
+USAGE_NOTE = re.compile(r"(?i)^(?:it\s+|this\s+)?(?:suggests|implies|stresses|emphasizes|applies to|may apply|is applied|"
+                        r"connotes|carries the idea)\b")
 HEADING_WORDS = frozenset("definition definitions meaning meanings define defined synonyms synonym usage examples "
                           "and of the a an in english dictionary merriam webster cambridge oxford collins thesaurus "
                           "vocabulary com word pronunciation".split())
@@ -653,6 +674,10 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
         rest = [w for w in re.findall(r"[a-z']+", v.casefold()) if w not in said and w not in HEADING_WORDS]
         if len(rest) < 2:
             return f"{v!r} is a heading, not the meaning"
+        if USAGE_NOTE.match(v.strip()):
+            # v6: a dictionary's synonym discussion ("... suggests a quick vanishing") compares words; it is not the
+            # word's own definition
+            return f"{v[:60]!r} is a usage note, not the meaning"
     if NUMBER_ASK.search(request) and not re.search(r"\d", v):
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
@@ -711,7 +736,8 @@ ASK_WORDS = {"how", "far", "tall", "high", "deep", "long", "heavy", "fast", "old
 
 UNRESOLVABLE = re.compile("\\.\\.\\.|\u2026|[\U00010000-\U0010FFFF]")
 # a request to start something playing (not just to find it): the player's state is checked
-PLAY_ASK = re.compile(r"(?i)^\s*(?:(?:please|can you|could you|would you)\s+)?(?:play|put on|start playing|stream|listen to|watch|blast|throw on)\b|\b(?:and|then)\s+(?:play|watch|listen to|put on)\b")
+PLAY_ASK = re.compile(r"(?i)^\s*(?:(?:please|can you|could you|would you)\s+)?(?:play|put on|start playing|stream|listen to|watch|blast|throw on)\b|\b(?:and|then)\s+(?:play|watch|listen to|put on)\b"
+                      r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b")
 
 
 SITE_ASK = re.compile(r"(?i)^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\b.*\b(?:website|web site|site|homepage|home page)$")
@@ -891,6 +917,9 @@ class VoiceSession(SkillsSession):
         self.plan_source = ""  # rules | e4b | rules-fallback | memory
         self.replans = 0
         self.nav_landed = ""  # a web navigation step landed on a page whose title shows the query's words
+        self.verified_surface = ""  # v6 safety: the surface this request opened or acted on by a ref (keyless keys go there)
+        self.refused_landing = False  # v6: a landing was refused (a verified click can still land on the wrong page)
+        self.title_lag = False  # v6: the followed page's title named only its site (a video page that fills it in later)
         self.change_done: list[str] = []  # verified timer/alarm/calendar_event/new_tab/bookmark steps
         self.failed_steps: list[dict[str, Any]] = []  # steps that did not settle in this request (re-plans never repeat one)
         self.unverified: list[str] = []  # what soft steps found: the request ends done-unverified with it
@@ -1057,7 +1086,28 @@ class VoiceSession(SkillsSession):
             # query's words is that change
             self.trace.write("nav_landed_as_change", evidence=self.nav_landed)
             return []
-        return super()._unmet(intents, facts)
+        unmet = super()._unmet(intents, facts)
+        if unmet and self.verified_plan():
+            # v6: the goal-derived check could not name the change, or names it in other words than the steps' own
+            # readbacks ("the bbc website", "draft two" for draft two.txt): every planned step verified its own
+            # postcondition by a readback, no landing was refused, the request asks no question, and a play request
+            # saw its player playing. That verified plan is the change
+            self.trace.write("verified_plan_as_change", unmet=[u[:120] for u in unmet],
+                             steps=[r.step.get("type") for r in self.reports])
+            return []
+        return unmet
+
+    # v6: steps that write text content: their own readback (the file or note exists) doesn't show the content is
+    # what was asked, so the goal check stays the judge (a TextEdit file claimed but failed at 83c232fa)
+    CONTENT_STEPS = ("new_text_file", "append", "type", "add_note", "sticky", "add_reminder", "calendar_event")
+
+    def verified_plan(self) -> bool:
+        steps = [r for r in self.reports if r.step.get("type") not in ("stop", "planner")]
+        if any(r.step.get("type") in self.CONTENT_STEPS for r in steps):
+            return False
+        return bool(steps) and all(r.ok and r.verified and not r.soft for r in steps) \
+            and not getattr(self, "refused_landing", False) and not self.unverified and not self.answer \
+            and not _is_question(self.request) and (not PLAY_ASK.search(self.request) or bool(self.nav_landed))
 
     def split_question(self, why: str) -> str:
         return (f"I don't know how to do \"{self.request}\" with the steps I have. Could you say it as one action at a "
@@ -1300,6 +1350,37 @@ class VoiceSession(SkillsSession):
 
     FILE_STEPS = ("zip", "move", "copy", "duplicate", "rename", "trash", "delete")
 
+    def pin_keyless(self, actions: list[Any]) -> list[Any] | None:
+        """v6 safety: a key or text with no element ref goes to whatever window the server takes as active, and on a
+        VM with a chat or terminal window open that can send a message or run a command. So:
+        * a batch whose earlier action names a ref is anchored (a batch never spans surfaces): its keys ride on it;
+        * while browsing, text is typed only into a ref on the browser surface (never keyless);
+        * any other keyless key or text is pinned to the surface this request verified (opened, or acted on by a
+          ref): the browser's surface while browsing; with none, or when that window is a terminal or a chat app,
+          the act is refused (None) and the step ends unverified."""
+        out: list[Any] = []
+        anchored = False
+        for a in actions:
+            if not isinstance(a, dict):
+                out.append(a)
+                continue
+            if a.get("ref") or a.get("fields"):
+                anchored = True
+            op = str(a.get("op") or "")
+            if op in ("key", "type") and not a.get("ref") and not anchored and a.get("surface") in (None, "", "current", "active"):
+                target = (getattr(self, "browser_surface", "") if self.browsing else "") or getattr(self, "verified_surface", "")
+                title = next((str(w.get("title") or "") for w in window_list(self._last_receipt)
+                              if str(w.get("surface") or "") == target), "")
+                why = ("text in a browser goes only into an element ref" if op == "type" and self.browsing else
+                       "no verified surface to send it to" if not target else
+                       "the target window is a terminal or a chat app" if UNSAFE_KEY_WINDOW.search(clean_title(title)) else "")
+                if why:
+                    self.trace.write("voice_keyless_refused", op=op, why=why, surface=target)
+                    return None
+                a = {**a, "surface": target}
+            out.append(a)
+        return out
+
     async def call(self, tool: str, args: dict[str, Any], skill: str = "") -> Receipt:  # type: ignore[override]
         """Every tiny-grounder call (the voice steps' and the skill macros'): an act that copies, cuts, pastes or
         deletes files is refused when what it acts on is a drive, a system folder or the home folder (safety.py)."""
@@ -1317,6 +1398,11 @@ class VoiceSession(SkillsSession):
                     self.trace.write("voice_safety_large", why=big)
                     self.ask = self.ask or f"{big}. Should I really go ahead with all of it?"
                     raise MacroStop("too_large")
+        if tool == "act":
+            pinned = self.pin_keyless(list(args.get("actions") or []))
+            if pinned is None:
+                raise MacroStop("keyless_refused")
+            args = {**args, "actions": pinned}
         receipt = await super().call(tool, args, skill)
         if not receipt.ok and tool in ("act", "snapshot", "find") and await self.recover_window(receipt) \
                 and (tool != "act" or receipt.error_code == "ambiguous_surface"):
@@ -1327,6 +1413,10 @@ class VoiceSession(SkillsSession):
         if receipt.ok:
             if receipt.surface and self.browsing and is_browser_title(clean_title(active_title(receipt))):
                 self.browser_surface = receipt.surface
+            if receipt.surface and (tool == "open" or (tool == "act" and any(
+                    a.get("ref") for a in args.get("actions") or [] if isinstance(a, dict)))):
+                # a surface this request opened, or acted on by an element ref: where keyless keys may go
+                self.verified_surface = receipt.surface
             for e in elements_of(receipt):
                 if e.get("ref"):
                     self.ref_labels[str(e["ref"])] = elem_label(e)
@@ -1358,7 +1448,7 @@ class VoiceSession(SkillsSession):
                 opened = await super().call("open", {"destination": surface}, "voice")
                 if not opened.ok:
                     return False
-                await super().call("act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}, "voice")
+                await super().call("act", {"actions": [{"op": "key", "chord": "ESCAPE", "surface": surface}]}, "voice")
             except MacroStop:
                 return False
             return True
@@ -1512,6 +1602,11 @@ class VoiceSession(SkillsSession):
         only after a dispatch, and focusing the address field and leaving it (Escape) changes nothing on the page."""
         addr = self.address_bar_ref()
         if addr is None:
+            # v6: after a find (no address field in its receipt) the field's ref from the last walk that listed it
+            addr = getattr(self, "addr_ref", None) or next(
+                (str(e["ref"]) for e in (elements_of(self.landed_receipt) if getattr(self, "landed_receipt", None) is not None else [])
+                 if e.get("ref") and self.ADDRESS.match(elem_label(e).strip())), None)
+        if addr is None:
             return None
         await self.act({"op": "focus", "ref": addr}, {"op": "key", "chord": "ESCAPE"})
         return await self.snap(**({"budget": budget} if budget else {}))
@@ -1526,8 +1621,10 @@ class VoiceSession(SkillsSession):
         for e in elements_of(receipt):
             if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
                 return await self.decline(e)
-        if self.browsing and not self.consent_looked:
-            # a consent dialog can sit outside the snapshot's budget: look for its decline button once
+        where = host_of(str(getattr(self, "last_address", "") or (getattr(self, "last_nav_args", None) or {}).get("address") or ""))
+        if self.browsing and not self.consent_looked and not NO_CONSENT_HOST.search(where):
+            # a consent dialog can sit outside the snapshot's budget: look for its decline button once (v6: not on a
+            # site that shows none, where the find is a whole-page walk for nothing: 1.5-4 s)
             self.consent_looked = True
             try:
                 found = await self.call("find", {"text": "Reject"}, skill="voice")
@@ -2033,9 +2130,10 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_refused_keys", reason="a terminal window has focus")
             return before
         if addr is None:
-            started = time.monotonic()
-            receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
-                                     {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"}, *wait)
+            # v6 safety: never Ctrl/Cmd+L and keyless typing (the text and its Enter would go to whatever window the
+            # server takes as active: a chat, a terminal); without the address field's ref the page is not opened
+            self.trace.write("voice_refused_keys", reason="no address field ref on the browser surface")
+            return before
         replaced = receipt is not None and "page_replaced" in receipt.text
         # while a typed address loads, the browser shows it as the title; a typed query's results page starts with it
         typed = text.casefold()[:40] if URLISH.fullmatch(text.strip()) else ""
@@ -2175,6 +2273,7 @@ class VoiceSession(SkillsSession):
             # the browser opened something, but not a page that shows the request: never a verified open
             rep.ok, rep.verified = True, False
             rep.error = problem
+            self.refused_landing = True
             self.trace.write("voice_landing_refused", why=problem, title=title)
         elif title and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
             rep.ok = rep.verified = True
@@ -2396,8 +2495,18 @@ class VoiceSession(SkillsSession):
             rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}" + (f"; address {where[:100]!r}" if where else "")
             self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
             problem = landing_problem(title, page_words(self._last_receipt), where, {**nav, "address": ""}, followed=True) if nav else ""
+            self.title_lag = False
+            if problem and site_only_title(title):
+                # v6: a video page's title names only the site until the player fills it in ("YouTube"): wait for it
+                later = await self.until_title(title, "", time.monotonic() + TITLE_LAG_SECONDS)
+                if later and later != title:
+                    title = later
+                    await self.snap()
+                    problem = landing_problem(title, page_words(self._last_receipt), where, {**nav, "address": ""}, followed=True)
+                self.title_lag = bool(problem) and site_only_title(title)
             if problem:
                 # the followed result is the step's change, not proof the request is shown: no landing for the finish
+                self.refused_landing = True
                 self.trace.write("voice_landing_refused", why=problem, title=title)
             elif not _is_question(self.request):
                 self.nav_landed = rep.evidence
@@ -2418,6 +2527,12 @@ class VoiceSession(SkillsSession):
             if any(re.match(r"(?i)^pause\b", elem_label(e)) and "button" in str(e.get("role") or "") for e in es):
                 rep.evidence += "; the player shows Pause (playing)"
                 self.trace.write("voice_play_state", playing=True, looks=attempt + 1)
+                if getattr(self, "title_lag", False) and not _is_question(self.request):
+                    # v6: the player playing is the requested change when the followed page's title still names only
+                    # the site ("YouTube": Edge fills it in after the video starts); a title naming something else
+                    # stays refused
+                    self.nav_landed = rep.evidence
+                    self.trace.write("voice_play_as_landing", evidence=rep.evidence[:160])
                 return
             if attempt == 1:
                 try:
@@ -2454,7 +2569,15 @@ class VoiceSession(SkillsSession):
         if problem and reuse:
             self.trace.write("voice_read_rewalk", problem=problem[:120])
             r = await self.dismiss_consent(await self.refresh(self.page_budget()))
-            value, problem, path, body, title = await self.read_from(r, kind, step)
+            value, problem, path, body, title = await self.read_from(r, kind, step, wide=True)
+        elif problem and self.platform_key() == "windows":
+            # v6: the landing no longer pauses for a separate address read, and Edge can expose a page's text (or a
+            # result that fills in after the load, a translation) a moment later: one more walk before giving up
+            self.trace.write("voice_read_rewalk", problem=problem[:120])
+            await self.nap(READ_SETTLE_SECONDS)
+            fresh = await self.rewalk(self.page_budget())
+            if fresh is not None:
+                value, problem, path, body, title = await self.read_from(await self.dismiss_consent(fresh), kind, step, wide=True)
         if problem and self.platform != "web" and "ocr" in getattr(self.client, "tools", {}):
             # the accessibility tree often leaves a page's text out (Safari's web content, canvases): read the window's
             # pixels too, then the same extraction and checks on that text
@@ -2478,15 +2601,26 @@ class VoiceSession(SkillsSession):
                             + (f"; the closest text was {value[:80]!r}" if value else ""))
             self.unverified.append(rep.evidence)
 
-    async def read_from(self, r: Receipt | None, kind: str, step: Step) -> tuple[str, str, str, str, str]:
+    async def read_from(self, r: Receipt | None, kind: str, step: Step, wide: bool = False) -> tuple[str, str, str, str, str]:
         """The answer read from receipt ``r`` and the finds on its page: (value, problem, path, body, title)."""
         title = self.front_title()
-        found: list[str] = []
-        tables: list[str] = []
         subject = [w for w in query_words(self.request) if w not in ASK_WORDS and w not in READ_FILLER]
         attr = re.findall(r"(?i)\b(height|depth|distance|length|elevation|population|weight|speed|area)\b", self.request)[:1]
-        words = list(dict.fromkeys(([field_word(self.request)] if field_word(self.request) else []) + attr
-                                   + (subject or query_words(self.request))[:2]))
+        asked = list(dict.fromkeys(([field_word(self.request)] if field_word(self.request) else []) + attr))
+        words = list(dict.fromkeys(asked + (subject or query_words(self.request))[:2]))
+        if asked and not wide:
+            # v6: the asked field's find first (each find walks the page: 1-4 s on a long article); the subject's words
+            # only when that read has no answer
+            value, problem, path, body, title = await self.read_words(r, kind, step, asked, title)
+            if not problem:
+                return value, problem, path, body, title
+            self.trace.write("voice_read_widen", problem=problem[:120])
+        return await self.read_words(r, kind, step, words, title)
+
+    async def read_words(self, r: Receipt | None, kind: str, step: Step, words: list[str],
+                         title: str) -> tuple[str, str, str, str, str]:
+        found: list[str] = []
+        tables: list[str] = []
         for word in words:
             try:
                 got = await self.call("find", {"text": word, "k": 8}, skill="voice")
@@ -3506,8 +3640,9 @@ class VoiceSession(SkillsSession):
             # window's name only when the app's front window is another document (each miss waits out a timeout)
             stem = re.sub(r"\.\w{2,4}$", "", item)
             await self.nap(0.5)
-            await self.skill("open_app", {"app": app, "window": None})
-            if not await self.opened_item(item, tries=3):
+            raised = await self.skill("open_app", {"app": app, "window": None})
+            # v6: an app the grounder can't raise (each open waits out a 5 s timeout) is not tried again by window
+            if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3):
                 await self.skill("open_app", {"app": app, "window": stem})
         if await self.opened_item(item):
             rep.ok = rep.verified = True
