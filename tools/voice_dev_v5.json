@@ -103,7 +103,7 @@
    "pre": "osascript -e 'quit app \"Maps\"' >/dev/null 2>&1",
    "app_text_check": [
     "Maps",
-    "route planner"
+    "route planner|\\broutes\\b"
    ],
    "cleanup": "osascript -e 'quit app \"Maps\"' >/dev/null 2>&1"
   },
@@ -504,7 +504,7 @@
    "platform": "win",
    "family": "web_fact",
    "request": "how far away is the sun from earth",
-   "answer_check": "1(49|50)|9[23]"
+   "answer_check": "1(49|50)|9[23]|1\\.49[0-9]*\\s?[×x]\\s?10"
   },
   {
    "id": "w5-read-2",

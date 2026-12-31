@@ -417,7 +417,12 @@ BROWSER_CHROME = re.compile(r"(?i)\b(?:favorites?|bookmarks?|profile|sign in|tab
 RESULT_SKIP = re.compile(r"(?i)\b(?:sign in|privacy|terms of|cookies?|sponsored|ads?|learn more|install|feedback|"
                          r"skip navigation|accessibility help)\b")
 RESULT_CONTROL = re.compile(r"(?i)^(?:home|shorts|subscriptions|history|settings|about|filters?|more|images|videos|news|"
-                            r"maps|shopping|all|accept all|reject all|next|previous|page \d+|search tools|tools)$")
+                            r"maps|shopping|all|accept all|reject all|next|previous|page \d+|search tools|tools|"
+                            # a site's own chrome around its search results (Wikipedia's header and sidebar)
+                            r"create account|log in|donate|jump to content|main page|contents|current events|"
+                            r"random article|about wikipedia|contact us|help|learn to edit|community portal|"
+                            r"recent changes|upload file|special pages|advanced search|search|"
+                            r"wikipedia the free encyclopedia|article|talk|read|view source|view history)$")
 VIDEO_LABEL = re.compile(r"(?i)\b(?:views?|ago|minutes?|seconds?|hours?|\d+:\d\d)\b")
 
 
