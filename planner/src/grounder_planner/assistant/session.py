@@ -3044,7 +3044,10 @@ class VoiceSession(SkillsSession):
     async def do_search(self, step: Step, rep: StepReport) -> None:
         if is_browser_title(self.front_title()) or self.platform == "web":
             title = await self.navigate(step.args["query"])
-            ok = bool(title) and any(w.casefold() in title.casefold() for w in step.args["query"].split()[:2])
+            # v8: a query word in the title as a word, never a stop word inside another ("of" in "Profile")
+            words = [w for w in re.findall(r"[\w']+", step.args["query"].casefold()) if w not in STOPWORDS][:2]
+            shown = set(re.findall(r"[\w']+", clean_title(title or "").casefold()))
+            ok = bool(title) and any(w in shown for w in words)
             rep.path, rep.ok, rep.verified = "rule", ok, ok
             rep.evidence = f"title {title!r}"
             if ok:
@@ -3514,6 +3517,36 @@ class VoiceSession(SkillsSession):
                 self.done_change(rep, "new_tab", {}, f"front tab was {before!r}, now {after!r}")
                 return
         rep.error = f"no new tab in front (front window {after!r})"
+
+    ZOOM_SHOWN = re.compile(r"(?i)\bzoom\b[^\d]{0,12}(\d{2,3})\s*%")
+
+    async def do_zoom(self, step: Step, rep: StepReport) -> None:
+        """v8: the browser page's zoom, one step in or out (the browser's own Ctrl/Cmd + '=' or '-', by ref on the
+        browser window); verified when the browser shows a zoom level other than 100%."""
+        rep.path = "rule"
+        if not await self.to_browser():
+            rep.error = "no web page in front to zoom"
+            return
+        out = step.args.get("direction") == "out"
+        mod = "CTRL" if self.platform_key() == "windows" else "CMD"
+        chord = f"{mod}+-" if out else (f"{mod}+=" if self.platform_key() == "windows" else f"{mod}+EQUALS")
+        before = self.front_title()
+        if not await self.press(chord):
+            rep.error = "the zoom keys were not taken"
+            return
+        await self.nap(0.4)
+        try:
+            got = await self.call("find", {"text": "Zoom"}, skill="voice")
+        except MacroStop:
+            got = None
+        shown = next((m for m in (self.ZOOM_SHOWN.search(elem_label(e)) for e in elements_of(got) if got is not None)
+                      if m), None)
+        rep.ok = True
+        if shown is not None and shown.group(1) != "100":
+            self.done_change(rep, "zoom", {"direction": "out" if out else "in"},
+                             f"{clean_title(before)!r} is now at {shown.group(1)}% zoom")
+            return
+        rep.evidence = f"pressed {chord} on {clean_title(before)!r}"
 
     BOOKMARK_DONE = re.compile(r"\b(favorite added|added to favorites|bookmark added|favorite edited)\b", re.I)
 

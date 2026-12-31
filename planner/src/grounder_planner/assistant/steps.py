@@ -23,7 +23,7 @@ STEP_TYPES = ("setting", "quit", "open", "go_to", "search", "click", "type", "to
               "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab",
               "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file",
               "timer", "alarm", "calendar_event", "new_tab", "bookmark",
-              "zip", "screenshot", "reminder_done", "sticky", "maps")
+              "zip", "screenshot", "reminder_done", "sticky", "maps", "zoom")
 
 # the user folders a spoken request names ("my documents", "the desktop"), by their listed name
 USER_FOLDERS = {"desktop": "Desktop", "documents": "Documents", "my documents": "Documents", "downloads": "Downloads",
@@ -312,7 +312,8 @@ def web_intent(text: str) -> WebIntent | None:
                          site_query=sym if sname == "binance" else m.group("c"), expect=(sym,),
                          answer="price" if question else "")
     stock = "|".join(sorted((re.escape(c) for c in STOCKS), key=len, reverse=True))
-    m = re.search(rf"\b(?P<s>{stock})\s+(?:stock|shares|share price|stock price|chart)\b|\bstock (?:price )?(?:of|for)\s+(?P<s2>{stock})\b", t)
+    m = re.search(rf"\b(?P<s>{stock})(?:'s)?\s+(?:stock|shares?|share price|stock price|chart)\b"
+                  rf"|\b(?:stock (?:price )?|(?:one |a )?shares? )(?:of|for|in)\s+(?P<s2>{stock})\b", t)
     if m:
         sym = STOCKS[m.group("s") or m.group("s2")]
         question = bool(re.search(r"\b(?:what|how much|at|trading at|worth|price)\b", t))
@@ -508,9 +509,14 @@ def site_intent(site: NamedSite, base: WebIntent | None = None) -> WebIntent:
         query = f"{site.spoken} {q}".strip() if q else site.spoken
         return WebIntent("search", f"bing.com/search?q={url_q(query + ' official site' if not q else query)}", query,
                          site="", site_query=q, expect=(), answer=answer, play=False, site_host=tuple(words), first=True)
+    # v8: "the docs for X" on a reference site is X's own page: the site's search for X, then its first result
+    page = re.match(r"(?i)^(?:the\s+)?(?:docs?|documentation|reference|reference page|page|article|entry)\s+(?:for|on|about|of)\s+(?P<x>.+)$", q or "")
+    if page:
+        q = page.group("x").strip()
     if q and site.domain in SEARCH_TEMPLATES:
         return WebIntent("search", SEARCH_TEMPLATES[site.domain].format(q=url_q(q)), f"{q} {site.spoken}", site=site.spoken,
-                         site_query=q, expect=(), answer=answer, play=base.play if base is not None else False)
+                         site_query=q, expect=(), answer=answer, play=base.play if base is not None else False,
+                         first=bool(page) and not answer)
     return WebIntent("site", site.domain, site.spoken, site=site.spoken, site_query=q, expect=(), answer=answer,
                      site_search=bool(q))
 
@@ -1053,9 +1059,35 @@ def compile_request(text: str, platform: str, strict: bool = False) -> tuple[lis
     return got
 
 
+ZOOM_IN = re.compile(r"(?i)^(?:please\s+)?(?:zoom\s+in\b|(?:make|get)\s+(?:this|the)\s+(?:page|website|site|web ?page|text)\s+"
+                     r"(?:bigger|larger)\b|(?:make|get)\s+(?:the\s+)?(?:text|words|font)\s+(?:bigger|larger)\b|"
+                     r"enlarge\s+(?:this|the)\s+(?:page|text)\b|increase\s+the\s+(?:page\s+)?zoom\b)")
+ZOOM_OUT = re.compile(r"(?i)^(?:please\s+)?(?:zoom\s+out\b|(?:make|get)\s+(?:this|the)\s+(?:page|website|site|web ?page|text)\s+"
+                      r"smaller\b|(?:make|get)\s+(?:the\s+)?(?:text|words|font)\s+smaller\b|"
+                      r"(?:reduce|decrease)\s+the\s+(?:page\s+)?zoom\b)")
+ZOOM_TAIL = re.compile(r"(?i)^(?:[,.;!]?\s*(?:a\s+(?:little|bit|touch)(?:\s+bit)?|slightly|some|please|on\s+(?:this|the)\s+"
+                       r"(?:page|website|site|web ?page|tab)|in\s+(?:the\s+)?(?:browser|edge|safari)|"
+                       r"(?:,|and|because|since|as|so)?\s*i\s+(?:can't|cannot|can not|couldn't)\s+(?:read|see)\s+(?:it|this|that|the\s+\w+)|"
+                       r"(?:,|and)?\s*it'?s\s+(?:too\s+)?(?:small|tiny|big|huge)))*\s*[.!]?$")
+
+
+def zoom_request(text: str) -> dict[str, Any] | None:
+    """v8: the whole request is the browser page's zoom ("make this page bigger, I can't read it", "zoom out a little
+    on this website"): {"direction": "in"|"out"}; anything more in the request is not a zoom alone (None)."""
+    t = " ".join((text or "").strip().split())
+    for direction, pat in (("in", ZOOM_IN), ("out", ZOOM_OUT)):
+        m = pat.match(t)
+        if m and ZOOM_TAIL.match(t[m.end():]):
+            return {"direction": direction}
+    return None
+
+
 def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
     """(steps, path) for a request, or None when the grammar does not cover it. ``path`` is "url" for a one-step web
     intent, "grammar" for clause steps. ``platform`` is "macos" or "windows" (the desktop the agent acts on)."""
+    zoom = zoom_request(text)
+    if zoom is not None:
+        return [Step("zoom", zoom, source="zoom")], "grammar"
     clauses = split_clauses(text)
     if len(clauses) == 1:
         wi = site_override(clauses[0], web_intent(clauses[0]))

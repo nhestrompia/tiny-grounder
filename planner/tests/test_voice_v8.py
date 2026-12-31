@@ -532,3 +532,67 @@ def test_v8_appearance_only_for_a_request_about_it() -> None:
     assert got[0].args == {"setting": "dark mode", "on": True, "appearance": "Dark"}
     got = sp.to_steps([{"type": "toggle", "args": {"setting": "light mode", "on": True}}], "go back to light mode", "macos")
     assert got[0].args["on"] is False
+
+
+# ------------------------------------------------------------------ round 2: general fixes from the v8 dev traces
+
+def test_v8_stock_prices_open_the_quote_page() -> None:
+    from grounder_planner.assistant import split as sp
+    from grounder_planner.assistant.steps import web_intent
+    assert web_intent("what's apple's share price at the moment").address == "finance.yahoo.com/quote/AAPL/"
+    assert web_intent("how much is one share of nvidia trading for").address == "finance.yahoo.com/quote/NVDA/"
+    assert sp.web_steps("price", "apple", "x", False)[0].args["url"] == "finance.yahoo.com/quote/AAPL/"
+    assert "coinmarketcap" in sp.web_steps("price", "ethereum", "x", False)[0].args["url"]
+    assert sp.web_steps("price", "bananas", "x", False)[0].args["url"] == "bing.com/search?q=bananas+price"
+
+
+def test_v8_the_docs_for_x_on_a_reference_site_opens_the_first_result() -> None:
+    from grounder_planner.assistant import split as sp
+    st = sp.web_steps("wiki", "mdn docs javascript array map", "pull up the mdn docs for javascript array map", False)
+    assert st[0].args["url"] == "developer.mozilla.org/en-US/search?q=javascript+array+map"
+    assert st[1].type == "click" and st[1].args.get("first_result")
+
+
+def test_v8_zoom_requests() -> None:
+    from grounder_planner.assistant.steps import compile_request, zoom_request
+    assert zoom_request("make this page bigger, I can't read it") == {"direction": "in"}
+    assert zoom_request("zoom out a little on this website") == {"direction": "out"}
+    assert zoom_request("make the text smaller please") == {"direction": "out"}
+    assert zoom_request("zoom into the map of paris") is None
+    assert zoom_request("make this page bigger and email it to sam") is None
+    steps, path = compile_request("zoom in a bit", "windows")
+    assert [s.type for s in steps] == ["zoom"] and path == "grammar"
+
+
+def test_v8_zoom_presses_the_browser_key_and_reads_the_level(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    pressed: list[str] = []
+
+    async def to_browser():
+        return True
+
+    async def press(chord, row=None):
+        pressed.append(chord)
+        return True
+
+    async def call(tool, args, skill=""):
+        return SimpleNamespace(ok=True, data={"matches": [{"ref": "u1", "role": "button", "label": "Zoom: 110%"}]},
+                               payload={}, text="", surface="uia-1", kind="find", error_code="")
+
+    async def fast(_):
+        return None
+    for k, v in dict(to_browser=to_browser, press=press, call=call, nap=fast).items():
+        monkeypatch.setattr(s, k, v)
+    monkeypatch.setattr(vs, "elements_of", lambda r: r.data["matches"] if r is not None else [])
+    rep = vs.StepReport({})
+    asyncio.run(s.do_zoom(vs.Step("zoom", {"direction": "in"}), rep))
+    assert pressed == ["CTRL+="] and rep.verified and "110%" in rep.evidence
+
+
+def test_v8_a_search_title_check_matches_words_not_letters() -> None:
+    import re as _re
+    title = "Example Domain - Profile 1 - Microsoft Edge"
+    words = [w for w in _re.findall(r"[\w']+", "price of ethereum in us dollars") if w not in vs.STOPWORDS][:2]
+    shown = set(_re.findall(r"[\w']+", vs.clean_title(title).casefold()))
+    assert words == ["price", "ethereum"] and not any(w in shown for w in words)

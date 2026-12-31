@@ -398,6 +398,14 @@ WIKI_ATTRIBUTE = re.compile(r"(?i)\b(?:population|temperatures?|height|elevation
                             r"area|surface temperature|how (?:tall|high|deep|long|big|old|hot|cold|far))\b")
 
 
+def _is_stock(query: str) -> bool:
+    """v8: the price query names a listed company ("apple", "nvidia's shares"), not a coin."""
+    from .steps import CRYPTO, STOCKS
+    words = re.sub(r"(?i)'s\b|\b(?:shares?|stock|stocks|price)\b", " ", query).casefold().split()
+    name = " ".join(words)
+    return name in STOCKS and name not in CRYPTO
+
+
 def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]:
     """A web ``open {intent, query}`` as the compiler's own steps: the canonical phrase of the intent goes through the
     URL templates (``web_intent``); a phrase the templates don't take becomes a web search for the query."""
@@ -419,7 +427,7 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
         "video": f"search youtube for {q}",
         "news": f"news about {q}" if q else "show me the news",
         "chart": f"{q} chart",
-        "price": f"what's the {q} price",
+        "price": f"what's the {q} stock price" if _is_stock(q) else f"what's the {q} price",
         "wiki": f"{q} on wikipedia",
         "search": f"search the web for {q}",
         "site": f"go to {q}",
@@ -428,7 +436,9 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
     if wi is None:
         if not q:
             raise SplitRefused(f"web {intent} with no query")
-        wi = WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(q.split()[0],))
+        # v8: a price the templates don't know is searched as a price ("apple" alone finds the fruit)
+        sq = f"{q} price" if intent == "price" and "price" not in q.casefold() else q
+        wi = WebIntent("search", f"bing.com/search?q={url_q(sq)}", sq, expect=(q.split()[0],))
     # a request that names a site opens that site, never a plain search engine query for it
     wi = site_override(request, wi) or wi
     return wi.steps(strict)
