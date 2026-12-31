@@ -20,7 +20,9 @@
 //!   {"ev":"ready","load_s":..,"peak_rss":..,"langs":[..]}
 //!   {"ev":"partial","sid":..,"text":..,"audio_s":..}         committed + not-yet-final words, when the text changes
 //!   {"ev":"final","sid":..,"text":..,"audio_s":..,"finish_s":..}   finish_s: wall time of finish() alone
-//!   {"ev":"interrupt","sid":..,"word":..,"text":..,"stage":"partial|commit|final","audio_s":..}  first hit per word
+//!   {"ev":"interrupt","sid":..,"word":..,"text":..,"stage":S,"audio_s":..}   once per keyword and stage S:
+//!       "partial" (anywhere in the live text), "repeat" (two updates in a row), "open" (committed or full-context
+//!       re-decoded text, which the keyword bias acts on), "final" (after finish)
 //!   {"ev":"rss","peak_rss":..}   {"ev":"error","sid":..,"msg":..}   {"ev":"closed","sid":..}
 //! Nothing is logged to disk and no audio is kept after a session closes.
 use std::collections::HashMap;
@@ -93,44 +95,59 @@ enum Cmd {
 struct Live<'m> {
     s: tinyasr::Session<'m>,
     kw: Option<Vec<Vec<String>>>, // keyword phrases as tokens
-    hit: Vec<bool>,
+    hit: Vec<u8>,                 // per keyword: stages already reported (bit per stage)
+    streak: Vec<u32>,             // per keyword: consecutive updates whose text has it
     committed: Vec<tinyasr::Word>,
-    pending: Vec<tinyasr::Word>,
+    open: Vec<tinyasr::Word>,     // not final yet: the full-context re-decode (context-biased beam)
+    tail: Vec<tinyasr::Word>,     // not final yet: the greedy streaming pass after it (newest, least sure)
     shown: String,
     n: usize, // samples fed
+}
+
+fn has(toks: &[String], k: &[String]) -> bool {
+    !k.is_empty() && toks.len() >= k.len() && toks.windows(k.len()).any(|w| w == k)
 }
 
 impl<'m> Live<'m> {
     fn apply(&mut self, sid: &str, out: &Out, ev: Vec<tinyasr::Event>, stage: &str) {
         let mut changed = false;
-        let mut commit = false;
         for e in ev {
             match e {
-                tinyasr::Event::Commit(w) => { self.committed.extend(w); self.pending.clear(); changed = true; commit = true; }
-                tinyasr::Event::Replace(w) => { self.committed = w; self.pending.clear(); changed = true; commit = true; }
-                tinyasr::Event::Partial { open, tail } => { self.pending = open; self.pending.extend(tail); changed = true; }
+                tinyasr::Event::Commit(w) => { self.committed.extend(w); self.open.clear(); self.tail.clear(); changed = true; }
+                tinyasr::Event::Replace(w) => { self.committed = w; self.open.clear(); self.tail.clear(); changed = true; }
+                tinyasr::Event::Partial { open, tail } => { self.open = open; self.tail = tail; changed = true; }
                 _ => {}
             }
         }
-        if !changed && stage != "final" { return; }
-        let mut all = self.committed.clone();
-        all.extend(self.pending.iter().cloned());
+        let fin = stage == "final";
+        if !changed && !fin { return; }
+        let mut sure = self.committed.clone();
+        sure.extend(self.open.iter().cloned());
+        let mut all = sure.clone();
+        all.extend(self.tail.iter().cloned());
         let text = text_of(&all);
         let audio_s = self.n as f64 / 16000.0;
-        if stage != "final" && text != self.shown {
+        if !fin && text != self.shown {
             emit(out, format!("{{\"ev\":\"partial\",\"sid\":\"{}\",\"text\":\"{}\",\"audio_s\":{:.3}}}", esc(sid), esc(&text), audio_s));
             self.shown = text.clone();
         }
-        if let Some(kws) = &self.kw {
-            let toks = tokens(&text);
-            let st = if stage == "final" { "final" } else if commit { "commit" } else { "partial" };
-            for (i, k) in kws.iter().enumerate() {
-                if self.hit[i] || k.is_empty() || toks.len() < k.len() { continue; }
-                if toks.windows(k.len()).any(|w| w == k.as_slice()) {
-                    self.hit[i] = true;
-                    emit(out, format!("{{\"ev\":\"interrupt\",\"sid\":\"{}\",\"word\":\"{}\",\"text\":\"{}\",\"stage\":\"{}\",\"audio_s\":{:.3}}}",
-                                      esc(sid), esc(&k.join(" ")), esc(&text), st, audio_s));
-                }
+        let Some(kws) = &self.kw else { return };
+        // stages, each reported once per keyword: "partial" (anywhere in the live text, the greedy tail included),
+        // "repeat" (in two updates in a row), "open" (in the committed or full-context text), "final" (after finish)
+        let (t_all, t_sure) = (tokens(&text), tokens(&text_of(&sure)));
+        for (i, k) in kws.iter().enumerate() {
+            let in_all = has(&t_all, k);
+            self.streak[i] = if in_all { self.streak[i] + 1 } else { 0 };
+            let mut stages: Vec<(u8, &str)> = Vec::new();
+            if in_all { stages.push((1, "partial")); }
+            if self.streak[i] >= 2 { stages.push((2, "repeat")); }
+            if has(&t_sure, k) { stages.push((4, "open")); }
+            if fin && in_all { stages.push((8, "final")); }
+            for (bit, st) in stages {
+                if self.hit[i] & bit != 0 { continue; }
+                self.hit[i] |= bit;
+                emit(out, format!("{{\"ev\":\"interrupt\",\"sid\":\"{}\",\"word\":\"{}\",\"text\":\"{}\",\"stage\":\"{}\",\"audio_s\":{:.3}}}",
+                                  esc(sid), esc(&k.join(" ")), esc(&text), st, audio_s));
             }
         }
     }
@@ -146,8 +163,9 @@ fn worker(m: &tinyasr::Models, lang: &str, beam: usize, sid: String, rx: std::sy
                         let p: Vec<&str> = phrases.iter().map(|x| x.as_str()).filter(|x| !x.trim().is_empty()).collect();
                         if !p.is_empty() { s.set_context_phrases(&p, score); }
                         let kws = kw.then(|| phrases.iter().map(|x| tokens(x)).collect::<Vec<_>>());
-                        let hit = vec![false; kws.as_ref().map_or(0, |k| k.len())];
-                        live = Some(Live { s, kw: kws, hit, committed: Vec::new(), pending: Vec::new(), shown: String::new(), n: 0 });
+                        let nk = kws.as_ref().map_or(0, |k| k.len());
+                        live = Some(Live { s, kw: kws, hit: vec![0; nk], streak: vec![0; nk], committed: Vec::new(), open: Vec::new(),
+                                           tail: Vec::new(), shown: String::new(), n: 0 });
                     }
                     Err(e) => emit(&out, format!("{{\"ev\":\"error\",\"sid\":\"{}\",\"msg\":\"{}\"}}", esc(&sid), esc(&e))),
                 }

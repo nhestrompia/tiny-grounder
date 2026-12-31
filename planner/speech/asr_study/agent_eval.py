@@ -87,10 +87,11 @@ def main(argv: list[str] | None = None) -> int:
             row["text"] = utt.text
             row["partials"] = len(utt.partials)
             if a.interrupts:
-                hits = asr.stop_interrupts()
-                row["interrupts"] = [{"word": h.word, "stage": h.stage, "audio_s": h.audio_s} for h in hits]
+                fired = asr.stop_interrupts()
+                row["interrupts"] = [{"word": h.word, "stage": h.stage, "audio_s": h.audio_s} for h in fired]
                 assert lst is not None
-                lst.write(json.dumps({"clip": r["clip"], "text": asr.listener_text, "hits": row["interrupts"]}) + "\n")
+                lst.write(json.dumps({"clip": r["clip"], "text": asr.listener_text, "fired": row["interrupts"],
+                                      "hits": [{"word": h.word, "stage": h.stage, "audio_s": h.audio_s} for h in asr.hits]}) + "\n")
         out.write(json.dumps(row, ensure_ascii=False) + "\n")
         out.flush()
     out.write(json.dumps({"_meta": {**meta, "peak_rss": asr.peak_rss()}}) + "\n")

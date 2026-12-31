@@ -43,7 +43,8 @@ FAKE = textwrap.dedent(r'''
             emit(ev="partial", sid=f[1], text=f"heard {s['n']}", audio_s=s["n"] / 16000)
             if s["kw"] and not s["hit"] and max(data[1::2] or b"\0") >= 0x40:
                 s["hit"] = True
-                emit(ev="interrupt", sid=f[1], word="stop", text="Stop.", stage="partial", audio_s=s["n"] / 16000)
+                for st in ("partial", "repeat"):  # one live update, then the next: only the second fires
+                    emit(ev="interrupt", sid=f[1], word="stop", text="Stop.", stage=st, audio_s=s["n"] / 16000)
         elif f[0] == "finish":
             s = sess.pop(f[1], None)
             if s is None:
@@ -129,7 +130,7 @@ def test_interrupt_listener_reports_hits_beside_the_turn(fake):
     fake.drain()
     assert fake.finish_turn().text == "heard 3200 pad 300"
     got = fake.restart_interrupts()
-    assert [h.word for h in got] == ["stop"] and got[0].stage == "partial" and hits == got
+    assert [h.word for h in got] == ["stop"] and got[0].stage == "repeat" and hits == got
     assert fake.interrupts == []  # reopened: a fresh span
     fake.feed(np.zeros(1600, dtype=np.float32))  # only the listener is open now
     assert fake.stop_interrupts() == []

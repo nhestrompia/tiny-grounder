@@ -42,6 +42,9 @@ CONTEXT_SCORE = 1.3
 INTERRUPT_SCORE = 1.5
 PAD_MS = 300
 INTERRUPT_WORDS = ("stop", "cancel", "abort", "pause", "wait", "never mind", "hold on")
+# A hit counts when the word is in two live updates in a row ("repeat") or in the final text: on the study's clips
+# that catches 42/45 stops with 0 false fires on 441 commands; any single live update ("partial", "open") gave 6.
+FIRE_STAGES = ("repeat", "final")
 MAX_PHRASES = 64  # the crate reads at most 64 phrases (and keeps 32 paths)
 FEED_SAMPLES = 10240  # 0.64 s pushes, as in the study's streaming runs
 _SEP = "\x1f"
@@ -94,7 +97,8 @@ def to_pcm16(samples: Any) -> bytes:
 
 @dataclass(frozen=True)
 class InterruptEvent:
-    """A hit of the interrupt listener. ``stage``: "partial" (live text), "commit" or "final"."""
+    """A hit of the interrupt listener. ``stage``: "partial" (in one live update), "repeat" (two in a row), "open" (in
+    the committed or full-context text) or "final"; see the helper's main.rs."""
 
     word: str
     text: str
@@ -238,7 +242,8 @@ class TinyASRSpeechInput(SpeechInput):
 
     def __init__(self, pack: str = PACK, *, context_score: float = CONTEXT_SCORE, interrupt_score: float = INTERRUPT_SCORE,
                  pad_ms: int = PAD_MS, beam: int = 4, threads: int = 4, interrupt_words: Iterable[str] = INTERRUPT_WORDS,
-                 extra_pack: str = "") -> None:
+                 extra_pack: str = "", fire_stages: Iterable[str] = FIRE_STAGES) -> None:
+        self.fire_stages = tuple(fire_stages)
         self.pack, self.context_score, self.interrupt_score, self.pad_ms = pack, context_score, interrupt_score, pad_ms
         self.beam, self.threads, self.extra_pack = beam, threads, extra_pack
         self.interrupt_words = list(interrupt_words)
@@ -254,7 +259,8 @@ class TinyASRSpeechInput(SpeechInput):
         self._turn_open = False
         self._kw_open = False
         self._on_interrupt: Callable[[InterruptEvent], None] | None = None
-        self.interrupts: list[InterruptEvent] = []
+        self.interrupts: list[InterruptEvent] = []  # hits that fired (one per word, ``fire_stages``)
+        self.hits: list[InterruptEvent] = []  # every stage the helper reported (diagnostics)
         self.listener_text = ""
 
     # -- lifecycle ---------------------------------------------------------------------------
@@ -340,7 +346,7 @@ class TinyASRSpeechInput(SpeechInput):
         if words is not None:
             self.interrupt_words = list(words)
         self._on_interrupt = on_interrupt if on_interrupt is not None else self._on_interrupt
-        self.interrupts, self.listener_text = [], ""
+        self.interrupts, self.hits, self.listener_text = [], [], ""
         self.helper.on("kw", self._kw_event)
         self.helper.start("kw", self.interrupt_words, self.interrupt_score, keywords=True)
         self._kw_open = True
@@ -352,6 +358,9 @@ class TinyASRSpeechInput(SpeechInput):
         if kind != "interrupt":
             return
         hit = InterruptEvent(str(ev["word"]), str(ev.get("text", "")), str(ev.get("stage", "")), float(ev.get("audio_s", 0)), ev["_t"])
+        self.hits.append(hit)
+        if hit.stage not in self.fire_stages or any(h.word == hit.word for h in self.interrupts):
+            return
         self.interrupts.append(hit)
         if self._on_interrupt is not None:
             self._on_interrupt(hit)
