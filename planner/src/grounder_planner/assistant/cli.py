@@ -295,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target", choices=("mac-vm", "win-vm"), default="win-vm")
     p.add_argument("--server-command", default="", help="any other tiny-grounder MCP command (instead of --target)")
     p.add_argument("--platform", default="desktop", help="with --server-command: desktop | windows | web")
-    p.add_argument("--config", default=str(PLANNER_DIR / "configs" / "voice-v4.toml"))
+    p.add_argument("--config", default=str(PLANNER_DIR / "configs" / "voice-v5.toml"))
     p.add_argument("--desktop-model", default="", help="planner config for desktop fallback (default: the --config model)")
     p.add_argument("--web-model", default="", help="web fallback model config, e.g. cua-fara4b or cua-fara9b (optional)")
     p.add_argument("--no-address-bar", action="store_true", help="strict: no typed addresses; use search and site UI")

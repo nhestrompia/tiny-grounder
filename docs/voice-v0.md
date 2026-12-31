@@ -5,7 +5,7 @@ did and whether it checked the result. No cloud model runs at any point: speech 
 clip on the host), the only language model is Gemma 4 E4B (Q4_K_M, llama.cpp, local; E2B in voice-v0), and every action goes through
 tiny-grounder's MCP tools.
 
-## Run it (current setup: voice-v4, Gemma 4 E4B, `planner/configs/voice-v4.toml`)
+## Run it (current setup: voice-v5, Gemma 4 E4B, `planner/configs/voice-v5.toml`)
 
 Everything runs on the host Mac. The only GUI it drives is the VM's (`--target mac-vm` or `--target win-vm`); the
 host microphone is used only for push to talk. One shell for the model server, one for the agent.
@@ -16,7 +16,7 @@ cd <repo>                                        # this worktree
 
 # shell 1: the local E4B server on 127.0.0.1:8091. It takes /tmp/tg-llama.lock and refuses to start if another
 # model server holds it; Ctrl-C stops the server and releases the lock. Ready in ~10 s.
-tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v4.toml (-np 3)
+tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v5.toml (-np 3)
 
 # shell 2: the agent. The VM credentials come from the existing env scripts (MACVM_*, winenv.sh);
 # runs/voice/env.sh (local, not in git) sources them.
@@ -36,7 +36,7 @@ grounder-voice --no-address-bar ...                      # strict mode, see belo
 grounder-voice recipes list|show ID|delete ID|clear
 ```
 
-`--config` defaults to `planner/configs/voice-v4.toml` (rules, then the E4B grammar splitter, no free planner; the
+`--config` defaults to `planner/configs/voice-v5.toml` (rules, then the E4B grammar splitter, no free planner; the
 server keeps 3 prompt slots: split, re-plan, other). One grounder-voice run opens one `tools/vm_mcp.py --session`
 relay and keeps it for all its requests: the VM's lock (`/tmp/tg-macvm.lock` or `/tmp/tg-winvm.lock`) is held for the
 session and released on exit and on Ctrl-C. A dropped connection is reopened once (a request that had not acted yet
@@ -45,6 +45,11 @@ master (`tools/sshmux`). `--fresh-session` brings back one relay per request. If
 session waits. Each request ends with one line: `done-verified`, `done-unverified`, `asked: <question>` or
 `blocked: <reason>`, plus timings (speech end → transcript, → first action, → done) and the path that handled each
 step. Sessions are logged to `~/.grounder-voice/sessions.jsonl` (no audio is kept).
+
+Shell skills (voice-v5): volume, mute, dark mode, screenshots, reminder completion and a few file and Maps checks run
+as commands in the VM's logged-in session (`tools/vm_shell.py`: osascript on the Mac, PowerShell without admin on
+Windows), inside the session that holds the VM lock. `--target mac-vm|win-vm` sets `GROUNDER_VOICE_SHELL` itself;
+unset it (or set it empty) to run GUI-only. The benchmark passes it the same way (`runs/voice/bench5.sh`, local).
 
 Windows: the VM's sshd resets new tunnels after several in a row; `--session` puts `tools/sshmux` (an ssh/scp shim:
 one ControlMaster connection, forwards carried over it, 0.3 s between new connections) first on PATH by itself.
@@ -1034,8 +1039,191 @@ on the Mac.
 
 **Tests:** planner 837 passed, 2 skipped (leakage tests included). Root 3416 passed, 81 skipped.
 
+## voice-v5: accuracy, new step types, shell skills, a harder dev set (frozen commit 46996b20, Dec 31)
+
+The focus was accuracy, keeping v4's speed. No tiny-grounder code changed (grounder_tool/, grounder/ and demo/ are
+untouched). All fixes come from my own dev requests. Benchmark output was used only as counts and root-cause
+categories, with no fixes made from benchmark traces.
+
+**What changed, and what each change fixes:**
+- **Named sites.** "X on <site>", "<site> X", "go to <site>", "<site> website" and "search the web for X on <site>"
+  now always compile to opening that site: its own URL, or its site search with the query. They never compile to a
+  plain search-engine query. The landing check then needs the address host to match (`same_site`).
+  - Unknown but plausible names ("ravelry") work too: the site is the words after the last preposition.
+  - Words that aren't site names (maps, weather, music, …) are excluded.
+  - This fixes the v4 class where a site named without "website" became a search, so the results page passed as
+    the landing.
+- **New step types**, each with a schema entry, an executor and its own postcondition in the done rule:
+  - **zip:** Finder Compress, or Windows "Compress to ZIP file". Checked by the .zip existing.
+  - **screenshot:** `screencapture` in the Mac VM, or Win+PrintScreen. Checked by a new file existing.
+  - **mark a reminder done:** in the Reminders GUI. When the rows have no completion control, the shell completes the
+    single exact match and reads it back. Several matches → it asks which one.
+  - **sticky note:** Stickies or Sticky Notes. It refuses (asks) unless the front window really is that app. Nothing
+    is ever installed.
+  - **play media:** YouTube/Spotify web, or a genre. It opens the site, starts the first matching item and checks the
+    playing state where it's readable. Otherwise it ends done-unverified.
+  - **Maps:** search a place, or directions A → B. A route counts only if the route view shows, or the route form
+    holds both ends. Ambiguous ends pick the first place suggestion.
+- **Shell skills** (assistant/shell.py; tools/vm_shell.py runs them in the VM's logged-in session):
+  - Mac: volume set/up/down, mute/unmute (a mute keeps the level), dark/light mode (osascript).
+  - Windows: the same through PowerShell, with no admin shell; nothing is left focused.
+  - Every command reads its value back. done-verified needs the readback to match.
+  - Do Not Disturb / Focus has no install-free path on macOS 26, so it isn't offered (see Known gaps).
+  - **Fairness:** Haiku had no shell in its runs. Rows that the shell decided are marked in the root causes below.
+- **Done rule and reads** (diagnosed on my own dev requests):
+  - Questions with lead-ins ("roughly how many…", "do I need an umbrella", "quick question, …") are questions now.
+    A landing no longer passes as their answer.
+  - Typed table cells keep their unit ("46 m"). Lengths take feet+inches. Populations take grouped bare numbers or
+    "N million".
+  - A temperature line must name the subject, unless it carries weather words or the asked scale.
+  - Wikipedia searches go by subject, and a "Search results" landing opens the first article.
+  - Wikipedia's own chrome links (log in, donate, talk, …) are never results.
+  - Bot-check titles ("Pardon our interruption", "Just a moment") get up to 10 s, and a title that is still the
+    address waits for the real one.
+  - Still never invents: a value of another type, or one not found, ends unverified.
+- **Executor fixes found on the dev set:**
+  - Safari consent dialogs are dismissed by keyboard (Option-Tab reaches buttons).
+  - Windows: the front Explorer window is raised (not a new Home window), a quit closes every window of the app, and
+    a rename keeps the file's extension.
+  - File steps act on the listed item's own ref (`item_ref`). File Explorer also marks the navigation pane's folder as
+    selected. Acting on that selection had copied a whole drive (see the incident below).
+
+**Splitter re-evaluation after the schema change** (pilot sets; v4 rerun the same day, since the numbers move by about
+1 point run to run):
+
+| set | v4 exact / confident-wrong | v5 exact / confident-wrong |
+|---|---|---|
+| A | 84.4 / 12.0 | 84.4 / 11.6 |
+| C | 91.0 / 9.0 | 89.7 / 10.3 |
+| C_haiku | 84.1 / 15.9 | 81.7 / 18.3 |
+
+Per item:
+- A: lost 1, won 1.
+- C: lost 2, won 1.
+- C_haiku: lost 2.
+
+The losses are slot drift (a date dropped from a reminder title, a type step read as a new text file, a file name
+with an extra word). There's one real shift: a stop-the-music request now becomes mute (a set_value) instead of quit
+Music. The rules run before the splitter, so on the dev and benchmark sets the splitter sees few requests.
+
+**Harder dev set** (`tools/voice_dev_v5.json`, 60 requests: 30 Mac desktop+web, 30 Windows desktop+web):
+- Phrased like people talk: fillers, indirect phrasing, sites named without "website", vague folder references.
+- Each request has its own setup, checker and cleanup.
+- Written without reading any benchmark text. Every request is under the word-Jaccard bound, and the leakage tests
+  pass.
+- v4 ran from the frozen e34d9b67 worktree, under the same harness, without the shell.
+
+| set | v4 pass / claimed-but-failed | v5 pass / claimed-but-failed | new step types (v4 → v5) | median done (v4 / v5) | p90 done (v4 / v5) | model calls (v4 / v5) |
+|---|---|---|---|---|---|---|
+| Mac (30) | 13 / 2 | **28 / 0** | 0/13 → 13/13 | 5.55 / 5.5 s | 27.8 / 23.6 s | 36 / 24 |
+| Windows (30) | 10 / 1 | **26 / 0** | 1/8 → 8/8 | 16.45 / 9.95 s | 19.8 / 18.0 s | 47 / 35 |
+
+- I widened three checkers after the runs. In each one the agent's answer was right and the checker was too narrow:
+  a Maps route view, weather words in a weather answer, and the Sun's distance given in metres. None of the three
+  changes a v4 row. With the original Maps checker, Mac v5 is 27/30. The Windows count includes the widened read
+  checker (25/30 as run).
+- Mac misses: two YouTube plays in Safari (the consent dialog is handled, but the page exposes almost no video
+  links).
+- Windows misses:
+  - open and quit Notepad, where a pre-existing tabbed Notepad window got in the way;
+  - two reads that ended honestly unverified.
+- At the start of the round, the same set was Mac 21/30 and Windows 20/30 with 1 claimed.
+
+**Everyday runs, frozen at 46996b20** (Mac 30, Win web 23, Win settings 4). Haiku numbers are the existing records on
+the same tasks, and Haiku turns are their `turns` field. No Haiku runs were made on this branch.
+
+| set | tasks | **v5 pass** | v4 pass | Haiku pass | claimed-but-failed (v5 / v4 / Haiku) | median done (v5 / Haiku) | p90 done (v5 / Haiku) | median tool calls (v5 / Haiku) | model calls (v5) / Haiku turns |
+|---|---|---|---|---|---|---|---|---|---|
+| Mac desktop | 30 | **21** | 14 | 26 | **0** / 0 / 2 | **5.3 s** / 16.3 s | **8.8 s** / 36.6 s | **11** / 12.5 | **31** / 437 |
+| Win web, product, pass a | 23 | 3 | 9 | 14 | **1** / 5 / 9 | 13.2 s / 12.8 s | **24.7 s** / 38.7 s | 14 / 8 | **45** / 274 |
+| Win web, product, pass b | 23 | **10** | 9 | 14 | **1** / 5 / 9 | **6.0 s** / 12.8 s | **17.6 s** / 38.7 s | 11 / 8 | **32** / 274 |
+| Win settings (dev) | 4 | **3** | 2 | n/a | 0 / 0 / n/a | 7.9 s | 12.3 s | n/a | 5 |
+
+- **Mac:** 8 tasks won against v4, 1 lost, 13 kept. 4 of the 21 passes went through the shell (volume, mute, dark
+  mode, a reminder), which Haiku didn't have. The gap to Haiku is 5 tasks (v4: 12). Claimed-but-failed stays 0.
+- **Win web, two passes at the same commit.** Pass a is the measurement as run. It made 69 error calls: 45
+  `server_error` in the two media-playing tasks, then 24 `ambiguous_surface` across the next 9 tasks (v4's run: 3
+  error calls). Nearly everything after the second media task failed. Pass b, the next run on the same VM, made 0
+  error calls and passed 10. The dev harness resets Edge before each request; the benchmark doesn't. So a media page
+  left behind by one task can break the next ones. I didn't diagnose this further or fix it, since that would mean
+  working from benchmark traces. The task-to-task carry-over is an open gap (Known gaps).
+  - Pass b against v4: 2 tasks won, 1 lost, 8 kept.
+  - Pass b was stopped once by my shell's 30-minute limit after 13 tasks, then resumed. The runner skips finished
+    tasks. I removed its leftover VM lock (my own label, no live holder) before resuming.
+  - Claimed-but-failed is down from 5 to 1 in both passes. Pass a's done-time medians are inflated by the error
+    cascade.
+- **Win web is slower at the median than v4** (pass b 5.75 s against 4.20 s, by the latency tool): act time rose to
+  47% of the wall time. That is likely the landing checks added this round (the host match, the site search, a
+  bot-check wait) and first-result clicks, but I haven't measured it per step. p90 is about the same (17.3 s against 17.8 s).
+- **Win settings:** dark mode now passes through the shell (on the unactivated VM, Personalization is disabled in the
+  GUI). The 24-hour clock still fails: the toggle isn't on the named page.
+
+**Root causes of the misses** (counts and categories only, from the step types and outcomes in the result records;
+no fixes made from these traces):
+- **Mac (9 misses, 0 claimed):**
+  - the finish rule refused after a checked step (a dictionary read, a TextEdit file, playing a file): 3;
+  - reads that ended unverified (a note's contents, a stock price, a percent calculation compiled as a currency
+    conversion): 3;
+  - System Settings controls not found (clock seconds, natural scrolling): 2. Haiku also missed natural scrolling;
+  - a file move whose item wasn't found: 1.
+- **Win web, pass b (13 misses, 1 claimed):**
+  - 1 claimed: an image search where the landing passed as done.
+  - the finish rule refused after a checked step (close a tab, a recipe search, a translation): 3;
+  - reads that ended unverified (price, count, definition): 3;
+  - a named site's landing unverified (two then tried the site's own search and the finish rule refused): 3;
+  - a first video result clicked, but playing not verified: 1;
+  - asked or refused (a board move, zoom): 2.
+- **Win web, pass a (20 misses, 1 claimed):** the same claimed task. 11 misses come from the error cascade described
+  above. The rest fall into the categories of pass b.
+- **Win settings (1):** 24-hour time, the toggle isn't on the named page.
+
+**Latency** (the bench clock starts at the request text):
+| from request start | Mac v4 (30) median / p90 | **Mac v5 (30)** | Win web v4 (23) | Win web v5 pass a | **Win web v5 pass b** |
+|---|---|---|---|---|---|
+| plan ready | 0.86 / 1.02 s | 0.91 / 1.34 s | 0.70 / 0.97 s | 0.75 / 1.02 s | 0.73 / 1.03 s |
+| first action | 0.92 / 1.49 s | 0.93 / 1.63 s | 0.71 / 0.97 s | 0.75 / 1.02 s | 0.74 / 1.03 s |
+| done | 5.83 / 12.18 s | **5.16 / 8.56 s** | 4.20 / 17.84 s | 12.87 / 24.45 s | 5.75 / 17.27 s |
+
+- Plan ready and first action stay under 1 s at the median. The Mac's plan-ready p90 rose by 0.3 s (not diagnosed).
+- Mac done p90 fell from 12.2 to 8.6 s. Volume, mute, dark mode and reminders take one shell call instead of a long
+  Settings walk.
+- Where the time goes (Mac): snapshot 26%, act 22%, open 20%, idle 12%. Win web pass b: act 47%, idle 22%. Pass a's
+  idle share was 47%: the error cascade.
+- ASR is unchanged (84 ms).
+
+**Incident on the Windows VM (dev runs, before the fix).** In two dev runs, a copy step acted on the selected item.
+In File Explorer that included the navigation pane's "Local Disk (C:)", so CTRL+C/CTRL+V copied the drive into
+itself. A recovery step then clicked "Try Again". The result was `C:\Local Disk`: 118,417 files, 16.9 GB, and free
+space down to 5.3 GB. What I did:
+- cancelled both copy operations in the "Interrupted Actions" dialog;
+- checked that the folder had no reparse points, then deleted it (`rmdir /s /q`). Free space is back to 22.4 GB,
+  and the user folder and `C:\tg` are intact;
+- closed the leftover Explorer window, and answered No to a stray extension-change prompt.
+
+Separately, a mistyped `voice_dev run --help` started an old dev run into a directory named `--help`. I stopped it,
+ran the cleanup of the one request it had started (a rename), and removed the directory.
+
+The fix is `item_ref`: file steps act only on a ref whose label matches the listed file and isn't in the navigation
+pane or tree. A move or copy with no such ref stops before any key is sent. The selection fallback excludes
+navigation and tree rows. Tests cover both cases.
+
+**VM state after the round:** Mac: volume 100, not muted, light mode (read back after the runs). Windows: volume 70, not muted, light
+theme (AppsUseLightTheme and SystemUsesLightTheme both 1). Edge is left with one window. A Microsoft Teams window has
+been open on the Windows VM since before the benchmark passes. I didn't open it on purpose, and I left it alone.
+The E4B server was stopped after the runs (it had been started with the voice-v4 config; voice-v5's config is a copy
+with only the name changed), and no `/tmp/tg-*.lock` remains.
+
+**Tests:** planner 893 passed, 2 skipped (leakage tests included). Root 3416 passed, 81 skipped.
+
 ## Known gaps
 
+- **voice-v5:** Mac desktop 21/30 against Haiku's 26/30 (0 claimed-but-failed against 2). Win web 10/23 and 3/23 in
+  two passes at the same commit, against 14/23 (1 claimed-but-failed against 9). The low pass is a cross-task error
+  cascade after media-playing tasks: the benchmark doesn't reset Edge between tasks, and a player page left open
+  broke later tasks. Do Not Disturb / Focus has no install-free path on macOS 26. YouTube in Safari exposes almost no
+  video links, so play requests there end unverified. Reads still end unverified on prices, counts and definitions.
+  Win web's median done is 1.5 s slower than v4's. 4 of the Mac passes rely on the in-VM shell, which Haiku didn't
+  have. See the voice-v5 section.
 - **voice-v4:** Mac desktop 14/30 against Haiku's 26/30 (0 claimed-but-failed against 2). Win web 9/23 against 14/23
   (5 claimed-but-failed against 9). Three of the five claimed failures come from a site named without "website" that
   compiles to a plain search, so the results page passes as its landing. Edge result links whose labels hold "…" or an
