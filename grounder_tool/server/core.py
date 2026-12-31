@@ -50,6 +50,7 @@ from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
 from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.refs import (
+    AXDisabledTimeout,
     COMPACT_REF_RE,
     REF_RE,
     SurfaceState,
@@ -62,6 +63,7 @@ from grounder_tool.server.refs import (
     ref_for_element,
     commit_page,
     fingerprint_page,
+    identity_candidates,
     stale_recovery,
     validate_ref,
 )
@@ -88,6 +90,7 @@ AX_NAVIGATION_SETTLE_SECONDS = 1.0
 # Bounded wait for a disabled sheet/dialog button (progress sheets) before reporting `disabled`.
 AX_DISABLED_WAIT_SECONDS = 10.0
 AX_DISABLED_POLL_SECONDS = 0.4
+AX_DISABLED_RETRY_EXPIRY_SECONDS = 2.0
 BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select", "select_option"}
 LOGGER = logging.getLogger(__name__)
 ACT_PHASE_TIMING: ContextVar[dict[str, float] | None] = ContextVar("tiny_grounder_act_phase_timing", default=None)
@@ -742,6 +745,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             # Dispatches (including scroll pager steps) increment mutations and force re-extraction.
             return state.page
         extract_started = time.perf_counter()
+        state.ax_disabled_timeout = None
         page = adapter.extract(state.id)
         if isinstance(adapter, DesktopAdapter):
             state.extraction_ms_worst = max(state.extraction_ms_worst, (time.perf_counter() - extract_started) * 1000.0)
@@ -1340,6 +1344,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         spec: dict[str, Any],
         *,
         strict_refs: bool = False,
+        recent_timeout: AXDisabledTimeout | None = None,
     ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
         node = None
         resolution = None
@@ -1370,7 +1375,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 )
             except ServerError as exc:
                 waited = (
-                    self._ax_wait_until_enabled(state, adapter, spec, strict_refs)
+                    self._ax_wait_until_enabled(state, adapter, spec, strict_refs, recent_timeout)
                     if state.adapter == "ax" and exc.code == "disabled" else None
                 )
                 if waited is not None:
@@ -1418,38 +1423,57 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             raise exc
         return target_element, resolution, node
 
-    def _ax_wait_until_enabled(self, state: SurfaceState, adapter: SurfaceAdapter, spec: dict[str, Any], strict_refs: bool):
-        """Bounded wait for a disabled button inside a sheet or dialog to become enabled, or None.
-
-        Progress sheets (Disk Utility "Creating image… Done") keep their confirm button disabled until the
-        work finishes; failing at once made agents poll with click/screenshot/find loops. Only an explicit
-        click on a button in the active region (a sheet, dialog or popover) waits; anything else fails at once.
-        """
+    def _ax_wait_until_enabled(
+        self, state: SurfaceState, adapter: SurfaceAdapter, spec: dict[str, Any],
+        strict_refs: bool, recent_timeout: AXDisabledTimeout | None = None,
+    ):
+        """Wait for a disabled dialog button without changing the target during polling."""
         if spec.get("op") != "click" or state.page is None:
             return None
-        try:
-            _surface, _revision, node = parse_ref(str(spec["ref"]), state)
-        except ServerError:
+        ref = expand_ref(str(spec["ref"]), state.id)
+        _, _, node = parse_ref(ref, state)
+        original = state.refs.get(ref) or state.ref_history.get(ref)
+        if original is None or original.role != "button" or not original.active_region:
             return None
-        element = next((item for item in state.page.elements if item.node_id == node), None)
-        if element is None or element.role != "button" or not element.active_region:
-            return None
+
+        def check_target() -> None:
+            matches = identity_candidates(state.page, original)
+            if (len(matches) != 1 or matches[0].node_id != node or not matches[0].active_region
+                    or sum(item.node_id == node for item in state.page.elements) != 1):
+                raise ServerError("stale_ref", "the dialog target changed or is ambiguous",
+                                  {"action": "inspect the current dialog with a fresh snapshot", "dispatched": False})
+
+        check_target()
+        guidance = {"action": "Check the dialog prerequisites, wait explicitly for progress or report the block.",
+                    "dispatched": False}
+        if (recent_timeout is not None and recent_timeout.revision == state.revision
+                and recent_timeout.fingerprint == state.fingerprint and recent_timeout.mutations == state.mutations
+                and time.monotonic() < recent_timeout.expires_at):
+            raise ServerError("disabled", "the target remains disabled after the recent wait", guidance)
+
+        # A progress dialog can legitimately enable Done after several seconds.
+        revision = state.revision
         deadline = time.monotonic() + AX_DISABLED_WAIT_SECONDS
-        while time.monotonic() < deadline:
-            time.sleep(AX_DISABLED_POLL_SECONDS)
+        while (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(remaining, AX_DISABLED_POLL_SECONDS))
             try:
                 commit_page(state, adapter.extract(state.id))
             except AdapterError:
                 return None
+            check_target()
             try:
                 return validate_ref(
-                    state, adapter, str(spec["ref"]),
-                    lambda stale: self._stale_recovery(state, stale), strict=False,
+                    state, adapter, ref, lambda stale: self._stale_recovery(state, stale), strict=strict_refs,
                 )
             except ServerError as exc:
                 if exc.code != "disabled":
-                    return None
-        return None
+                    raise
+        if state.revision == revision:
+            state.ax_disabled_timeout = AXDisabledTimeout(
+                dict(spec), strict_refs, revision, state.fingerprint, state.mutations,
+                time.monotonic() + AX_DISABLED_RETRY_EXPIRY_SECONDS,
+            )
+        raise ServerError("disabled", "the target is still disabled after waiting", guidance)
 
     def _uia_ref_label(self, state: SurfaceState, ref: Any) -> str:
         if not isinstance(ref, str) or not ref:
@@ -1678,6 +1702,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
             label_ref = exact_click_ref(state, label_page, action["exact_label"])
             action = {"op": "click", "ref": label_ref}
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
+        # Consume this once, even if the next action or its live extraction fails.
+        recent_timeout = state.ax_disabled_timeout
+        state.ax_disabled_timeout = None
+        if recent_timeout is not None:
+            if recent_timeout.action == spec and recent_timeout.strict_refs == strict_refs:
+                use_cache = False
+            else:
+                recent_timeout = None
         if (in_batch and spec["op"] == "key" and routed_state is not None
                 and routed_state.adapter == "uia" and state is not routed_state):
             raise ServerError("wrong_surface", "the keyboard target changed before dispatch")
@@ -1747,7 +1779,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
         self._validate_committed_revision(revision, state)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
-        spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        spec, node, resolution = self._resolve_action_target(
+            state, adapter, before_page, spec, strict_refs=strict_refs, recent_timeout=recent_timeout,
+        )
         if label_page is not None and (
             state.page is not label_page or state.id != surface or self.states.get(surface) is not state
             or spec.get("ref") != label_ref or spec.get("re_resolved")
@@ -3371,6 +3405,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 raise ServerError("unknown_surface", "the batch surface is no longer available")
         else:
             state = self._resolve_surface(requested, platform=platform, remember_selection=False)
+        state.ax_disabled_timeout = None
         run_batch_wait(step, state, self._adapter(state))
         return state
 
@@ -3881,6 +3916,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
     def wait_for(self, surface: str, predicate: dict[str, Any], timeout_ms: int = 3000) -> dict[str, Any]:
         def impl():
             state = self._state(surface)
+            state.ax_disabled_timeout = None
             pred = normalise_predicate(predicate)
             if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms < 0 or timeout_ms > 120_000:
                 raise ServerError("invalid_argument", "timeout_ms must be an integer between 0 and 120000")

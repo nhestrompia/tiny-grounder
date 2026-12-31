@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+import statistics
 import time
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
@@ -292,8 +294,10 @@ def _timing_slope(times: list[float]) -> float:
 def _sorted_elapsed_times(items: list[dict[str, Any]]) -> list[float]:
     times: list[float] = []
     for item in items:
+        if not isinstance(item, dict) or item.get("ok") is False or item.get("error") or item.get("timeout") or item.get("transient"):
+            return []
         value = item.get("elapsed_seconds")
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value <= 0:
             return []
         times.append(float(value))
     return sorted(times)
@@ -304,12 +308,23 @@ def _serialized_session_timing(items: list[dict[str, Any]]) -> bool:
     times = _sorted_elapsed_times(items)
     if len(times) < 2 or times[-1] < max(times[0] * 1.5, times[0] + 0.1):
         return False
-    mean_y = sum(times) / len(times)
-    return bool(mean_y and _timing_slope(times) / mean_y >= 0.4)
+    if len(times) < 4:
+        mean_y = sum(times) / len(times)
+        return bool(mean_y and _timing_slope(times) / mean_y >= 0.4)
+    # In a long queue even perfectly serial completions can have a small
+    # slope relative to the batch mean. Apply the same spread threshold to
+    # typical spacing instead, so one slow outlier cannot qualify a batch.
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    interval = statistics.median(gaps)
+    if interval * len(gaps) < max(times[0] * 0.5, 0.1):
+        return False
+    return sum(0.5 * interval <= gap <= 1.5 * interval for gap in gaps) >= len(gaps) - 1
 
 
 def _serialized_session_interval(items: list[dict[str, Any]]) -> float:
     times = _sorted_elapsed_times(items)
+    if len(times) >= 4:
+        return statistics.median(b - a for a, b in zip(times, times[1:]))
     return _timing_slope(times) if len(times) >= 2 else 0.0
 
 
@@ -553,17 +568,14 @@ def attach_linked_results(
                     concurrency=len(batch),
                     timeout_seconds=max(0.05, remaining * 0.98),
                 )
+                fetched = list(fetched)
                 for url, item in zip(batch, fetched):
                     fetched_by_url[url] = item
-                if adaptive:
-                    fetched_items = list(fetched)
-                    if _serialized_session_timing(fetched_items):
-                        serialized = True
-                        first = _serialized_session_first_latency(fetched_items)
-                        interval = _serialized_session_interval(fetched_items)
-                        serialized_first_latency = max(serialized_first_latency, first)
-                        serialized_interval = max(serialized_interval, interval)
-                    probing = False
+                if adaptive and len(fetched) == len(batch) and _serialized_session_timing(fetched):
+                    serialized = True
+                    serialized_first_latency = max(serialized_first_latency, _serialized_session_first_latency(fetched))
+                    serialized_interval = max(serialized_interval, _serialized_session_interval(fetched))
+                probing = False
             except Exception as exc:  # an adapter/transport failure is retryable cursor state, not row evidence
                 fetch_error = str(exc)[:160]
                 probing = False

@@ -40,6 +40,8 @@ from grounder_tool.server.refs import (
     compress_ref,
     expand_ref,
     fingerprint_page,
+    identity_candidates,
+    make_ref,
     normalize_uia_refs,
     parse_ref,
     validate_ref,
@@ -172,6 +174,40 @@ def _target_without_reload(target: Any) -> Any:
     out = {key: value for key, value in target.items() if key != "reload"}
     return out if len(out) != 1 or "url" not in out else out["url"]
 
+
+
+def _qualify_ax_find_calls(state: SurfaceState, page: Page, data: dict[str, Any]) -> None:
+    """Keep disabled controls inspectable without inviting a ten-second click wait."""
+    disabled = {
+        make_ref(state.id, state.revision, e.node_id): e
+        for e in page.elements if e.node_id and e.enabled is False
+    }
+    blocked = None
+    for match in data["matches"]:
+        element = disabled.get(match.get("ref"))
+        if element is None:
+            continue
+        match["enabled"] = False
+        call = match.get("call") or {}
+        if call.get("tool") == "act":
+            match.pop("call")
+            if data.get("next_call") == call:
+                data.pop("next_call")
+                blocked = element
+
+    # A weaker text match or a button in a different dialog is not a substitute.
+    if blocked is None or blocked.role != "button" or blocked.text.casefold() != data["query"].casefold():
+        return
+    alternatives = [
+        e for e in identity_candidates(page, blocked)
+        if e.enabled and e.in_viewport and e.active_region == blocked.active_region
+    ]
+    if len(alternatives) == 1:
+        ref = make_ref(state.id, state.revision, alternatives[0].node_id)
+        for match in data["matches"]:
+            if match.get("ref") == ref and match.get("type") == "control" and "call" in match:
+                data["next_call"] = match["call"]
+                break
 
 
 def _any_full_match(matches: list[dict[str, Any]], text: str) -> bool:
@@ -1276,6 +1312,8 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, limit)
+            if state.adapter == "ax" and data.get("matches"):
+                _qualify_ax_find_calls(state, page, data)
             if isinstance(self._adapter(state), DesktopAdapter):
                 panel_batch = file_panel_next_call(page, self.session_context.goal)
                 if panel_batch is not None and (data.get("next_call") or {}).get("tool") == "read_rows":

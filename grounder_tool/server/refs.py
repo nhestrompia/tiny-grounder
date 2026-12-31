@@ -216,6 +216,18 @@ MAX_REF_HISTORY = 2_000
 MAX_RECOVERY_CANDIDATES = 3
 
 
+@dataclass(frozen=True)
+class AXDisabledTimeout:
+    """Evidence for declining one redundant wait. Never used to authorize input."""
+
+    action: dict[str, Any]
+    strict_refs: bool
+    revision: int
+    fingerprint: str
+    mutations: int
+    expires_at: float
+
+
 @dataclass
 class SurfaceState:
     id: str
@@ -270,6 +282,7 @@ class SurfaceState:
     uia_ref_registry: UIARefRegistry | None = field(default=None, repr=False)
     # Adapter walk that supplied the committed AX page. Direct commits have no walk evidence.
     ax_walk_generation: int = 0
+    ax_disabled_timeout: AXDisabledTimeout | None = field(default=None, repr=False)
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:
