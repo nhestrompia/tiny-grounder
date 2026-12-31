@@ -293,8 +293,9 @@ class FakeWin:
     """A Windows desktop: windows by surface id (two may share a title); a closed window's surface stays readable
     (the server's retention) but leaves the window list."""
 
-    def __init__(self, windows: dict[str, str], prompt: str = "") -> None:
+    def __init__(self, windows: dict[str, str], prompt: str = "", stuck: frozenset[str] = frozenset()) -> None:
         self.windows = dict(windows)
+        self.stuck = stuck  # windows whose tab strip keeps Alt+F4 (only their Close button closes them)
         self.retained: set[str] = set()
         self.prompt = prompt
         self.log: list[tuple[str, Any]] = []
@@ -328,7 +329,8 @@ class FakeWin:
         if tool == "act":
             a = args["actions"][0]
             sf = a["ref"].split(":")[0]
-            if a.get("chord") == "ALT+F4" and not self.prompt:
+            if not self.prompt and ((a.get("chord") == "ALT+F4" and sf not in self.stuck)
+                                    or (a["op"] == "click" and a["ref"].endswith(":close"))):
                 self.windows.pop(sf, None)
                 self.retained.add(sf)
                 self.front = next(iter(self.windows), "uia-desktop")
@@ -377,6 +379,45 @@ def test_v8_quit_at_most_five_windows(monkeypatch) -> None:
     rep = vs.StepReport({})
     asyncio.run(s.quit_windows("Notepad", win.receipt("uia-10", "open"), rep))
     assert not rep.ok and "still open" in rep.error and len(win.windows) == 2
+
+
+def test_v8_quit_keys_the_text_editor_not_a_tab() -> None:
+    es = [{"ref": "u:000", "role": "tab", "label": "roster.txt"}, {"ref": "u:002", "role": "menuitem", "label": "File"},
+          {"ref": "u:00x", "role": "button", "label": "Close"}, {"ref": "u:008", "role": "textbox", "label": "Text editor"}]
+    assert vs.quit_key_ref(es) == "u:008"
+    assert vs.quit_key_ref(es[:3]) == "u:000"  # nothing else: the first ref, never keyless
+    assert vs.quit_key_ref([]) is None
+
+
+def test_v8_quit_uses_the_close_button_when_the_key_closes_nothing(monkeypatch) -> None:
+    win = FakeWin({"uia-10": "Untitled - Notepad", "uia-12": "shopping.txt - Notepad"}, stuck=frozenset({"uia-12"}))
+    s = _quit_session(monkeypatch, win)
+    rep = vs.StepReport({})
+    asyncio.run(s.quit_windows("Notepad", win.receipt("uia-10", "open"), rep))
+    assert rep.verified and "2 window(s)" in rep.evidence and not win.windows
+    acts = [a["actions"][0] for t, a in win.log if t == "act"]
+    assert [(k["op"], k["ref"]) for k in acts] == [("key", "uia-10:tab"), ("key", "uia-12:tab"), ("click", "uia-12:close")]
+
+
+def test_v8_opener_and_now_playing_readbacks_are_read_only() -> None:
+    from grounder_planner.assistant import shell as vsh
+    op = vsh.mac_selection_opener()
+    assert "URLForApplicationToOpenURL" in op and "selection()" in op and "openURL" not in op.replace("ToOpenURL", "")
+    np = vsh.mac_now_playing("Music")
+    assert "is running then" in np and "name of current track" in np and "play" not in np.replace("player state", "")
+
+
+def test_v8_a_sound_opened_by_the_macs_default_player_is_checked_there(monkeypatch) -> None:
+    s, calls = _open_item_session(monkeypatch, "macos", "")
+    answers = {"file opener": {"APP": "Music"}, "now playing": {"NAMES": "doorbell recording"}}
+
+    async def shell_readback(script, what):
+        calls.append(("shell", what))
+        return answers.get(what, {"NAMES": ""})
+    monkeypatch.setattr(s, "shell_readback", shell_readback)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open_item(vs.Step("open_item", {"item": "doorbell recording"}), rep))
+    assert rep.verified and "Music" in rep.evidence and ("shell", "app documents") not in calls
 
 
 # ------------------------------------------------------------------ 6. open_item: bounded, and the app's own document list

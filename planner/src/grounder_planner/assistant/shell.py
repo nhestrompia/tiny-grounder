@@ -180,6 +180,23 @@ def mac_app_documents(app: str) -> str:
     return f"echo NAMES=$(osascript -e {shlex.quote(script)} 2>/dev/null)"
 
 
+def mac_selection_opener() -> str:
+    """The app macOS opens Finder's selected file with (its default for that file type: Music, not QuickTime, opens a
+    sound on some Macs); print APP=<name> (read-only: Launch Services is asked, nothing is opened)."""
+    script = ('ObjC.import("AppKit"); var s = Application("Finder").selection(); '
+              'if (!s.length) { "" } else { var u = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL('
+              '$.NSURL.URLWithString(s[0].url())); u.isNil() ? "" : u.lastPathComponent.js.replace(/\\.app$/, "") }')
+    return f"echo APP=$(osascript -l JavaScript -e {shlex.quote(script)} 2>/dev/null)"
+
+
+def mac_now_playing(app: str) -> str:
+    """The track a music app has loaded (nothing when it isn't running; it is never launched); print NAMES=<name>
+    (read-only)."""
+    script = (f"if application {_aq(app)} is running then tell application {_aq(app)} to "
+              f"if player state is not stopped then return name of current track")
+    return f"echo NAMES=$(osascript -e {shlex.quote(script)} 2>/dev/null)"
+
+
 # --------------------------------------------------------------------------- Windows (the logged-in session, no admin)
 
 WIN_AUDIO = r"""Add-Type -TypeDefinition @'
@@ -288,4 +305,4 @@ def readback(out: str) -> dict[str, Any]:
 
 __all__ = ["TargetShell", "shell_from_env", "parse_kv", "readback", "mac_volume", "mac_dark", "mac_maps", "mac_screenshot",
            "mac_reminder_state", "mac_reminder_find",
-           "mac_reminder_complete", "mac_file_exists", "mac_app_documents", "win_app_windows", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
+           "mac_reminder_complete", "mac_file_exists", "mac_app_documents", "mac_selection_opener", "mac_now_playing", "win_app_windows", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]

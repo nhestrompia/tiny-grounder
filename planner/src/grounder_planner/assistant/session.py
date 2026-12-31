@@ -374,6 +374,22 @@ def popup_dismiss_ref(front: Receipt | None, target: str) -> str | None:
     return ranked[0][1] if ranked and ranked[0][0] is not None else None
 
 
+QUIT_KEY_ROLE = re.compile(r"(?i)^(?:document|textbox|edit|pane|text)$")
+
+
+def quit_key_ref(elements: list[dict[str, Any]]) -> str | None:
+    """v8: the ref Alt+F4 is pressed on: the window's document or text editor, else its first control that is not a
+    tab, menu item or Close button (a tab keeps the key in Notepad's tab strip)."""
+    es = [e for e in elements if e.get("ref")]
+    doc = next((e for e in es if QUIT_KEY_ROLE.search(str(e.get("role") or ""))), None)
+    if doc is None:
+        doc = next((e for e in es if not re.search(r"(?i)tab|menu", str(e.get("role") or ""))
+                    and elem_label(e).strip() != "Close"), None)
+    if doc is None and es:
+        doc = es[0]
+    return str(doc["ref"]) if doc is not None else None
+
+
 def refused_after_focus(receipt: Receipt | None, actions: list[Any]) -> bool:
     """An act whose input was refused for foreground focus with only focus steps before it: nothing was typed or
     pressed, so the act can run again."""
@@ -2956,19 +2972,26 @@ class VoiceSession(SkillsSession):
             if opened is None:
                 rep.error = f"{app}'s window {surface} would not come to the front"
                 return
-            ref = next((str(e["ref"]) for e in elements_of(opened) if e.get("ref")), None)
-            sent = await self.act({"op": "key", "chord": "ALT+F4", **({"ref": ref} if ref else {})}) if ref else None
+            ref = quit_key_ref(elements_of(opened))
+            close = next((str(e["ref"]) for e in elements_of(opened) if e.get("ref") and elem_label(e).strip() == "Close"
+                          and "button" in str(e.get("role") or "")), None)
+            sent = await self.act({"op": "key", "chord": "ALT+F4", "ref": ref}) if ref else None
+            pressed_close = False
             if sent is None or not sent.ok or step_failed(sent, "unavailable"):
                 # the key was refused (the window didn't hold the foreground): its own Close button, by ref
-                close = next((str(e["ref"]) for e in elements_of(opened) if e.get("ref") and elem_label(e).strip() == "Close"
-                              and "button" in str(e.get("role") or "")), None)
                 self.trace.write("voice_quit_close_button", surface=surface, found=bool(close))
                 if close is None:
                     rep.error = f"{app}'s window {clean_title(active_title(opened))!r} would not come to the front"
                     return
                 await self.act({"op": "click", "ref": close})
+                pressed_close = True
             gone = False
-            for _ in range(7):
+            for look_no in range(7):
+                if look_no == 3 and not pressed_close and close is not None:
+                    # the key settled on a control that kept it (a tab strip): the window's own Close button, by ref
+                    self.trace.write("voice_quit_close_button", surface=surface, found=True, after_key=True)
+                    await self.act({"op": "click", "ref": close})
+                    pressed_close = True
                 await self.nap(POLL_SECONDS * 2)
                 try:
                     after = await self.call("snapshot", {"surface": surface}, skill="voice")
@@ -3867,9 +3890,13 @@ class VoiceSession(SkillsSession):
         named = listed if re.search(r"\.\w{2,4}$", listed) else item
         app = step.args.get("app") or ("Notepad" if self.platform_key() == "windows" else "TextEdit") \
             if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", named) or not re.search(r"\.\w{2,4}$", named) else step.args.get("app")
+        started = time.monotonic()
         if not app and self.platform_key() == "macos":
             app = next((a for pat, a in MAC_VIEWERS if re.search(pat, named)), None)
-        started = time.monotonic()
+            if app:
+                # v8: the Mac's own default for this file type decides the app (a sound opens in Music on some
+                # Macs, not QuickTime): asked of Launch Services for Finder's selection (read-only)
+                app = await self.mac_opener() or app
         if app and self.platform_key() == "windows":
             await self.pick_open_with(app)
         if app:
@@ -3931,10 +3958,23 @@ class VoiceSession(SkillsSession):
     WIN_PROCESS = {"notepad": "notepad", "paint": "mspaint", "wordpad": "wordpad", "photos": "Microsoft.Photos",
                    "media player": "Microsoft.Media.Player"}
 
+    MAC_PLAYERS = frozenset({"music", "tv"})  # apps that load a file as a track, not a document
+
+    async def mac_opener(self) -> str | None:
+        """v8, macOS: the app Finder's selected file opens with by default (Launch Services, read-only), or None
+        without a shell."""
+        from .shell import mac_selection_opener
+
+        if self.target_shell() is None:
+            return None
+        got = await self.shell_readback(mac_selection_opener(), "file opener")
+        app = str((got or {}).get("APP") or "").strip()
+        return app or None
+
     async def opened_by_shell(self, app: str, item: str, rep: StepReport) -> bool:
         """v8: the file is open when ``app``'s own list of open documents (macOS: its documents; Windows: its
         window titles) names it, read through the target's shell (read-only). False without a shell."""
-        from .shell import mac_app_documents, win_app_windows
+        from .shell import mac_app_documents, mac_now_playing, win_app_windows
 
         if self.target_shell() is None:
             return False
@@ -3943,6 +3983,8 @@ class VoiceSession(SkillsSession):
             if not proc:
                 return False
             got = await self.shell_readback(win_app_windows(proc), "app windows")
+        elif app.casefold() in self.MAC_PLAYERS:
+            got = await self.shell_readback(mac_now_playing(app), "now playing")
         else:
             got = await self.shell_readback(mac_app_documents(app), "app documents")
         names = [n for n in str((got or {}).get("NAMES") or "").split("|") if n.strip()]
