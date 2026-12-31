@@ -1,14 +1,47 @@
 # ASR study: which local speech-to-text for the voice agent (Dec 31, 2026)
 
 Question: which local STT model should the voice agent ship, and can Telegram's TinyASR (66 M params, int4,
-~36 MB) match Parakeet TDT 0.6B v2 if we give it the on-screen names and/or fine-tune it? Command words
+~36 MB) match Parakeet (v2 shipped, v3 the stronger reference) if we give it the on-screen names and/or fine-tune it? Command words
 matter most; size, RAM and speed come next. Everything ran on the M5 host's CPU. There was no GPU and no cloud,
 and none of it drove the GUI or the microphone.
 
 Code: `planner/speech/asr_study/`. Runs, audio and weights are in `runs/asr-study/` (gitignored) or a scratch
 folder, and are not committed.
 
-<!-- RESULTS -->
+## Summary
+
+The target changed during the study: memory comes first, about 50–150 MB in total, so **TinyASR is the model**
+and Parakeet v3 is the reference to beat. All numbers are on the 495 held-out command clips. e2e is after
+`repair_extensions` → resolver → cleanup, with the fixed resolver. Latencies come from the re-timing in §4.1,
+at load 5–8.
+
+| setup | e2e crit | e2e all-crit | raw crit | LibriSpeech WER | decode p50 / p95 | peak RSS |
+|---|---|---|---|---|---|---|
+| Parakeet v3 int8 (reference) | **92.2** | **87.5** | 91.2 | 2.05 | 116 / 163 ms | 1.13 GB (1.54 GB with 30 s clips) |
+| TinyASR en-ru-uk, no biasing | 85.3* | 76.6* | 84.5 | 4.67 | 25 ms* | ~0.11 GB |
+| + on-screen names 1.3 | 88.5 | 81.8 | 88.0 | 4.76 | 25 / 52 ms | 109 MB |
+| + n-best rescoring (names + grammar) | 89.0 | 82.4 | 88.5 | – | +~10 ms | 109 MB |
+| streaming, names 1.3 (+ interrupt listener) | 89.0 | 82.4 | 88.2 | – | final 33 / 62 ms (62 / 130 with listener) | 161 (163) MB |
+| **two packs, pick by names/grammar** | **90.0** | **84.2** | 89.4 | – | 25 / 53 ms (parallel) | ~150–170 MB (est.) |
+| fine-tune pilot B, averaged (en-ru-uk) | 89.5 | 83.4 | 89.5 | 4.63 | 36 / 46 ms | 114 MB |
+
+\* measured before the resolver fix, on a loaded host.
+
+What each step gained, starting from TinyASR with no biasing:
+
+* On-screen names as context: +3.0 e2e critical.
+* Resolver joined-name fix: +0.2 (Parakeet +0.3 to +0.8).
+* N-best rescoring or streaming: +0.5.
+* Second pack with the pick rule: +1.5 over names alone.
+* Fine-tuning: +0.3 overall, but it comes only from the commands that resemble the training templates and
+  is negative on new wording.
+
+**The gap to Parakeet v3 shrinks from 6.9 to 2.2 e2e critical (3.3 all-critical), at about 1/7 of the
+memory and 1/4 of the latency.** No step closed it. The remaining misses are acoustic: TinyASR returns nothing
+for lone "Stop"/"Pause", and it confuses short names like Finder or Notes, which the resolver blocks on
+purpose.
+
+Details: §5b (decoding), §6 (fine-tune), §7 (interrupt listener), §7b (Blood ports), §8 (recommendation).
 
 ## 1. Test set
 
@@ -108,20 +141,21 @@ LibriSpeech clips of up to ~30 s. Commands alone peak lower.
 
 | model | params | disk | crit | all-crit | WER | e2e crit / all | Libri WER | dec24 p50 / p95 (loaded host) | RSS load / peak | biasing | streaming | licence |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **Parakeet TDT 0.6B v3** int8 (onnx-asr) | 600M | 0.63 GB | **91.2** | **85.7** | **6.38** | **91.9 / 86.9** | 2.05 | 141 / 301 ms | 0.89 / 1.54 GB | no (onnx-asr) | no (offline TDT) | CC-BY-4.0 |
-| Parakeet TDT 0.6B v2 int8 (current) | 600M | 0.62 GB | 89.3 | 82.6 | 7.48 | 90.6 / 85.2 | **1.95** | 232 / 538 ms | 0.85 / 1.15 GB | no | no | CC-BY-4.0 |
-| TinyASR en-ru-uk + screen names 1.3 | 66M | 36 MB | 88.0 | 80.8 | 9.92 | 88.3 / 81.4 | 4.76 | 33 / 64 ms | ~0.11 GB peak | **yes** (context phrases) | **yes** (final p50 41 ms) | Apache-2.0 |
-| Whisper small int8 (onnx-asr) | 244M | 0.24 GB | 87.0 | 79.8 | 10.31 | 88.3 / 81.8 | 4.06 | 791 / 1000 ms | 1.49 GB | prompt only | no | MIT |
-| Canary 180M flash int8 (onnx-asr) | 180M | 0.21 GB | 84.2 | 75.3 | 14.01 | 85.2 / 77.0 | 1.97 | 146 / 258 ms | 0.45 / 0.97 GB | no | no | CC-BY-4.0 |
-| Moonshine streaming small (transformers) | 140M | 0.54 GB | 83.2 | 73.5 | 17.55 | 84.0 / 75.2 | 3.04 | 125 / 230 ms | 0.91 / 0.99 GB | no | yes (model) | MIT |
-| Parakeet TDT-CTC 110M int8 | 110M | 0.26 GB | 81.5 | 69.9 | 14.44 | 81.6 / 70.9 | 3.18 | 40 / 85 ms | 0.28 / 0.71 GB | no | no | CC-BY-4.0 |
-| Moonshine base (transformers) | 61M | 0.24 GB | 81.0 | 71.1 | 18.54 | 81.4 / 71.9 | 4.11 | 86 / 143 ms | 0.68 / 0.74 GB | no | no | MIT |
-| Whisper base int8 (onnx-asr) | 74M | 0.10 GB | 80.5 | 70.3 | 46.9* | 81.6 / 72.3 | 6.12 | 338 / 415 ms | 0.57 / 0.71 GB | prompt only | no | MIT |
+| **Parakeet TDT 0.6B v3** int8 (onnx-asr) | 600M | 0.63 GB | **91.2** | **85.7** | **6.38** | **92.2 / 87.5** | 2.05 | 141 / 301 ms | 0.89 / 1.54 GB | no (onnx-asr) | no (offline TDT) | CC-BY-4.0 |
+| Parakeet TDT 0.6B v2 int8 (current) | 600M | 0.62 GB | 89.3 | 82.6 | 7.48 | 91.4 / 86.5 | **1.95** | 232 / 538 ms | 0.85 / 1.15 GB | no | no | CC-BY-4.0 |
+| TinyASR en-ru-uk + screen names 1.3 | 66M | 36 MB | 88.0 | 80.8 | 9.92 | 88.5 / 81.8 | 4.76 | 33 / 64 ms | ~0.11 GB peak | **yes** (context phrases) | **yes** (final p50 41 ms) | Apache-2.0 |
+| Whisper small int8 (onnx-asr) | 244M | 0.24 GB | 87.0 | 79.8 | 10.31 | 88.6 / 82.2 | 4.06 | 791 / 1000 ms | 1.49 GB | prompt only | no | MIT |
+| Canary 180M flash int8 (onnx-asr) | 180M | 0.21 GB | 84.2 | 75.3 | 14.01 | 86.6 / 79.6 | 1.97 | 146 / 258 ms | 0.45 / 0.97 GB | no | no | CC-BY-4.0 |
+| Moonshine streaming small (transformers) | 140M | 0.54 GB | 83.2 | 73.5 | 17.55 | 84.2 / 75.3 | 3.04 | 125 / 230 ms | 0.91 / 0.99 GB | no | yes (model) | MIT |
+| Parakeet TDT-CTC 110M int8 | 110M | 0.26 GB | 81.5 | 69.9 | 14.44 | 82.9 / 72.7 | 3.18 | 40 / 85 ms | 0.28 / 0.71 GB | no | no | CC-BY-4.0 |
+| Moonshine base (transformers) | 61M | 0.24 GB | 81.0 | 71.1 | 18.54 | 81.6 / 72.3 | 4.11 | 86 / 143 ms | 0.68 / 0.74 GB | no | no | MIT |
+| Whisper base int8 (onnx-asr) | 74M | 0.10 GB | 80.5 | 70.3 | 46.9* | 81.9 / 72.7 | 6.12 | 338 / 415 ms | 0.57 / 0.71 GB | prompt only | no | MIT |
 | Moonshine streaming tiny | 44M | 0.17 GB | 72.2 | 60.0 | 28.26 | 73.4 / 62.4 | 5.41 | 62 / 125 ms | 0.49 / 0.54 GB | no | yes | MIT |
 | sherpa-onnx streaming zipformer 20M | 20M | 0.13 GB | (23.9) | | | | (28.7) | | 0.18 GB | yes (hotwords) | yes | Apache-2.0 |
-| Cohere Transcribe 2 Nano (transformers, int8 dyn.), 105-clip subset | 456M | 0.91 GB | 93.2 (Parakeet v3 on the same clips: 93.2) | 89.5 (v3: 88.6) | 5.25 (v3: 6.52) | 94.3 / 91.4 | – | 6.6 s (load ~100) | **5.4 GB** | no | no | Apache-2.0 |
-| Qwen3-ASR 0.6B (transformers, bf16) | 782M | 1.56 GB | see below | | | | | ~2.5 s/clip | **1.7 GB** after load | yes (system-prompt context) | no (this runtime) | Apache-2.0 |
-| Granite speech 470M | 470M | 0.91 GB | see below | | | | | | | | | Apache-2.0 |
+| Cohere Transcribe 2 Nano (transformers, int8 dyn.), 105-clip subset | 456M | 0.91 GB | 93.2 (Parakeet v3 on the same clips: 93.2) | 89.5 (v3: 88.6) | 5.25 (v3: 6.52) | 94.3 / 91.4 (v3: 94.3 / 90.5) | – | 6.6 s (load ~100) | **5.4 GB** | no | no | Apache-2.0 |
+| Qwen3-ASR 0.6B (transformers, bf16) | 782M | 1.56 GB | 91.6 | 86.7 | 5.82 | 92.8 / 88.9 | 2.16 (first 99) | 2484 / 3548 ms | **1.7 GB** after load | yes (system-prompt context, not run) | no (this runtime) | Apache-2.0 |
+
+The e2e columns use the fixed resolver (joined names, see the end of this report).
 
 \* Whisper base gets stuck in repetition loops on short clips ("Stop Stop Stop …", "B B B …"), which inflates
 its WER. Its critical-word score is unaffected.
@@ -141,7 +175,9 @@ Notes on the survey:
   on WER, and has no hotwords or streaming. But its only CPU runtime (transformers) takes seconds per
   clip, at 5.4 GB RSS with torch dynamic int8. It is not usable without an ONNX/GGUF port, and I did not
   build one. I cut its run to save time.
-* **Qwen3-ASR-0.6B** is the only survey model with a context input (the system prompt). The transformers
+* **Qwen3-ASR-0.6B** is the most accurate model that finished the whole set: 91.6 critical, 86.7 all-critical
+  and 5.82 WER, slightly ahead of Parakeet v3. It is also the only one with a context input (the system
+  prompt). The run with on-screen names as context was stopped after 3 clips (≈4 s per clip). The transformers
   bf16 runtime is 1.7 GB RSS and ~2.5 s per clip on this CPU, so it is out of budget as tested. GGUF and
   CoreML ports exist (ggml-org, FluidInference) but were not evaluated.
 * **The sherpa-onnx 20M streaming zipformer** drops the start of every utterance under sherpa-onnx 2.0.4
@@ -155,7 +191,23 @@ Notes on the survey:
   * VoxNexus-ASR-en-24M: gated, with a custom licence.
   * Parakeet realtime-EOU 120M: onnx-asr rejects its vocab file.
 
-<!-- SURVEY -->
+
+### 4.1 Re-timing the finalists
+
+Commands only (495 clips), one job at a time, 4 threads, `nice 15`. Load 5–8 the whole time, from other
+users' jobs on the host; none of mine ran alongside.
+
+| | load | decode p50 / p95 | peak RSS | after load |
+|---|---|---|---|---|
+| Parakeet v3 int8 | 0.73 s | 116 / 163 ms | 1.13 GB | 0.88 GB |
+| TinyASR en-ru-uk, names 1.3, offline | 0.12 s | 25 / 52 ms | 109 MB | 63 MB |
+| TinyASR en-es-it-pt, names 1.3, offline | 0.11 s | 19 / 40 ms | 120 MB | 64 MB |
+| two-pack pick (slower of the two per clip) | | 25 / 53 ms | | |
+| TinyASR streaming, names 1.3 | 0.11 s | final 33 / 62 ms | 161 MB | 63 MB |
+| TinyASR streaming + interrupt listener (same Models) | 0.11 s | final 62 / 130 ms (both on one thread) | 163 MB | 63 MB |
+| pilot B averaged, offline | 0.11 s | 36 / 46 ms | 114 MB | 62 MB |
+
+On commands, Parakeet v3 peaks at 1.13 GB, not 1.54 GB: the higher figure came from the 30 s LibriSpeech clips.
 
 ## 5. Combining two recognizers
 
@@ -165,10 +217,10 @@ audio side by side, so the added latency is TinyASR's ~30 ms, in parallel.
 
 | | crit | all-crit | WER | e2e crit | e2e all | wrongres |
 |---|---|---|---|---|---|---|
-| Parakeet v2 | 89.3 | 82.6 | 7.48 | 90.6 | 85.2 | 3 |
-| Parakeet v2 + TinyASR names | 92.1 | 87.7 | 6.14 | 92.4 | 88.3 | 0 |
-| Parakeet v3 | 91.2 | 85.7 | 6.38 | 91.9 | 86.9 | 3 |
-| **Parakeet v3 + TinyASR names** | **92.6** | **88.1** | **5.82** | **93.0** | **88.9** | **0** |
+| Parakeet v2 | 89.3 | 82.6 | 7.48 | 91.4 | 86.5 | 3 |
+| Parakeet v2 + TinyASR names | 92.1 | 87.7 | 6.14 | 92.6 | 88.7 | 0 |
+| Parakeet v3 | 91.2 | 85.7 | 6.38 | 92.2 | 87.5 | 3 |
+| **Parakeet v3 + TinyASR names** | **92.6** | **88.1** | **5.82** | **93.2** | **89.3** | **0** |
 
 Typical fixes from the merge:
 
@@ -184,6 +236,47 @@ The merge also made 6 things worse:
 * "Proposal Dutch pages".
 * "Print" → "Brand".
 * "updates" → "update".
+
+## 5b. TinyASR decoding-side gains (no extra model memory)
+
+The memory budget (about 50–150 MB in total) rules Parakeet out, so the rest of the work aims at TinyASR alone.
+Parakeet v3 (e2e 92.2 / 87.5) stays as the reference to beat.
+
+**N-best rescoring** (`asr_study/nbest_rescore.py`, crate patch `tinyasr_run/nbest.patch`). The TDT beam search
+keeps its 8 best finished hypotheses. Each one is scored `logp − logp_best + A·names + B·grammar`, where
+*names* is the share of words the resolver maps to an on-screen name, and *grammar* is 1 when
+`assistant.steps.compile_request` accepts the cleaned text. A and B were picked on the **training** split
+(660 clips, training voices and phrasings), not on the test set: A = 8, B = 4.
+
+| beam 4, names 1.3 | crit | all-crit | WER | e2e crit | e2e all |
+|---|---|---|---|---|---|
+| plain | 88.0 | 80.8 | 9.92 | 88.5 | 81.8 |
+| **rescored** | **88.5** | **81.4** | **9.68** | **89.0** | **82.4** |
+| beam 8 plain / rescored | 87.8 / 88.3 | 80.6 / 81.4 | | 88.3 / 88.7 | 81.6 / 82.4 |
+
+That is +0.5 e2e for about 10 ms of resolver work per hypothesis. Streaming decoding (which has no n-best)
+reaches the same 89.0 / 82.4 by itself.
+
+**Two packs** (`asr_study/pack_pick.py`). The en-ru-uk and en-es-it-pt packs are different models with
+different errors. A fixed rule (not tuned) keeps the en-ru-uk text unless the en-es-it-pt text covers more
+on-screen names, or only it passes the step grammar while covering as many names. An empty primary takes the
+other text.
+
+| | crit | all-crit | WER | e2e crit | e2e all | model memory |
+|---|---|---|---|---|---|---|
+| en-ru-uk alone | 88.0 | 80.8 | 9.92 | 88.5 | 81.8 | 36 MB file |
+| en-es-it-pt alone | 86.3 | 79.4 | 11.37 | 87.0 | 80.6 | 36 MB file |
+| **pick (offline, both beam 4)** | **89.4** | **83.0** | **8.89** | **90.0** | **84.2** | second model loaded: about +40–60 MB (estimate; the two packs peaked at 109 and 120 MB as separate processes) |
+| pick with the rescored en-ru-uk | 89.4 | 83.0 | 8.89 | 90.0 | 84.2 | |
+| pick on streaming outputs | 88.7 | 82.0 | 9.48 | 89.6 | 83.8 | |
+
+The pick gives +1.5 e2e critical and +2.4 all-critical, the largest decoding-side gain. Stop words go 78 → 84.
+The second pack decodes in parallel on its own threads, so latency is the slower of the two. A full ROVER
+vote needs three systems; with two, an agreement-weighted pick is what is left, and this rule is that pick.
+
+**Per-category biasing** (app names always on, then files, then sites, under the 64-phrase cap) was not run.
+The test contexts have about 45 names each, all inside the cap, so it cannot move this set. It matters only on
+screens with more than 64 names, and then the on-screen order decides what is kept.
 
 ## 6. TinyASR fine-tuning on the Mac (no GPU)
 
@@ -249,7 +342,39 @@ general speech in the mix. Upstream's "distillation" is an encoder-output MSE to
 replay utterances, which works against forgetting. Even then, gains stay in-domain. Our pilots use 660 TTS
 clips.
 
-<!-- FINETUNE -->
+**Pilots** (en-ru-uk float32 checkpoint, int4 re-export, beam 4, names 1.3). The gate: command accuracy up AND
+LibriSpeech WER not worse than the re-exported baseline.
+
+| run | what | crit | all-crit | e2e crit / all | core50 e2e | everyday115 e2e | LibriSpeech WER |
+|---|---|---|---|---|---|---|---|
+| re-export baseline | no training | 88.4 | 81.2 | 89.2 / 82.8 | 89.4 / 82.7 | 89.1 / 82.9 | 4.69 |
+| pilot 0 | lr 1e-4, all weights, `batch_count` 0 (the bug) | 83.5 | | | | | 13.5 |
+| pilot A, step 150 | lr 5e-5, all weights, 660 clips, replay 0.5 (TinyASR labels) | 86.5 | | | | | 6.39 |
+| pilot B, step 300 | see below | 89.6 | 83.4 | 89.7 / 83.6 | 91.8 / 86.0 | 88.8 / 82.6 | 4.78 |
+| pilot B, step 600 | | 89.3 | 82.8 | 89.3 / 83.0 | 91.8 / 86.0 | 88.1 / 81.7 | 4.59 |
+| **pilot B, average of 400/500/600** | | **89.5** | **83.2** | **89.5 / 83.4** | **92.6 / 87.3** | 88.1 / 81.7 | **4.63** |
+
+Pilot B followed the community lessons:
+
+* **Data.** 1,980 training clips (660 + 1,320 more from the training voices; `--per-command 4`).
+* **Replay.** 70% of each batch is 1,200 LibriSpeech dev-clean clips, relabelled by Parakeet v3. Those labels
+  have 2.1% WER against the references, versus 4.6% for TinyASR's own labels.
+* **Freezing.** Only the decoder, the joiner, the last two encoder stacks and the output downsample train:
+  21.7 M of 66.2 M parameters.
+* **Distillation.** Encoder-output MSE to the frozen start model on the replay clips (weight 1.0, the
+  upstream "v5-distill" form). It is also KD toward Parakeet in effect, because the replay targets are
+  Parakeet's text.
+* **Schedule.** lr 1e-5 with warmup and cosine, 600 steps at batch 8, 43 min at load 6–10. The checkpoints
+  were averaged uniformly.
+
+**Verdict.** It formally passes the gate (+1.1 raw critical, +0.6 e2e all-critical, LibriSpeech 4.69 → 4.63).
+But the whole gain is on core50, the 50 older commands whose apps and phrasings are closest to the training
+templates (e2e 89.4 → 92.6). On everyday115, the new requests in wording the training never saw, it is
+*worse* (89.1 → 88.1). That matches the upstream author's warning about Lombalo: gains stay in-domain. With
+660–2,000 TTS clips it learns our templates, not English commands. **I would not ship it** as the default
+pack. The memory cost is zero (same size), so it is worth redoing with real recorded commands and a broader
+template set; that needs the data, not more compute. QAT int4 export was not tried: the post-training int4
+export already matches float on the baseline (88.4 vs 88.0 shipped).
 
 ## 7. Always-on interrupt words
 
@@ -282,6 +407,21 @@ The off-the-shelf KWS model (gigaspeech, 3.3M params) fires early, which is nice
 "Desktop", "Notes" and "playlist" with *stop*, "cancelled" with *cancel*, and "waiter" with *wait*. No
 threshold gives both good recall and few false fires.
 
+**Main + listener in one process.** `tinyasr::Session` borrows the loaded `Models`, so the listener is a second
+Session over the same weights. The runner's `KW=` mode runs both on every clip: the main Session gets the
+screen names, the listener gets the seven phrases at 1.5 and beam 4.
+
+| | peak RSS (495 commands) | main e2e crit / all | listener recall | listener false fires (441) | final p50 / p95 |
+|---|---|---|---|---|---|
+| main streaming Session alone | 165 MB | 89.0 / 82.4 | – | – | 44 / 91 ms |
+| main + listener, listener beam 1 | 162 MB | 89.0 / 82.4 | 37 / 45 | 0 | 70 / 157 ms |
+| **main + listener, listener beam 4** | **165 MB** | **89.0 / 82.4** | **42 / 45 (93.3%)** | **0** | 78 / 153 ms |
+
+The listener adds no measurable memory (its state is a few audio buffers), and the main transcripts are
+identical. The extra final latency is only because the runner steps both Sessions on one thread; in the agent
+they run on separate threads. The three misses are "Stop" and "Pause" alone (the model's empty output on
+single short words) and "That's enough, stop" heard as "stopping".
+
 **Recommendation for interrupts.** Keep one TinyASR session always running on the mic while the agent acts
 or speaks. Give it the seven interrupt phrases at context score 1.5, not the screen names. It is the same
 36 MB model, at 140–310 MB peak RSS (long LibriSpeech clips set the high end). In streaming mode it
@@ -294,26 +434,75 @@ and probably a larger push size.
   timer at 10 minutes".
 * Only feed it VAD-gated speech. At higher scores the biasing hallucinates keywords into trailing silence.
 
+## 7b. Community Blood-language ports
+
+I read the code of each port before doing anything with it. Each one went in its own empty folder, with no
+network access from its code. The Blood toolchain was v0.0.28 macos-arm64, checksum verified.
+
+| repo | licence | what it is | status here |
+|---|---|---|---|
+| forktheseguys/blood-stt | Apache-2.0 | Several engines in pure Blood (TinyASR zipformer, Parakeet, Canary, Cohere, Whisper), Metal and CPU kernels, one-file models. Its FFI covers Metal, mmap and file open; only `install.sh` downloads | **built** (`blood build ears.main.main`, 3.5 s). Not run: see below |
+| mahimairaja/tinyasr.blood | Apache-2.0 | TinyASR on a Metal GPU engine, AVFoundation audio input. Its own notes give ~0.2 s GPU start-up per utterance | not built (targets Blood 0.0.26) |
+| Vassity/voxblu | MIT | Wraps the Rust `tinyasr` crate we already use. Also does mic capture, keystroke injection, IPC and a model downloader | not run (drives input devices) |
+| grigio/tinyasr-blood | MIT | Linux GUI (pulse audio, curl), vendors `libtinyasr` | skipped (Linux) |
+| al-faheem/ha-tinyasr | GPL-3.0 | Home Assistant Python wrapper around the same engine | skipped (licence; no new engine) |
+
+**Not measured.** Running the freshly built blood-stt binary on our clips was refused by this session's
+safety check (it is an untrusted third-party binary). So I have no RSS, load-time, latency or accuracy
+numbers of my own for the ports. blood-stt's README gives these resident sizes: Parakeet v3 1,404 MB,
+Parakeet "Ultra" 4-bit 993 MB, Cohere Nano 4-bit 776 MB and TinyASR 142 MB. Those match our own
+measurements of Parakeet v3 (1.54 GB peak) and TinyASR (~0.11–0.17 GB), so a Blood port does not change the
+memory picture. Even 4-bit Parakeet is about 6× TinyASR. Measuring blood-stt needs an explicit go-ahead to run the built binary
+offline on our clips.
+
 ## 8. Recommendation
 
-<!-- RECO -->
+**Ship TinyASR en-ru-uk as the voice agent's recognizer, configured like this:**
 
-## Smaller findings to act on
+1. Beam 4, with the current screen's names as context phrases at score 1.3. Put apps first on screens with
+   more than 64 names; that ordering was not tested here.
+2. Streaming Session for the live turn: final text ~33 ms after release, 161 MB.
+3. The fixed resolver and cleanup (already on this branch).
+4. One always-on listener Session on the same loaded model for the interrupt words. It costs no extra memory,
+   catches 93% of stop clips, and gave 0 false fires on commands.
+
+That is 89.0 / 82.4 e2e at ~165 MB in total, against Parakeet v3's 92.2 / 87.5 at 1.1–1.5 GB.
+
+**If the budget allows ~60 MB more, add the en-es-it-pt pack and the pick rule.** It brings e2e to 90.0 / 84.2
+at no latency cost, the largest gain of anything tried. The pick needs the offline final pass, which only
+adds the 25 ms decode after release. Add n-best rescoring to the en-ru-uk final pass when the agent already
+runs the resolver: it is free, but it overlaps with what streaming already gains.
+
+**Do not ship the fine-tune yet.** Pilot B passes the gate on paper, but it drops on new wording. Redo it
+with recorded human commands (even an hour of the user's own voice, with consent) and a much broader template
+set, using the same freeze + distill + replay + average recipe. That is the most likely route to close the
+last 2–3 points. Compute is not the limit: 600 steps took 43 minutes on this CPU.
+
+Not recommended:
+
+* Parakeet v3, which is 1.1–1.5 GB.
+* Qwen3-ASR and Cohere Nano: as accurate as Parakeet, but seconds per clip and 1.7–5.4 GB on CPU.
+* The Blood ports: blood-stt's own figures put even 4-bit Parakeet at 993 MB.
+* Every other small model in the survey, which are 4–16 points behind.
+
+## Smaller findings (both fixed on this branch, with tests)
 
 * **Resolver: joined names.** ASR often writes a multi-word name without spaces ("carinsurance.pdf",
-  "grocerylist.txt", "boardingpass.pdf"). A `join_repair` rule fixes this: when a word equals an on-screen
-  name with its spaces removed (extension kept), replace it with that name. `score.py --join` simulates the
-  rule. It raises e2e critical / all-critical with no new wrong resolutions:
+  "grocerylist.txt", "boardingpass.pdf"). `resolve.py` now resolves a word that exactly equals an on-screen
+  name with its spaces removed (at least 2 words and 6 letters, case-insensitive). The spoken extension is
+  kept, and when several on-screen names share the joined stem, the spoken extension decides; with no
+  extension it asks. Tests: `tests/speech/test_resolve.py::test_joined_name_*`. It raised e2e critical /
+  all-critical with no new wrong resolutions:
 
-  | model | without the rule | with the rule |
+  | model | before | after |
   |---|---|---|
   | Parakeet v2 | 90.6 / 85.2 | 91.4 / 86.5 |
-  | Parakeet v3 | 91.9 / 86.9 | 92.1 / 87.3 |
+  | Parakeet v3 | 91.9 / 86.9 | 92.2 / 87.5 |
+  | TinyASR (names 1.3) | 88.3 / 81.4 | 88.5 / 81.8 |
   | Parakeet v3 + TinyASR merge | 93.0 / 88.9 | 93.2 / 89.3 |
 
-  It is cheap and safe to add in `resolve.py`.
-* **Cleanup: number stutters.** `assistant.cleanup.clean` collapses repeated words, so years
-  spoken as words break: `clean("open the tax return twenty twenty five")` returns "open the tax return twenty
-  five", and "forty forty" becomes "forty". Number words should be exempt from the stutter collapse, or digits
-  normalised first. The scorer excludes critical words that `clean()` already drops from the reference, but
-  the agent itself is affected.
+  All e2e numbers above §8 that were measured before the fix are kept as measured; the summary tables use the
+  fixed resolver.
+* **Cleanup: number stutters.** `assistant.cleanup.clean` collapsed repeated words, so years spoken as words
+  broke ("twenty twenty five" became "twenty five"). Number words and digits are now exempt from the stutter
+  collapse. Tests: `tests/test_assistant.py` ("twenty twenty five", "four four seven", "50 50").
