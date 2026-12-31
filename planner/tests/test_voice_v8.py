@@ -628,3 +628,10 @@ def test_v8_tips_convert_cooking_and_spelled_counts() -> None:
     s = make_session()
     s.platform_key = lambda: "windows"
     assert [i.kind for i in s._goal_intents("convert 200 mexican pesos into us dollars")] == []
+
+
+def test_v8_a_conversion_always_reads_its_value() -> None:
+    from grounder_planner.assistant import split as sp
+    for r in ("convert one kilogram to ounces", "kilograms to ounces, how many ounces make one kilo"):
+        st = sp.to_steps([{"type": "open", "args": {"intent": "convert", "query": "1 kilogram to ounces"}}], r, "macos")
+        assert [s.type for s in st] == ["open", "read"] and st[1].args["question"] == "amount", r

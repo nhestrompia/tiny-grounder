@@ -439,6 +439,9 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
         # v8: a price the templates don't know is searched as a price ("apple" alone finds the fruit)
         sq = f"{q} price" if intent == "price" and "price" not in q.casefold() else q
         wi = WebIntent("search", f"bing.com/search?q={url_q(sq)}", sq, expect=(q.split()[0],))
+        if intent == "convert":
+            # v8: a conversion the templates don't know is still a conversion: its value is read back
+            wi = WebIntent("convert", wi.address, sq, expect=(), answer="amount")
     # a request that names a site opens that site, never a plain search engine query for it
     wi = site_override(request, wi) or wi
     return wi.steps(strict)
@@ -623,7 +626,10 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
             and not any(s.type == "click" and s.args.get("first_result") for s in out):
         at = max(i for i, s in enumerate(out) if s.type == "open" and "intent" in s.args) + 1
         out.insert(at, Step("click", {"target": "first result", "first_result": True}, source="split"))
-    if intent not in ("video", "music") and is_question(request) and not any(s.type == "read" for s in out):
+    # v8: a conversion always asks for its value ("kilograms to ounces, how many ounces make one kilo")
+    if intent not in ("video", "music") and (is_question(request) or intent == "convert"
+                                             or re.search(r"(?i)[,;]\s*(?:how many|how much|what)\b", request or "")) \
+            and not any(s.type == "read" for s in out):
         out.append(Step("read", {"question": read_kind(intent, request), "intent": intent}, source="split"))
     return value_read(out, request)
 

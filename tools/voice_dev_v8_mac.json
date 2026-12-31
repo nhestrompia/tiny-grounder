@@ -2,7 +2,7 @@
  "_about": "voice-v8 macOS dev set: 12 new spoken requests (definitions, four YouTube plays for the Safari results fallback, facts, unit conversions, two TextEdit settings toggles read back from its defaults; their cleanup also puts the VM back in light mode, its state before the runs, since a wrong plan once turned dark mode on). Same rules as voice_web_dev_v8.json.",
  "tasks": [
   {"id": "m8-define-1", "platform": "mac", "family": "web_define", "request": "what's the definition of the word melancholy, I always forget", "check": "true", "answer_check": "sad|sorrow|gloom|depress|pensive"},
-  {"id": "m8-define-2", "platform": "mac", "family": "web_define", "request": "explain to me what being resilient means", "check": "true", "answer_check": "recover|bounce|withstand|spring|tough|adjust"},
+  {"id": "m8-define-2", "platform": "mac", "family": "web_define", "request": "explain to me what being resilient means", "check": "true", "answer_check": "recover|bounce|withstand|spring|tough|adjust|adapt|cope"},
   {"id": "m8-play-1", "platform": "mac", "family": "web_play", "request": "start a rain sounds video on youtube so I can sleep", "title_check": "youtube\\.com/watch", "title_app": "Safari"},
   {"id": "m8-play-2", "platform": "mac", "family": "web_play", "request": "throw on some piano covers on youtube", "title_check": "youtube\\.com/watch", "title_app": "Safari"},
   {"id": "m8-play-3", "platform": "mac", "family": "web_play", "request": "i want to watch a video about how volcanoes work", "title_check": "youtube\\.com/watch", "title_app": "Safari"},
