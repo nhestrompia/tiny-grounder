@@ -350,6 +350,15 @@ def cmd_train(a) -> int:
             if n_.startswith(("decoder.", "joiner.")):
                 p_.requires_grad_(False)
     model.to(dev).train()
+    # The recipe's trainer sets every module's batch_count (set_batch_count); left at 0, the ScheduledFloat
+    # regularisers sit at their start-of-training values (dropout 0.3, high layer-skip and bypass rates, strong
+    # balancers), which wrecks a converged checkpoint (pilot 1: Libri WER 4.7 -> 13.5 in 200 steps).
+    n_bc = 0
+    for mod in model.modules():
+        if hasattr(mod, "batch_count"):
+            mod.batch_count = a.batch_count
+            n_bc += 1
+    print(f"batch_count {a.batch_count} set on {n_bc} modules", flush=True)
     tok = Tok(a.train_dir, a.ckpt_dir)
     V = model.joiner.output_linear.weight.shape[0]
     mask = mask_for(tok, V, dev)
@@ -447,6 +456,7 @@ def main(argv=None) -> int:
     p.add_argument("--device", default="cpu")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--qat", action="store_true")
+    p.add_argument("--batch-count", type=float, default=200000.0, help="ScheduledFloat clock (end of training)")
     a = ap.parse_args(argv)
     if a.cmd == "train":
         a.out_dir.mkdir(parents=True, exist_ok=True)
