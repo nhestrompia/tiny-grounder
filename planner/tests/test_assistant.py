@@ -2171,6 +2171,39 @@ def test_v4_a_read_takes_a_matched_rows_value_and_refuses_an_answer_of_another_t
     assert rep2.soft and not rep2.verified and not s2.answer and "not the kind of value" in rep2.error
 
 
+def test_v6_windows_read_walks_once_more_when_the_page_had_only_browser_chrome(monkeypatch) -> None:
+    s = _mac("windows")
+    chrome = SimpleNamespace(ok=True, data={"other_controls": [{"ref": "c", "role": "button", "label": "Refresh"}]},
+                             payload={}, text="", surface="uia-edge")
+    page = SimpleNamespace(ok=True, data={"other_controls": [{"ref": "p", "role": "text", "label": "Lake Alpha is 42 metres deep"}]},
+                           payload={}, text="", surface="uia-edge")
+    walks = [chrome, page]
+    naps: list = []
+
+    async def rewalk(*_a, **_k):
+        return walks.pop(0)
+
+    async def same(r):
+        return r
+
+    async def nothing(name, args, skill=None):
+        return SimpleNamespace(ok=False, data={}, payload={}, text="")
+
+    async def nap(sec):
+        naps.append(sec)
+
+    async def model_answer(q, text):
+        return "42 metres" if "42 metres" in text else ""
+    for k, v in dict(call=nothing, rewalk=rewalk, dismiss_consent=same, nap=nap, model_answer=model_answer,
+                     mark_verified=lambda *a, **k: None, front_title=lambda: "Lake Alpha - Wikipedia").items():
+        monkeypatch.setattr(s, k, v)
+    s.client = SimpleNamespace(tools={})
+    s.request = "how deep is lake alpha"
+    rep = vs.StepReport({})
+    asyncio.run(s.do_read(vs.Step("read", {"question": "question"}), rep))
+    assert rep.verified and s.answer == "42 metres" and naps == [vs.READ_SETTLE_SECONDS] and not walks
+
+
 def test_v4_one_session_reconnects_once_and_reruns_only_a_request_that_had_not_acted(monkeypatch) -> None:
     from grounder_planner.assistant import cli as vc
 
@@ -2886,3 +2919,68 @@ def test_v6_a_listed_sound_file_is_looked_for_in_its_player_not_the_text_editor(
     pats = dict((a, p) for p, a in vs.MAC_VIEWERS)
     assert re.search(pats["QuickTime Player"], "doorbell recording.aiff")
     assert re.search(pats["Preview"], "scan.pdf") and not re.search(pats["Preview"], "notes.txt")
+
+
+def test_v6_no_consent_look_on_a_site_that_shows_none(monkeypatch) -> None:
+    s = _mac("windows")
+    calls: list = []
+
+    async def call(name, args, skill=None):
+        calls.append(name)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+    monkeypatch.setattr(s, "call", call)
+    s.browsing, s.consent_looked = True, False
+    page = SimpleNamespace(ok=True, data={}, payload={}, text="")
+    s.last_address = "https://en.wikipedia.org/wiki/Lake_Alpha"
+    asyncio.run(s.dismiss_consent(page))
+    assert calls == [] and not s.consent_looked
+    s.last_address = "https://www.example-news.com/story"
+    asyncio.run(s.dismiss_consent(page))
+    assert calls == ["find"] and s.consent_looked
+
+
+def test_v6_a_play_asked_another_way_opens_the_first_result_and_a_site_only_title_waits() -> None:
+    for req in ("get a harp music video going on youtube", "i'd love to hear some harp music"):
+        v = sp.to_steps([{"type": "open", "args": {"intent": "video", "query": "harp music"}}], req, "windows")
+        assert [x.type for x in v] == ["open", "click"] and v[1].args.get("first_result"), req
+        assert vs.PLAY_ASK.search(req), req
+    assert vs.site_only_title("YouTube - Profile 1 - Microsoft​ Edge")
+    assert not vs.site_only_title("harp music for sleep - YouTube - Profile 1 - Microsoft Edge")
+    assert not vs.site_only_title("")
+
+
+def test_v6_playing_is_the_landing_only_when_the_title_named_just_the_site(monkeypatch) -> None:
+    async def call(name, args, skill=None):
+        m = [{"ref": "b", "role": "button", "label": "Pause (k)"}]
+        return SimpleNamespace(ok=True, data={"matches": m}, payload={"matches": m}, text="")
+
+    async def nap(_s):
+        return None
+    for lag, landed in ((True, True), (False, False)):
+        s = _mac("windows")
+        monkeypatch.setattr(s, "call", call)
+        monkeypatch.setattr(s, "nap", nap)
+        s.request, s.nav_landed, s.title_lag = "put on some harp music", "", lag
+        rep = vs.StepReport({})
+        rep.evidence = "opened 'harp'"
+        asyncio.run(s.play_state(rep))
+        assert bool(s.nav_landed) is landed and "Pause" in rep.evidence
+
+
+def test_v6_a_plan_whose_steps_all_verified_is_the_change_unless_a_landing_was_refused_or_it_asks() -> None:
+    def session(request: str, **kw: Any) -> Any:
+        s = _mac("macos")
+        s.request, s.change_done, s.nav_landed, s.answer = request, "", "", ""
+        s.unverified, s.refused_landing = [], False
+        s.reports = [vs.StepReport({"type": "move", "args": {}}, ok=True, verified=True, evidence="'a.txt' is in Archive")]
+        for k, v in kw.items():
+            setattr(s, k, v)
+        return s
+    assert session("throw the old invoice into the archive folder")._unmet([], {}) == []
+    assert session("throw the old invoice into the archive folder", refused_landing=True)._unmet([], {})
+    assert session("do i need an umbrella in oslo today")._unmet([], {})  # a question needs its answer
+    assert session("put on some harp music")._unmet([], {})  # a play request needs its player playing
+    assert session("put on some harp music", nav_landed="the player shows Pause")._unmet([], {}) == []
+    soft = session("throw the old invoice into the archive folder")
+    soft.reports.append(vs.StepReport({"type": "open", "args": {}}, ok=True, verified=False, soft=True))
+    assert soft._unmet([], {})

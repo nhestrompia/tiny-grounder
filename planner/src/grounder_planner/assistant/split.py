@@ -571,7 +571,9 @@ QUESTION = re.compile(r"^\s*(?:(?:roughly|approximately|about|so|and|ok|okay|hey
                       r"do you know|any idea|remind me)[,\s]+)*(?:what|what's|whats|which|who|whom|whose|where|when|how|"
                       r"tell me|find out|is|are|was|were|(?:do|does|did|should|will|would|can|could) (?:i|we|it|they|you know)|am i)\b|\?\s*$", re.I)
 # a request to play or watch something (not to search for it): the first result is opened
-WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to)\b", re.I)
+WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to)\b"
+                   # v6: a play asked another way ("get a ... video going", "i want to hear ...")
+                   r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b", re.I)
 # a click a model writes for "play it" on a video or music results page: the first result
 PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
 
