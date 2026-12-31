@@ -61,13 +61,16 @@ class Probe:
         return p.stdout, time.perf_counter() - t0
 
     async def address_ref(self) -> str | None:
-        label = "Address and search bar" if self.kind == "win" else "Smart Search Field"
-        r, _ = await self.call("find", {"text": label})
-        for e in elements(r):
-            from grounder_planner.procedures.macros import elem_label
+        from grounder_planner.assistant.session import VoiceSession
+        from grounder_planner.procedures.macros import elem_label
 
-            if e.get("ref") and label.casefold() in elem_label(e).casefold():
-                return str(e["ref"])
+        label = "Address and search bar" if self.kind == "win" else "Smart Search Field"
+        snap, _ = await self.call("snapshot", {})
+        found, _ = await self.call("find", {"text": label})
+        for r in (snap, found):  # the session's own match: the snapshot's field, else find's
+            for e in elements(r):
+                if e.get("ref") and VoiceSession.ADDRESS.match(elem_label(e).strip()):
+                    return str(e["ref"])
         return None
 
 

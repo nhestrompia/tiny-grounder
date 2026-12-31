@@ -409,6 +409,22 @@ def title_settled(title: str, before: str, typed: str) -> bool:
         and not title.startswith(("New tab", "New Tab", "Untitled", "Loading"))
 
 
+# a search engine's results page names the engine its own way (Bing's tab reads "<query> - Search")
+TITLE_SITE = {"bing": re.compile(r"(?i)(?:\s[-–—]\s(?:bing|search)\b|\bbing\b)"),
+              "google": re.compile(r"(?i)\bgoogle\b"), "duckduckgo": re.compile(r"(?i)\bduckduckgo\b")}
+
+
+def title_names_site(title: str, address: str) -> bool:
+    """The settled page title names the site of the address typed: a page on that site, not an error page, a consent
+    interstitial or another site the address led to."""
+    stem = site_stem(address)
+    if not stem or len(stem) < 3 or CONSENT_TITLE.search(title or ""):
+        return False
+    low = BROWSER_SUFFIX.sub("", clean_title(title or "")).casefold()
+    rule = TITLE_SITE.get(stem)
+    return bool(rule.search(low)) if rule is not None else stem in low.replace(" ", "")
+
+
 def focus_value(receipt: Any) -> str:
     """The focused field's value an act receipt reports ("" when none)."""
     data = receipt.data if receipt is not None and isinstance(getattr(receipt, "data", None), dict) else {}
@@ -1831,6 +1847,10 @@ class VoiceSession(SkillsSession):
     # -- open: an app or an address
 
     async def do_open(self, step: Step, rep: StepReport) -> None:
+        if step.args.get("warm"):
+            # v6: the browser brought forward while the split decodes (its window by surface, never a new one)
+            rep.path, rep.ok = "warm", await self.to_browser()
+            return
         if step.args.get("url") or step.args.get("address"):
             await self.open_address(step, rep)
             return
@@ -2019,6 +2039,13 @@ class VoiceSession(SkillsSession):
             # old page's title went away
             self.last_address = folded
             self.addr_ref = addr
+        elif address and self.platform_key() == "macos" and URLISH.fullmatch(text.strip()) \
+                and title_settled(title, before, typed) and title_names_site(title, text.strip()):
+            # v6, macOS: Safari's field only gives its address when focused, and that act walks the whole page again
+            # (2-8 s on a long article): the address typed is where the browser is when the settled title names the
+            # same site (a redirect elsewhere, an error page or a consent page names another)
+            self.last_address = "https://" + re.sub(r"(?i)^https?://", "", text.strip())
+            self.trace.write("voice_address_from_title", address=self.last_address[:200], title=title[:120])
         elif address:
             self.last_address = await self.read_address()
         if getattr(self._last_receipt, "kind", "") != "snapshot":
@@ -2109,6 +2136,17 @@ class VoiceSession(SkillsSession):
             # a site whose own search box takes the query: the open lands on the site (its host); the search is checked after
             check = {**step.args, "site_query": "", "query": ""} if step.args.get("site_search") else step.args
             problem = landing_problem(title, page_words(self._last_receipt), where, check)
+            # v6: the title can settle before the page fills (the address is read in the submit act now, no act
+            # after it gives the page time): walk the page again before a landing is refused for missing words
+            for _ in range(2 if self.platform_key() == "windows" else 1):
+                if not problem.startswith("the page does not show enough"):
+                    break
+                self.trace.write("voice_landing_rewalk", why=problem[:160])
+                await self.nap(POLL_SECONDS)
+                if await self.rewalk(self.page_budget()) is None:
+                    break
+                title = self.front_title() or title
+                problem = landing_problem(title, page_words(self._last_receipt), where, check)
             self.last_nav_args = dict(step.args)
         if problem.startswith(ADDRESS_UNKNOWN) and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title) \
                 and not landing_problem(title, page_words(self._last_receipt), "", {**step.args, "address": ""}):
@@ -4064,7 +4102,7 @@ class VoiceSession(SkillsSession):
                         # address only brings the browser to the front: the rules' address differs from the split's
                         # one time in three, and a navigation can't be taken back once it runs
                         if first.args.get("url") or first.args.get("address"):
-                            first = Step("open", {"app": self.browser_app()}, source="warm")
+                            first = Step("open", {"app": self.browser_app(), "warm": True}, source="warm")
                         spec = (first, None, self.spec_state())
                         spec = (first, asyncio.create_task(self.run_step(first, record=False)), spec[2])
             no_look = lambda st: self.settings.speculate and (speculative_open(st, self.request) or self.screenless(st))

@@ -2644,7 +2644,7 @@ def test_speculative_open_is_undone_when_the_split_differs(monkeypatch) -> None:
 def test_speculative_address_only_brings_the_browser_forward(monkeypatch) -> None:
     first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
     s, order, ran = _spec_run(monkeypatch, first, [vs.Step("open", dict(first.args), source="split")])
-    assert ran[0][0]["args"] == {"app": "Microsoft Edge"} and ran[0][1] is False  # never the navigation itself
+    assert ran[0][0]["args"] == {"app": "Microsoft Edge", "warm": True} and ran[0][1] is False  # never the navigation itself
     assert ran[1][0] == vs.Step("open", dict(first.args), source="split").record()
     assert len(s.reports) == 1
 
@@ -2861,3 +2861,12 @@ def test_v6_play_a_file_here_opens_the_file_not_a_web_player() -> None:
         assert got and [s.type for s in got[0]] == ["open_item"], text
     got = compile_request(clean("play some jazz"), "macos")
     assert got and got[0][0].args.get("intent") == "music"
+
+
+def test_v6_a_settled_title_naming_the_typed_site_stands_for_the_address_on_macos() -> None:
+    assert vs.title_names_site("Iceland - Wikipedia", "en.wikipedia.org/wiki/Special:Search?search=iceland")
+    assert vs.title_names_site("iceland population - Search", "bing.com/search?q=iceland+population")
+    assert vs.title_names_site("lofi - YouTube", "youtube.com/results?search_query=lofi")
+    assert not vs.title_names_site("Failed to open page", "en.wikipedia.org/wiki/x")
+    assert not vs.title_names_site("Before you continue to YouTube", "youtube.com/results?search_query=x")
+    assert not vs.title_names_site("Some Other Site", "github.com/search?q=x")
