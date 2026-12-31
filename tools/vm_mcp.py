@@ -8,6 +8,11 @@ The planner spawns this as its ``--server-command``. It takes the per-VM lock (/
 way the benches do (same launch command, same GUI-only proxy and policy checks), relays MCP over stdin/stdout, and on
 exit stops the VM-side server and releases the lock. One process = one request, so one lock hold = one task.
 
+``--session`` (grounder-voice): one process for a whole voice session. The proxy runs multi-turn (each request's done
+ends a turn, not the session) with no per-task call budget, the lock is held for the session and released on exit,
+Ctrl-C or SIGTERM, and on Windows every ssh call (the VM server start and the MCP tunnel) rides one multiplexed ssh
+connection (tools/sshmux), which is closed on exit.
+
 VM settings come from the environment (WINVM_*, MACVM_*), exactly as the benches read them; nothing is printed.
 The host GUI is never touched: every call goes to the VM.
 """
@@ -56,7 +61,7 @@ def release(lock: Path) -> None:
         pass
 
 
-def proxy_argv(kind: str, log: Path, goal: str, max_calls: int, local_port: int = 0) -> list[str]:
+def proxy_argv(kind: str, log: Path, goal: str, max_calls: int, local_port: int = 0, session: bool = False) -> list[str]:
     if kind == "win":
         from demo.winapps.bench import proxy_command
     else:
@@ -65,10 +70,31 @@ def proxy_argv(kind: str, log: Path, goal: str, max_calls: int, local_port: int 
 
     task = SimpleNamespace(id="voice", goal=goal, max_calls=max_calls)
     if kind == "win":
-        return proxy_command("tiny-grounder", task, log, local_port)
-    from demo.macapps.vm import VMConfig
+        argv = proxy_command("tiny-grounder", task, log, local_port)
+    else:
+        from demo.macapps.vm import VMConfig
 
-    return proxy_command("tiny-grounder", task, log, VMConfig.from_env_or_args())
+        argv = proxy_command("tiny-grounder", task, log, VMConfig.from_env_or_args())
+    if session and "--" in argv:
+        cut = argv.index("--")
+        argv = argv[:cut] + ["--multi-turn"] + argv[cut:]  # done ends a turn, not the session
+    return argv
+
+
+MUX = REPO / "tools" / "sshmux"
+
+
+def mux_dir() -> Path:
+    return Path(os.environ.get("TG_SSHMUX_DIR") or f"/tmp/tg-sshmux-{os.getuid()}")
+
+
+def close_mux() -> None:
+    """Close the multiplexed ssh master(s) this session opened."""
+    d = mux_dir()
+    for sock in d.glob("*") if d.is_dir() else []:
+        if sock.is_socket():
+            subprocess.run(["/usr/bin/ssh", "-S", str(sock), "-O", "exit", "x"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10, check=False)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,7 +105,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-calls", type=int, default=60)
     parser.add_argument("--log", default="", help="proxy log (JSONL); default: a temp file")
     parser.add_argument("--no-lock", action="store_true", help="the caller already holds the VM lock")
+    parser.add_argument("--session", action="store_true", help="one process for a voice session (see above)")
     args = parser.parse_args(argv)
+    if args.session:
+        args.max_calls = max(args.max_calls, 100000)
+        if args.kind == "win":
+            os.environ["PATH"] = f"{MUX}{os.pathsep}{os.environ.get('PATH', '')}"
     log = Path(args.log) if args.log else Path(f"/tmp/vm_mcp-{os.getpid()}.jsonl")
     lock = None if args.no_lock else take_lock(args.kind, args.label)
     bridge = None
@@ -95,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
             child.terminate()
 
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)  # Ctrl-C in the voice session: stop the proxy, then the finally cleans up
+    signal.signal(signal.SIGHUP, stop)
     # stdout is the MCP stream: keep the original for the proxy, and send anything the setup prints to stderr
     mcp_out = os.dup(1)
     os.dup2(2, 1)
@@ -118,17 +151,21 @@ def main(argv: list[str] | None = None) -> int:
             debug(f"bridge {bridge.get('port')}; opening the tunnel")
             tunnel = tcp_tunnel(vm, int(bridge["port"]))
             local_port = tunnel.__enter__()
-            cmd = [sys.executable, *proxy_argv("win", log, args.goal, args.max_calls, local_port)]
+            cmd = [sys.executable, *proxy_argv("win", log, args.goal, args.max_calls, local_port, args.session)]
         else:
-            cmd = [sys.executable, *proxy_argv("mac", log, args.goal, args.max_calls)]
+            cmd = [sys.executable, *proxy_argv("mac", log, args.goal, args.max_calls, session=args.session)]
         if os.environ.get("VM_MCP_TRACE"):  # dump the proxy's stacks after N seconds (debugging a stuck relay)
             mod_args = cmd[3:] if cmd[1] == "-m" else cmd[1:]
             cmd = [sys.executable, "-c", "import faulthandler,runpy,sys; faulthandler.dump_traceback_later("
                    f"{int(os.environ['VM_MCP_TRACE'])}, repeat=True, file=open('/tmp/vm_mcp_trace.txt','w')); "
                    f"sys.argv={[cmd[2]] + mod_args!r}; runpy.run_module({cmd[2]!r}, run_name='__main__')"]
         debug("starting the proxy")
-        child = subprocess.Popen(cmd, env=env, stdin=mcp_in, stdout=mcp_out, cwd=str(REPO))
-        return child.wait()
+        child = subprocess.Popen(cmd, env=env, stdin=mcp_in, stdout=mcp_out, cwd=str(REPO), start_new_session=args.session)
+        while True:
+            try:
+                return child.wait()
+            except KeyboardInterrupt:
+                stop()
     finally:
         if tunnel is not None:
             try:
@@ -140,6 +177,11 @@ def main(argv: list[str] | None = None) -> int:
 
             try:
                 stop_interactive(vm, bridge)
+            except Exception:
+                pass
+        if args.session and args.kind == "win":
+            try:
+                close_mux()
             except Exception:
                 pass
         if lock is not None:

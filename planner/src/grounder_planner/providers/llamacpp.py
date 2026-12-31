@@ -48,7 +48,8 @@ class LlamaCppProvider:
             self.client = httpx.Client(timeout=self.timeout)
 
     def payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], thinking: bool,
-                response_format: dict[str, Any] | None = None, grammar: str | None = None) -> dict[str, Any]:
+                response_format: dict[str, Any] | None = None, grammar: str | None = None,
+                slot: int | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
             "messages": messages,
             "temperature": self.temperature,
@@ -74,14 +75,17 @@ class LlamaCppProvider:
         if grammar:
             # a raw GBNF grammar: the json_schema path can route Gemma 4 output into a thought channel (empty content)
             body["grammar"] = grammar
+        if slot is not None:
+            # a server slot of its own per prompt family (-np > 1): each keeps its own cached prefix
+            body["id_slot"] = int(slot)
         body.update(self.extra)
         return body
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
              cancel: threading.Event | None = None, response_format: dict[str, Any] | None = None,
-             grammar: str | None = None) -> ProviderTurn:
+             grammar: str | None = None, slot: int | None = None) -> ProviderTurn:
         started = time.perf_counter()
-        body = self.payload(messages, tools, thinking, response_format, grammar)
+        body = self.payload(messages, tools, thinking, response_format, grammar, slot)
         if cancel is None:
             try:
                 response = self.client.post(f"{self.base_url}/v1/chat/completions", json=body)
@@ -202,10 +206,11 @@ def parse_response(data: dict[str, Any], wall_ms: float = 0.0) -> ProviderTurn:
 
 
 def llama_server_argv(model_path: str | Path, *, port: int, ctx: int, host: str = "127.0.0.1",
-                      gpu_layers: int = 99, binary: str = "llama-server", extra: list[str] | None = None) -> list[str]:
+                      gpu_layers: int = 99, binary: str = "llama-server", extra: list[str] | None = None,
+                      slots: int = 1) -> list[str]:
     exe = shutil.which(binary) or binary
     return [exe, "-m", str(model_path), "--host", host, "--port", str(port), "-c", str(ctx), "-ngl", str(gpu_layers),
-            "-np", "1", "--jinja", "--no-webui", *(extra or [])]
+            "-np", str(max(1, int(slots))), "--jinja", "--no-webui", *(extra or [])]
 
 
 def llama_server_version(binary: str = "llama-server") -> str:

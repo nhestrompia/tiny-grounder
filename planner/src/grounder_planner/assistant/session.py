@@ -51,6 +51,7 @@ class StepReport:
     seconds: float = 0.0
     evidence: str = ""
     error: str = ""
+    soft: bool = False  # done but not verifiable (an unreadable address, no grounded answer): the request ends unverified
 
 
 @dataclass
@@ -60,6 +61,7 @@ class VoiceSettings:
     planner_fallback: bool = True  # hand an unfinished request to the E2B skills planner
     splitter: str = "json"  # "json": the E2B json_schema split; "grammar": the slot-form splitter under a GBNF grammar (split.py)
     pick_threshold: float = 0.8
+    slots: int = 1  # llama-server slots: with 3, the split, the re-plans and the picks/answers each keep their own cache
 
 
 def window_list(receipt: Receipt | None) -> list[dict[str, Any]]:
@@ -244,6 +246,7 @@ def title_shows_query(title: str, args: dict[str, Any]) -> bool:
 
 INTENT_WORDS = ("youtube", "wikipedia", "news", "map", "maps", "music", "video", "videos")
 INPUT_ROLE = re.compile(r"(?i)text|search|combo|edit")
+FIELD_ROLE = re.compile(r"(?i)^(?:textbox|textfield|text field|searchfield|search field|search|edit|combobox|combo box|combo)$")
 PRICE = re.compile(r"\d{1,3}(?:[,.\s]\d{3})+(?:\.\d+)?|\d+\.\d{2,}")
 
 
@@ -286,21 +289,57 @@ def page_words(receipt: Receipt | None) -> str:
     return " \n".join(out).casefold()
 
 
+SEARCH_ENGINES = ("bing", "google", "duckduckgo", "yahoo")
+ADDRESS_UNKNOWN = "the page's address could not be read"
+
+
+def host_of(address: str) -> str:
+    """The host of an address or URL ("https://www.bing.com/search?q=x" -> "www.bing.com")."""
+    return re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(address or "").casefold().strip()).split("/")[0].split("?")[0]
+
+
+def is_search_results(address: str) -> bool:
+    """A search engine's results page (Bing, Google, DuckDuckGo, Yahoo): never the page of another site that was asked
+    for, even when the query names that site ("bing.com/search?q=ebay" is not eBay). A map or another service of the
+    same company is not a results page."""
+    a = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(address or "").casefold().strip())
+    host, _, path = a.partition("/")
+    if "?" in host:
+        host, path = host.split("?", 1)[0], "?" + host.split("?", 1)[1]
+    if site_stem(host) not in SEARCH_ENGINES:
+        return False
+    return bool(re.match(r"(?:search\b|html\b|\?|(?:images|videos|news|shop)/search\b|$)", path))
+
+
+def is_address(value: str) -> bool:
+    v = str(value or "").strip()
+    return bool(v) and " " not in v and ("." in host_of(v) or v.startswith(("about:", "edge:", "file:")))
+
+
 def landing_problem(title: str, text: str, address: str, args: dict[str, Any], followed: bool = False) -> str:
-    """Why a landed web page does not show what was asked ("" = it does). The query's content words (the site's
-    own name never counts) must show in the title or the page's own text, on the asked site; a chart must show a
-    price. ``followed``: a result link was followed from the results page, so one content word is enough."""
+    """Why a landed web page does not show what was asked ("" = it does). The page must be on the asked site, read
+    from its address (never the window title: Edge's often names no site): a search engine's results page is never
+    another site, and an address that could not be read is ADDRESS_UNKNOWN (an unverified landing, never a verified
+    one). The query's content words (the site's own name never counts) must show in the title or the page's own
+    text; a chart must show a price. ``followed``: a result link was followed from the results page, so one content
+    word is enough."""
     t, text, where = title.casefold(), (text or "").casefold(), (address or "").casefold()
     site = site_stem(args.get("address") or "")
     site_words = set(query_words(str(args.get("site") or ""))) | ({site} if site else set())
     words = [w for w in query_words(args.get("site_query") or args.get("query") or "")
              if w not in INTENT_WORDS and w not in site_words and site_stem(w) not in site_words]
-    if site and where and site not in where and site not in t.replace(" ", ""):
-        # only a known address can say the page is elsewhere: Edge's window title often names no site
-        # ("x - Search - Profile 1 - Microsoft Edge")
-        return f"the page is not on {site!r} (address {where[:80]!r})"
+    if site:
+        if not is_address(where):
+            return f"{ADDRESS_UNKNOWN} (title {title!r})"
+        host = host_of(where)
+        if is_search_results(where) and site_stem(host) != site:
+            return f"a search results page ({host}) is not {site!r}"
+        if site not in host.replace("-", ""):
+            return f"the page is not on {site!r} (address {where[:80]!r})"
     if not words:
         return "" if (site or title_shows_query(title, args)) else f"the page title {title!r} does not show the query"
+    if site and "special:search" in str(args.get("address") or "").casefold() and re.search(r"/wiki/(?!special:)", where):
+        return ""  # the site's own search went straight to the article it chose ("capital of x" -> the city's page)
     shown = [w for w in words if w in t or re.search(rf"(?<![\w]){re.escape(w)}", text)]
     in_title = [w for w in words if w in t]
     enough = shown if followed else (len(in_title) >= max(1, (len(words) + 1) // 2) or len(shown) == len(words))
@@ -308,6 +347,52 @@ def landing_problem(title: str, text: str, address: str, args: dict[str, Any], f
         return f"the page does not show enough of {words} (title {title!r})"
     if args.get("intent") == "chart" and not PRICE.search(t + " " + text):
         return f"the chart page shows no price (title {title!r})"
+    return ""
+
+
+NAV_SECONDS = 9.6  # how long a page may take to show (the bound the fixed polls had: 8 looks x 1.2 s)
+POLL_SECONDS = 0.25  # between client-side looks at the window title
+POLL_LOOKS = 8  # at most this many looks per wait (each look is one tool call); later looks spread over the rest
+WAIT_MS = 5000  # the server-side wait in the same act: until the old page's title text is gone (one call)
+
+
+def page_title(window_title: str) -> str:
+    """The page's own title in a browser window's title ("x - Search - Profile 1 - Microsoft Edge" -> "x - Search")."""
+    t = clean_title(window_title).strip()
+    t = re.sub(r"\s+[-\u2013\u2014]\s+(?:Profile \d+|Personal|Work|InPrivate)\s+[-\u2013\u2014]\s+Microsoft\s*Edge$", "", t)
+    t = re.sub(r"\s+[-\u2013\u2014]\s+(?:Microsoft\s*Edge|Safari|Google Chrome|Mozilla Firefox)$", "", t)
+    return t.strip()
+
+
+def wait_needle(window_title: str) -> str:
+    """Text whose disappearance means the page changed: the old page's title, when it is distinctive enough that the
+    next page will not show it too (two words, 12+ characters; "YouTube" stays in "cats - YouTube"). "" = none."""
+    p = page_title(window_title)
+    if len(p) < 12 or " " not in p or PLACEHOLDER_TITLE.match(p) or is_browser_title(p):
+        return ""
+    return p[:80]
+
+
+def title_settled(title: str, before: str, typed: str) -> bool:
+    """The browser shows a new page: a title that is not the old one, not the typed address (shown while loading)
+    and not a placeholder."""
+    return bool(title) and title != before and not (typed and title.casefold().startswith(typed)) \
+        and not title.startswith(("New tab", "New Tab", "Untitled", "Loading"))
+
+
+def focus_value(receipt: Any) -> str:
+    """The focused field's value an act receipt reports ("" when none)."""
+    data = receipt.data if receipt is not None and isinstance(getattr(receipt, "data", None), dict) else {}
+    focus = data.get("focus") if isinstance(data.get("focus"), dict) else {}
+    return str(focus.get("value") or "").strip()
+
+
+def read_text_value(receipt: Any) -> str:
+    """The text a read_text step returned in an act receipt ("" when none)."""
+    data = receipt.data if receipt is not None and isinstance(getattr(receipt, "data", None), dict) else {}
+    for st in data.get("steps") or []:
+        if isinstance(st, dict) and isinstance(st.get("text"), str) and st.get("status") != "failed":
+            return st["text"].strip()
     return ""
 
 
@@ -351,6 +436,76 @@ def content_links(receipt: Receipt | None) -> list[dict[str, Any]]:
         out.append(e)
     videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
     return videos[:1] + [e for e in out if e not in videos[:1]]
+
+
+SECTION_SKIP = re.compile(r"(?i)^(?:people also (?:ask|search)|related searches|see (?:more|all)|explore (?:more|further)|"
+                          r"top stories|news about|images? (?:for|of)|videos? (?:for|of)|more (?:images|videos|results)|"
+                          r"shopping|ad|ads|sponsored|view (?:full )?playlist|play all|mix\b)\b")
+
+
+CITE = re.compile(r"(?i)https?://[\w.-]+|\w\.[a-z]{2,}\s›\s")
+CITE_SKIP = re.compile(r"(?i)^(?:explore this image|see results only from|feedback|more results from)\b")
+
+
+def cite_results(receipt: Receipt | None) -> list[dict[str, Any]]:
+    """A results page's organic results by their blocks: each one starts at a cite line (a non-link element whose
+    text shows the result's address, "Site https://site.com › path") and its result is the block's first title link
+    (not the site's own name, not an image link). A block with no title link adds nothing; links before the first
+    cite (an AI overview's sources, carousels, news) are not results. [] when the page shows no cite lines."""
+    if receipt is None:
+        return []
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    nav = _refs(data.get("navigation"))
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    site = None  # the open block's site name, None before the first cite
+    taken = False
+    for e in elements_of(receipt):
+        ref = str(e.get("ref"))
+        if ref in seen or ref in nav:
+            continue
+        seen.add(ref)
+        lab = " ".join(elem_label(e).split())
+        role = str(e.get("role") or "")
+        if "link" not in role:
+            m = CITE.search(lab)
+            if m and len(lab) < 400:
+                site, taken = lab[:m.start()].strip().casefold(), False
+            continue
+        ctx = str(e.get("parent") or "")
+        m = CITE.search(ctx)
+        if m and lab.casefold() == ctx[:m.start()].strip().casefold():
+            continue  # the site's own name, under a cite line kept as the link's parent
+        if m and ctx[:m.start()].strip().casefold() != site:
+            site, taken = ctx[:m.start()].strip().casefold(), False  # a block whose cite line is only a parent
+        if site is None or taken or len(lab) < 12 or CITE_SKIP.match(lab) or lab.casefold() == site:
+            continue
+        if BROWSER_CHROME.search(lab) or RESULT_CONTROL.match(lab):
+            continue
+        out.append(e)
+        taken = True
+    return out
+
+
+def organic_links(receipt: Receipt | None, play: bool = False) -> list[dict[str, Any]]:
+    """The organic results of a results page, in page order: content links that are not an ad, a "people also ask"
+    question (a label that asks), a section's own link ("Related searches", "Images for ..."), or inside such a
+    section. Video results (views, length) are skipped unless the request plays something: then the first video
+    goes first."""
+    cited = [] if play else cite_results(receipt)
+    if cited:
+        return cited
+    out = []
+    for e in content_links(receipt):
+        lab = " ".join(elem_label(e).split())
+        ctx = " ".join(str(e.get(k) or "") for k in ("parent", "context", "group"))
+        if lab.endswith("?") or SECTION_SKIP.match(lab) or (ctx and SECTION_SKIP.search(ctx.split(" · ")[-1].strip())):
+            continue
+        out.append(e)
+    videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
+    if play:
+        return videos[:1] + [e for e in out if e not in videos[:1]]
+    return [e for e in out if e not in videos] or out
 
 
 def main_text(receipt: Receipt | None) -> str:
@@ -444,6 +599,132 @@ def extract_answer(kind: str, text: str, step: Step) -> str:
     return ""
 
 
+NUM = r"(?<![\w.,])-?(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*|0)(?:\.\d+)?"
+LENGTH_UNITS = r"km|kilometers?|kilometres?|miles?|mi|m|meters?|metres?|ft|feet|foot|cm|mm|yards?|yd"
+TIME_UNITS = r"hours?|hrs?|minutes?|mins?|seconds?|days?|years?"
+# (what the question asks, the words a line names that attribute with, the units of its value)
+UNIT_FAMILIES: list[tuple[re.Pattern[str], re.Pattern[str], str]] = [
+    (re.compile(r"(?i)\bhow (?:tall|high)\b|\b(?:height|elevation|tall)\b"),
+     re.compile(r"(?i)\b(?:height|elevation|tall|high|summit)\b"), LENGTH_UNITS),
+    (re.compile(r"(?i)\bhow deep\b|\b(?:depth|deep)\b"), re.compile(r"(?i)\b(?:depth|deep|deepest)\b"), LENGTH_UNITS),
+    (re.compile(r"(?i)\bhow far\b|\bdistance\b"), re.compile(r"(?i)\b(?:distance|far|away|from)\b"), LENGTH_UNITS),
+    (re.compile(r"(?i)\bhow long\b|\blength\b"), re.compile(r"(?i)\b(?:length|long|lasts?|takes?|duration)\b"),
+     LENGTH_UNITS + "|" + TIME_UNITS),
+    (re.compile(r"(?i)\bhow heavy\b|\b(?:weight|weigh|weighs|mass)\b"), re.compile(r"(?i)\b(?:weight|weighs?|mass)\b"),
+     r"kg|kilograms?|g|grams?|lbs?|pounds?|oz|ounces?|tons?|tonnes?"),
+    (re.compile(r"(?i)\bhow fast\b|\bspeed\b"), re.compile(r"(?i)\b(?:speed|fast|top speed|velocity)\b"), r"mph|km/h|kph|m/s|knots?"),
+    (re.compile(r"(?i)\bhow old\b|\bage\b"), re.compile(r"(?i)\b(?:age|aged|old)\b"), r"years?(?: old)?"),
+    (re.compile(r"(?i)\bpopulation\b|\bhow many people\b"), re.compile(r"(?i)\b(?:population|inhabitants|residents|people)\b"),
+     r"people|inhabitants|residents|million|billion"),
+    (re.compile(r"(?i)\bpercent|percentage|\bshare of\b"), re.compile(r"(?i)\b(?:percent|percentage|share)\b|%"), r"%|percent"),
+]
+MONEY_ANY = re.compile(r"(?i)(?:US)?[$€£¥]\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|USDT|"
+                       r"dollars?|euros?|pounds?|yen|francs?)\b")
+PRICE_ASK = re.compile(r"(?i)\b(?:price|cost|costs|how much is|trading at|worth|value of)\b")
+TEMP_ASK = re.compile(r"(?i)\b(?:temperature|degrees|how (?:hot|cold|warm)|weather|boiling point|freezing point|melting point)\b")
+ASK_WORDS = {"how", "far", "tall", "high", "deep", "long", "heavy", "fast", "old", "many", "much", "distance", "height",
+             "length", "elevation", "depth", "population", "weight", "weigh", "speed", "age", "price", "cost", "temperature",
+             "degrees", "meters", "metres", "feet", "miles", "kilometers", "fahrenheit", "celsius", "point", "percent", "go",
+             "does", "right", "now", "today", "current"}
+
+
+UNRESOLVABLE = re.compile("\\.\\.\\.|\u2026|[\U00010000-\U0010FFFF]")
+
+
+SITE_ASK = re.compile(r"(?i)^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\b.*\b(?:website|web site|site|homepage|home page)$")
+
+
+def site_by_search(request: str, steps: list[Any]) -> list[Any]:
+    """A website asked by its name whose address isn't known ("go to the python documentation website") compiles to
+    a search: the site is then the search's first result, opened, and never the results page itself."""
+    if len(steps) == 1 and steps[0].type == "open" and steps[0].args.get("intent") == "search" \
+            and SITE_ASK.search(request.strip().rstrip(".!")):
+        return [steps[0], Step("click", {"target": "first result", "first_result": True}, steps[0].source)]
+    return steps
+
+
+def step_failed(receipt: Receipt | None, code: str) -> bool:
+    """An act whose step failed with ``code`` (the call itself is ok: a stale ref, a refused input)."""
+    text = (getattr(receipt, "text", "") or "").replace(" ", "")
+    return receipt is not None and '"status":"failed"' in text and f'"code":"{code}"' in text
+
+
+def input_refused(receipt: Receipt | None) -> bool:
+    """An act the server accepted but whose typing step it refused (the window had lost the foreground): the call
+    is ok, its step failed, and nothing was typed."""
+    text = getattr(receipt, "text", "") or ""
+    return receipt is not None and '"status":"failed"' in text.replace(" ", "") and "foreground focus" in text
+
+
+MAXIMUM = re.compile(r"(?i)\b(?:max\.?|maximum|greatest|deepest|highest|summit|peak|top)\b")
+READ_FILLER = {"word", "words", "mean", "means", "meaning", "define", "definition", "what's", "whats", "tell", "look",
+               "find", "out", "please", "know", "like", "outside", "exactly", "approximately", "about"}
+
+
+def table_text(rows: list[Any]) -> list[str]:
+    """A table's rows as lines of their cells. An infobox read one cell per row puts a label ("Max. depth") and its
+    value ("1,642 m") on rows of their own: a short label row is joined with the value row after it."""
+    cells = [" ".join(str(c) for c in row if c not in (None, "")).strip() for row in rows if isinstance(row, list)]
+    cells = [c for c in cells if c]
+    out: list[str] = []
+    for i, c in enumerate(cells):
+        nxt = cells[i + 1] if i + 1 < len(cells) else ""
+        if len(c) <= 40 and not re.search(r"\d", c) and nxt and re.search(r"\d", nxt):
+            out.append(f"{c} {nxt}")
+        else:
+            out.append(c)
+    return out
+
+
+def ask_pattern(request: str) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    """(value pattern, attribute pattern) the question asks for: a price, a temperature, or a number with a unit of
+    the asked family (a depth is a length, never a percent or a weight); the attribute pattern finds the lines that
+    name what is asked ("Max. depth", "Elevation"). (None, None) when it asks no typed value."""
+    if PRICE_ASK.search(request):
+        return MONEY_ANY, PRICE_ASK
+    if TEMP_ASK.search(request):
+        return TEMP, TEMP_ASK
+    for ask, attr, units in UNIT_FAMILIES:
+        if ask.search(request):
+            return re.compile(rf"(?i){NUM}\s?(?:{units})(?![\w/²])"), attr
+    return None, None
+
+
+def extract_typed(request: str, text: str) -> str:
+    """A value of the type the question asks for, copied from the text (never computed): a price, a temperature or
+    a number with a unit of the asked family, only on a line that names the asked attribute ("Max. depth 1,642 m"),
+    the ones that also name the subject first. A number on any other line is not the answer: the model reads those.
+    A temperature may stand on its own line (a weather card). "" when none."""
+    pat, attr = ask_pattern(request)
+    if pat is None or attr is None:
+        return ""
+    words = [w for w in query_words(request) if len(w) > 2 and w not in ASK_WORDS]
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    named = [ln for ln in lines if attr.search(ln)]
+    # "how deep/tall" asks the greatest: a "Max." or "highest" line before an average one; a short line (a table row,
+    # "Max. depth 1,642 m") before prose; then the subject's lines
+    near = sorted(named, key=lambda ln: (not MAXIMUM.search(ln), len(ln) > 60, not any(w in ln.casefold() for w in words)))
+    if pat is MONEY_ANY:
+        near += [ln for ln in lines if any(w in ln.casefold() for w in words)]  # a currency sign names a price itself
+    if pat is TEMP:
+        near += lines
+        unit = "F" if re.search(r"(?i)fahrenheit|°\s?f\b", request) else "C" if re.search(r"(?i)celsius|centigrade|°\s?c\b", request) else ""
+        if unit:  # the scale asked for: "in fahrenheit" is never the page's °C line
+            for ln in near:
+                for m in TEMP.finditer(ln):
+                    if (m.group(2) or "").upper() == unit:
+                        return m.group(0).strip()  # verbatim: the answer is checked against the page text
+            return ""
+    for ln in near:
+        for m in pat.finditer(ln):
+            # in prose the attribute names this value only right before it ("a maximum depth of 1,642 m"), not
+            # anywhere on the line ("the deepest lake ... clear down to 42 metres")
+            if len(ln) > 60 and not attr.search(ln[max(0, m.start() - 40):m.start()]):
+                continue
+            return m.group(0).strip()  # verbatim: the answer is checked against the page text
+    return ""
+
+
 URLISH = re.compile(r"(?i)(?!https?://)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#]\S*)?")
 PLACEHOLDER_TITLE = re.compile(r"(?i)^(?:new tab|start page|untitled|favorites|loading)\b")
 ADDRESS_LABEL = re.compile(r"(?i)^(?:address and search bar|address bar|search or enter (?:an )?address|"
@@ -498,15 +779,23 @@ class VoiceSession(SkillsSession):
         self.nav_landed = ""  # a web navigation step landed on a page whose title shows the query's words
         self.change_done: list[str] = []  # verified timer/alarm/calendar_event/new_tab/bookmark steps
         self.failed_steps: list[dict[str, Any]] = []  # steps that did not settle in this request (re-plans never repeat one)
+        self.unverified: list[str] = []  # what soft steps found: the request ends done-unverified with it
 
     # ------------------------------------------------------------------ model calls (choose only)
 
     MAX_STEPS = 6  # steps executed per request, re-plans included
     MAX_REPLANS = 2
 
+    SPLIT_SLOT, REPLAN_SLOT, OTHER_SLOT = 0, 1, 2
+
+    def _chat(self, msgs: list[dict[str, str]], slot: int, **kw: Any) -> Any:
+        if self.settings.slots >= 3:
+            kw["slot"] = slot
+        return self.provider.chat(msgs, [], thinking=False, **kw)
+
     def _ask_json(self, system: str, user: str, schema: dict[str, Any]) -> Any:
-        turn = self.provider.chat([{"role": "system", "content": system}, {"role": "user", "content": user}], [],
-                                  thinking=False, response_format=response_format(schema))
+        turn = self._chat([{"role": "system", "content": system}, {"role": "user", "content": user}], self.OTHER_SLOT,
+                          response_format=response_format(schema))
         self.model_calls += 1
         assert self.result is not None
         self.result.turns += 1
@@ -516,11 +805,12 @@ class VoiceSession(SkillsSession):
         self.result.prefill_ms += u.prefill_ms
         self.result.decode_ms += u.decode_ms
         self.trace.write("voice_model", system=system[:400], user=user[:3000], content=turn.content,
-                         prefill_ms=u.prefill_ms, decode_ms=u.decode_ms)
+                         prefill_ms=u.prefill_ms, decode_ms=u.decode_ms, prompt_tokens=u.prompt_tokens,
+                         cached_tokens=getattr(u, "cached_tokens", 0), generated_tokens=u.generated_tokens)
         return json.loads(turn.content)
 
-    def _ask_grammar(self, msgs: list[dict[str, str]], grammar: str) -> Any:
-        turn = self.provider.chat(msgs, [], thinking=False, grammar=grammar)
+    def _ask_grammar(self, msgs: list[dict[str, str]], grammar: str, slot: int = 0) -> Any:
+        turn = self._chat(msgs, slot, grammar=grammar)
         self.model_calls += 1
         assert self.result is not None
         self.result.turns += 1
@@ -530,7 +820,8 @@ class VoiceSession(SkillsSession):
         self.result.prefill_ms += u.prefill_ms
         self.result.decode_ms += u.decode_ms
         self.trace.write("voice_model", system="split (grammar)", user=msgs[-1]["content"][:3000], content=turn.content,
-                         prefill_ms=u.prefill_ms, decode_ms=u.decode_ms)
+                         prefill_ms=u.prefill_ms, decode_ms=u.decode_ms, prompt_tokens=u.prompt_tokens,
+                         cached_tokens=getattr(u, "cached_tokens", 0), generated_tokens=u.generated_tokens)
         return json.loads(turn.content)
 
     async def grammar_split(self, request: str) -> tuple[list[Step], str]:
@@ -593,7 +884,7 @@ class VoiceSession(SkillsSession):
         msgs = split.recovery_messages(platform, self.request, done_view, split.slot_of(failed), (rep.error or "unverified")[:200],
                                        self.front_title()[:120], self.visible_labels())
         try:
-            data = await asyncio.to_thread(self._ask_grammar, msgs, split.GRAMMAR)
+            data = await asyncio.to_thread(self._ask_grammar, msgs, split.GRAMMAR, self.REPLAN_SLOT)
         except (ProviderError, ValueError, json.JSONDecodeError) as exc:
             self.trace.write("voice_replan_error", error=str(exc))
             return [], f"the re-plan failed: {exc}"
@@ -943,11 +1234,15 @@ class VoiceSession(SkillsSession):
         await self.act({"op": "click", "ref": button["ref"]})
         r: Receipt | None = None
         for attempt in range(2):
-            await asyncio.sleep(2.0)
-            r = await self.rewalk(3000) or await self.refresh(3000)
-            still = next((e for e in elements_of(r) if e.get("ref") and elem_label(e).strip() == label
-                          and "button" in str(e.get("role") or "")), None) if r is not None else None
-            if still is None or attempt:
+            # look again every half second (at most 4 looks) until the button is gone
+            for _ in range(4):
+                await asyncio.sleep(0.5)
+                r = await self.rewalk(self.page_budget()) or await self.refresh(self.page_budget())
+                still = next((e for e in elements_of(r) if e.get("ref") and elem_label(e).strip() == label
+                              and "button" in str(e.get("role") or "")), None) if r is not None else None
+                if still is None:
+                    return r
+            if attempt or still is None:
                 break
             self.trace.write("voice_consent_keys", label=label)
             await self.act({"op": "focus", "ref": still["ref"]}, {"op": "key", "chord": "RETURN"})
@@ -1267,55 +1562,125 @@ class VoiceSession(SkillsSession):
         self.browser_opened = True
         return True
 
-    async def navigate(self, text: str, expect: list[str] | None = None) -> str:
-        """Type ``text`` into the address bar and wait for the front window's title to change (or, when the same page
-        is loaded again, for the act receipt's page_replaced and a title that shows ``expect``). The new title."""
+    async def until_title(self, before: str, typed: str, deadline: float, accept: Any = None) -> str:
+        """Look at the front window's title every POLL_SECONDS until it shows a new page (``title_settled``, or
+        ``accept(title)``), the deadline passes or POLL_LOOKS looks are used (the later ones spread over the time
+        left). The title it ended on."""
+        title = self.front_title()
+        looks = 0
+        while not (title_settled(title, before, typed) or (accept is not None and accept(title))):
+            left = deadline - time.monotonic()
+            if left <= 0 or looks >= POLL_LOOKS:
+                break
+            gap = POLL_SECONDS if looks < POLL_LOOKS // 2 else max(POLL_SECONDS, left / (POLL_LOOKS - looks))
+            await asyncio.sleep(min(gap, left))
+            got = await self.snap()
+            looks += 1
+            if got is None or not getattr(got, "ok", True):
+                break  # a refused call (a spent call budget, a dropped connection): looking again changes nothing
+            title = self.front_title()
+        self.trace.write("voice_page_wait", looks=looks, settled=title_settled(title, before, typed))
+        return title
+
+    async def find_address_ref(self) -> str | None:
+        """The browser's address field, by find (a default snapshot's budget often leaves it out)."""
+        ref = self.address_bar_ref()
+        if ref is not None:
+            return ref
+        label = "Address and search bar" if self.platform_key() == "windows" else "Smart Search Field"
+        try:
+            got = await self.call("find", {"text": label}, skill="voice")
+        except MacroStop:
+            return None
+        for e in elements_of(got) if got is not None else []:
+            if e.get("ref") and ADDRESS_LABEL.match(elem_label(e).strip()):
+                return str(e["ref"])
+        return None
+
+    async def read_address(self) -> str:
+        """Where the browser is: the address field's own text, read back (one act). "" when it can't be read or holds
+        no address (Safari shows a search's words there)."""
+        cached = getattr(self, "addr_ref", None)
+        for ref in ([cached] if cached else []) + [None]:
+            ref = ref or await self.find_address_ref()
+            if ref is None:
+                return ""
+            if self.platform_key() == "macos":
+                # macOS (ax) has no read_text: a focused field reports its value (Safari: the full URL), and Escape
+                # leaves it as it was
+                got = await self.act({"op": "focus", "ref": ref}, {"op": "key", "chord": "ESCAPE"})
+                value = focus_value(got)
+            else:
+                got = await self.act({"op": "read_text", "ref": ref})
+                value = read_text_value(got)
+            if got is not None and got.ok and value:
+                self.addr_ref = ref
+                return value if is_address(value) else ""
+            self.addr_ref = None  # a stale ref (the window changed): find the field again, once
+        return ""
+
+    async def navigate(self, text: str, expect: list[str] | None = None, address: bool = False) -> str:
+        """Type ``text`` into the address bar and wait for a new page: the same act waits on the server until the old
+        page's title text is gone (one call, early exit), then the title is looked at every POLL_SECONDS until it
+        shows the new page (within NAV_SECONDS of the submit; on a reload of the same page, until its title shows
+        ``expect``). The address is then read from the address field. The new title."""
         before = self.front_title()
         self.last_address = ""
-        addr = self.address_bar_ref()
-        if addr is None:
-            await self.snap()
-            addr = self.address_bar_ref()
+        needle = wait_needle(before)
+        wait = [{"op": "wait", "text": needle, "gone": True, "timeout_ms": WAIT_MS}] if needle else []
+        addr = self.address_bar_ref() or await self.find_address_ref()
+        started = time.monotonic()
+        receipt: Receipt | None = None
         if addr is not None:
             # by ref: a ref names its surface, so the keys reach the browser even when other surfaces are open
             # focus first: submit's Enter goes to the focused window, which may be another app
             if URLISH.fullmatch(text.strip()) and self.platform_key() == "macos":  # Windows keeps its measured path
-                receipt = await self.type_address(addr, text.strip())
+                receipt = await self.type_address(addr, text.strip(), wait)
             else:
-                receipt = await self.act({"op": "focus", "ref": addr},
-                                         {"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
-            if receipt is None or not receipt.ok:
+                steps = ({"op": "focus", "ref": addr}, {"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
+                receipt = await self.act(*steps, *wait)
+                if input_refused(receipt):
+                    # the window lost the foreground (a flyout, another app): bring the browser to the front by its
+                    # surface, close any flyout, then type once more
+                    self.trace.write("voice_input_refused", surface=getattr(receipt, "surface", ""))
+                    try:
+                        await self.call("open", {"destination": receipt.surface}, skill="voice")
+                    except MacroStop:
+                        pass
+                    await self.act({"op": "key", "chord": "ESCAPE"})
+                    started = time.monotonic()
+                    receipt = await self.act(*steps, *wait)
+            if receipt is None or not receipt.ok or input_refused(receipt):
                 addr = None
         if addr is None and SHELL_WINDOW.search(clean_title(active_title(self._last_receipt))):
             # never type keys without a target while a terminal has focus: they would run as commands
             self.trace.write("voice_refused_keys", reason="a terminal window has focus")
             return before
         if addr is None:
+            started = time.monotonic()
             receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
-                                     {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"})
+                                     {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"}, *wait)
         replaced = receipt is not None and "page_replaced" in receipt.text
-        title = before
-        typed = text.casefold()[:40]
-        for _ in range(8):  # each look is one tool call; the bench budget is 35 calls a task
-            await asyncio.sleep(1.2)
-            await self.snap()
-            title = self.front_title()
-            # the address field shows where the browser is; a desktop window title can lag the page
-            # traced, never proof: the field shows a typed address while the page is still loading (or never paints)
-            self.last_address = address_value(self._last_receipt) or address_value(receipt) or self.last_address
-            if typed and title.casefold().startswith(typed):
-                continue  # the browser shows the typed address as the title until the page has loaded
-            if title and title != before and not title.startswith(("New tab", "Untitled", "Loading")):
-                break
-            if replaced and expect and any(e.casefold() in title.casefold() for e in expect):
-                break
+        # while a typed address loads, the browser shows it as the title; a typed query's results page starts with it
+        typed = text.casefold()[:40] if URLISH.fullmatch(text.strip()) else ""
+        accept = (lambda t: any(e.casefold() in t.casefold() for e in expect or []) and not (typed and t.casefold().startswith(typed))) \
+            if replaced and expect else None
+        title = await self.until_title(before, typed, started + NAV_SECONDS, accept)
+        if address:
+            self.last_address = await self.read_address()
+        if getattr(self._last_receipt, "kind", "") != "snapshot":
+            await self.snap()  # the landed page's own tree and window list (the wait committed a fresh walk)
+            title = self.front_title() if title_settled(self.front_title(), before, typed) else title
+        # a snapshot's address field (not the typing act's echo of the typed text) is the live address too
+        shown = address_value(self._last_receipt)
+        self.last_address = self.last_address or (shown if is_address(shown) else "")
         return title
 
-    async def type_address(self, addr: str, text: str) -> Receipt | None:
+    async def type_address(self, addr: str, text: str, wait: list[dict[str, Any]] | None = None) -> Receipt | None:
         """Type a bare address, then Enter. A browser completes a typed domain inline from its history
         ("youtube.com" -> "youtube.com/watch?v=..."), and Enter would open that entry: when the field shows more than
         was typed, Delete first drops the selected completion. (A typed scheme is not an option: the GUI-only benches
-        refuse http:// arguments.)"""
+        refuse http:// arguments.) ``wait`` rides on the Enter's act."""
         receipt = await self.act({"op": "focus", "ref": addr}, {"op": "type", "ref": addr, "text": text, "replace": True})
         if receipt is None or not receipt.ok:
             return receipt
@@ -1326,7 +1691,7 @@ class VoiceSession(SkillsSession):
             keys.insert(0, "BACKSPACE")
             self.trace.write("voice_address_completion", typed=text, shown=shown[:200])
         for k in keys:  # macOS only: a keyless key goes to the browser surface just typed into
-            receipt = await self.act({"op": "key", "chord": k})
+            receipt = await self.act({"op": "key", "chord": k}, *((wait or []) if k == "RETURN" else []))
         return receipt
 
     async def open_address(self, step: Step, rep: StepReport) -> None:
@@ -1340,8 +1705,9 @@ class VoiceSession(SkillsSession):
             step = Step(step.type, {**step.args, "address": "bing.com/maps?q=" + step.args["address"].split("/search/", 1)[1],
                                     "url": "bing.com/maps?q=" + step.args["address"].split("/search/", 1)[1]},
                         source=step.source)
+        landing = step.args.get("intent") in self.NAV_INTENTS
         if not strict:
-            title = await self.navigate(step.args["address"], expect)
+            title = await self.navigate(step.args["address"], expect, address=landing)
             rep.path = "url"
         else:
             # strict: the browser's default search, then the named site's own result link and search box
@@ -1354,22 +1720,21 @@ class VoiceSession(SkillsSession):
                     label, _ = await self.choose(step, site)
                     res = await self.skill("click", {"target": label}) if label else res
                 if res.ok and step.args.get("site_query"):
-                    await asyncio.sleep(2.0)
+                    await self.until_title(title, "", time.monotonic() + NAV_SECONDS)
+                    title = self.front_title()
                     await self.skill("type_into", {"target": "Search", "text": step.args["site_query"], "replace": True,
                                                    "submit": True})
-                await asyncio.sleep(2.0)
-                await self.snap()
-                title = self.front_title()
+                title = await self.until_title(title, "", time.monotonic() + NAV_SECONDS)
+                if landing:
+                    self.last_address = await self.read_address()
         if CONSENT_TITLE.search(title):
             # a consent interstitial stands before the page: decline it, then the page loads
             before = title
             await self.dismiss_consent(await self.refresh(3000))
-            for _ in range(5):
-                await asyncio.sleep(1.2)
+            title = await self.until_title(before, "", time.monotonic() + 6.0)
+            if landing:
+                self.last_address = await self.read_address()
                 await self.snap()
-                title = self.front_title()
-                if title != before:
-                    break
         low = title.casefold()
         where = str(getattr(self, "last_address", "") or "")
         hit = [e for e in expect if e and e in low]
@@ -1377,7 +1742,15 @@ class VoiceSession(SkillsSession):
         if title and step.args.get("intent") in self.NAV_INTENTS:
             problem = landing_problem(title, page_words(self._last_receipt), where, step.args)
             self.last_nav_args = dict(step.args)
-        if problem and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
+        if problem.startswith(ADDRESS_UNKNOWN) and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title) \
+                and not landing_problem(title, page_words(self._last_receipt), "", {**step.args, "address": ""}):
+            # the page shows the request but where it is could not be read: an unverified landing, never a verified one
+            rep.ok, rep.verified, rep.soft = True, False, True
+            rep.error = problem
+            rep.evidence = f"opened {title!r}; couldn't read its address to confirm the site"
+            self.unverified.append(rep.evidence)
+            self.trace.write("voice_landing_unverified", why=problem, title=title)
+        elif problem and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title):
             # the browser opened something, but not a page that shows the request: never a verified open
             rep.ok, rep.verified = True, False
             rep.error = problem
@@ -1406,76 +1779,225 @@ class VoiceSession(SkillsSession):
     RESULT_SKIP = re.compile(r"(?i)\b(?:sign in|privacy|terms|cookie|cookies|settings|shorts|home|subscriptions|history|"
                              r"skip|about|filters?|learn more|accept|reject|youtube home|more|install)\b")
 
-    async def click_first_result(self, rep: StepReport) -> None:
-        """The first organic result of a search page: a link in the page's content (not the browser's own controls or
-        the page's navigation), once the results page is in front and any consent banner is declined; verified by
-        the title changing."""
-        rep.path = "rule"
+    def page_budget(self) -> int:
+        """A snapshot budget for reading a whole page: a results page lists its results past 3000 tokens, and a
+        Windows tree walk costs the same at any budget (~20 ms); a macOS walk grows with it."""
+        return 12000 if self.platform_key() == "windows" else 3000
+
+    async def result_links(self, skip: set[str]) -> tuple[list[dict[str, Any]], str]:
+        """(organic result links in page order, the results page's title), once the results page is in front and any
+        consent banner is declined; looks again for a moment while the page fills in."""
         expect = [e for e in getattr(self, "last_expect", []) if e]
+        play = getattr(self, "last_intent", "") in self.PLAY_INTENTS
         links: list[dict[str, Any]] = []
-        before = ""
-        for _ in range(4):
-            r = await self.dismiss_consent(await self.refresh(3000))
-            before = self.front_title()
-            on_results = not expect or any(e in before.casefold() for e in expect)
-            links = content_links(r) if (r is not None and on_results) else []
-            if links:
-                break
-            await asyncio.sleep(1.2)
-        if not links:
-            rep.error = "no result link in the page content"
-            return
-        target = links[0]
-        await self.act({"op": "click", "ref": target["ref"]})
-        for i in range(8):
-            await asyncio.sleep(1.2)
+        title = ""
+        deadline = time.monotonic() + 4.0
+        looks = 0
+        while True:
+            # the first look takes the cached tree; later ones walk the page again (the server re-walks a window only
+            # after a dispatch, and the wait's walk can predate the results)
+            fresh = (await self.rewalk(self.page_budget())) if looks else None
+            r = await self.dismiss_consent(fresh or await self.refresh(self.page_budget()))
+            looks += 1
+            title = self.front_title()
+            on_results = not expect or any(e in title.casefold() for e in expect)
+            links = [e for e in organic_links(r, play) if norm_label(elem_label(e)) not in skip] if (r is not None and on_results) else []
+            # a label with an ellipsis or an emoji never resolves by ref (the live name differs from the walked
+            # one: stale_ref): those links go last
+            links.sort(key=lambda e: bool(UNRESOLVABLE.search(elem_label(e))))
+            if links or time.monotonic() >= deadline:
+                return links, title
+            await asyncio.sleep(POLL_SECONDS * 2)
+
+    async def follow(self, target: dict[str, Any], before: str) -> str:
+        """Click a result link and wait for the new page: the server-side wait in the click's act, then the address
+        field read back until it differs from the results page's (a video site changes its address at once and its
+        title seconds later). A link that ignores the click is followed with the keyboard (focus, Enter). The title
+        it ended on ("" = nothing changed)."""
+        needle = wait_needle(before)
+        wait = [{"op": "wait", "text": needle, "gone": True, "timeout_ms": WAIT_MS}] if needle else []
+        start_addr = str(getattr(self, "last_address", "") or "") or await self.read_address()
+        started = time.monotonic()
+        # Edge on a results page: a UIA click on a result link does nothing, Enter on the focused link opens it in a
+        # new tab (the results tab stays, so the old title never goes: no server-side wait, the address is polled)
+        keys_first = self.platform_key() == "windows" and is_search_results(start_addr)
+        if keys_first:
+            wait = []
+        for keys in ((True, False) if keys_first else (False, True)):
+            for _ in range(2):
+                if keys:
+                    self.trace.write("voice_first_result_keys", label=elem_label(target)[:80])
+                    got = await self.act({"op": "focus", "ref": target["ref"]}, {"op": "key", "chord": "RETURN"}, *wait)
+                else:
+                    got = await self.act({"op": "click", "ref": target["ref"]}, *wait)
+                if not step_failed(got, "stale_ref"):
+                    break
+                # the page re-rendered since its tree was read: the same link by its label in a fresh tree, once
+                again = await self.relocate(target)
+                if again is None:
+                    return ""
+                target = again
+            first = keys == keys_first
+            deadline = started + ((NAV_SECONDS / 2 if keys_first else NAV_SECONDS / 3) if first else NAV_SECONDS)
+            looks = 0
+            while True:
+                where = await self.read_address()
+                if where and start_addr and where != start_addr:
+                    self.last_address = where
+                    await self.snap()
+                    self.trace.write("voice_page_wait", looks=looks, settled=True, by="address")
+                    title = self.front_title()
+                    if not title or PLACEHOLDER_TITLE.match(title):
+                        # a new tab names itself "Untitled" until its page's title arrives
+                        title = await self.until_title(title, "", time.monotonic() + NAV_SECONDS / 2)
+                    return title or where
+                left = deadline - time.monotonic()
+                if left <= 0 or looks >= POLL_LOOKS // 2:
+                    break
+                await asyncio.sleep(min(left, POLL_SECONDS * (1 + looks)))
+                looks += 1
             await self.snap()
-            if self.front_title() != before:
-                break
-            if i == 2:
-                # a link that ignores the click is followed with the keyboard (focus, Enter)
-                self.trace.write("voice_first_result_keys", label=elem_label(target)[:80])
-                await self.act({"op": "focus", "ref": target["ref"]}, {"op": "key", "chord": "RETURN"})
-        title = self.front_title()
-        if title != before and not PLACEHOLDER_TITLE.match(title):
+            if title_settled(self.front_title(), before, ""):
+                return self.front_title()
+        return ""
+
+    async def relocate(self, target: dict[str, Any]) -> dict[str, Any] | None:
+        """The same link (by its label) in a fresh tree of the page; None when it is gone."""
+        r = await self.rewalk(self.page_budget()) or await self.refresh(self.page_budget())
+        want = norm_label(elem_label(target))
+        hit = next((e for e in elements_of(r) if "link" in str(e.get("role") or "") and norm_label(elem_label(e)) == want),
+                   None) if r is not None else None
+        self.trace.write("voice_relocate", label=elem_label(target)[:80], found=bool(hit))
+        return hit
+
+    async def click_first_result(self, rep: StepReport) -> None:
+        """The first organic result of a results page (not an ad, a "people also ask" question or an image/video
+        carousel; on a video site, the first video), clicked; verified by a new page whose address is off the search
+        engine. One retry with the next result (after going back) when the click stays on the search engine."""
+        rep.path = "rule"
+        tried: set[str] = set()
+        for attempt in range(2):
+            if attempt:
+                here = await self.read_address()
+                if here and not is_search_results(here):
+                    # the next result only from a results page: never a link on whatever page opened
+                    self.trace.write("voice_first_result_off_results", address=here[:120])
+                    return
+            links, before = await self.result_links(tried)
+            if not links:
+                rep.error = rep.error or "no result link in the page content"
+                return
+            target = links[0]
+            tried.add(norm_label(elem_label(target)))
+            start = str(getattr(self, "last_address", "") or "")
+            title = await self.follow(target, before)
+            where = str(getattr(self, "last_address", "") or "")
+            moved = bool(where and where != start and not is_search_results(where))
+            if not moved and (not title or PLACEHOLDER_TITLE.match(title)):
+                rep.error = "clicking the first result changed nothing"
+                continue
+            where = where or await self.read_address()
+            if where and is_search_results(where):
+                rep.error = f"the result {elem_label(target)[:60]!r} stayed on the search engine ({host_of(where)})"
+                self.trace.write("voice_first_result_on_search", label=elem_label(target)[:80], host=host_of(where))
+                if attempt == 0:
+                    await self.press("ALT+LEFT" if self.platform_key() == "windows" else "CMD+[")
+                    await self.until_title(title, "", time.monotonic() + NAV_SECONDS / 2)
+                continue
             rep.ok = rep.verified = True
-            rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}"
+            rep.error = ""
+            rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}" + (f"; address {where[:100]!r}" if where else "")
             self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
             nav = getattr(self, "last_nav_args", None)
-            problem = landing_problem(title, page_words(self._last_receipt), str(getattr(self, "last_address", "") or ""),
-                                      {**nav, "address": ""}, followed=True) if nav else ""
+            problem = landing_problem(title, page_words(self._last_receipt), where, {**nav, "address": ""}, followed=True) if nav else ""
             if problem:
                 # the followed result is the step's change, not proof the request is shown: no landing for the finish
                 self.trace.write("voice_landing_refused", why=problem, title=title)
             elif not _is_question(self.request):
                 self.nav_landed = rep.evidence
-        else:
-            rep.error = "clicking the first result changed nothing"
+            return
 
     async def do_read(self, step: Step, rep: StepReport) -> None:
         """An answer from the page's main text (not the window or tab title, not the browser's controls), of the value
-        type the request asks for; else a question to the user. An answer that only the title shows is not one."""
+        type the request asks for (the tree's text, then the window's OCR text); else done-unverified with what was found.
+        An answer that only the title shows is not one."""
         kind = step.args.get("question") or ""
-        r = await self.dismiss_consent(await self.refresh(3000))
+        # Windows: walk the page again (the cached walk dates from the moment the old page left, before this one filled)
+        fresh = await self.rewalk(self.page_budget()) if self.platform_key() == "windows" else None
+        r = await self.dismiss_consent(fresh or await self.refresh(self.page_budget()))
         title = self.front_title()
         found: list[str] = []
-        for word in ([field_word(self.request)] if field_word(self.request) else []) + query_words(self.request)[:2]:
+        tables: list[str] = []
+        subject = [w for w in query_words(self.request) if w not in ASK_WORDS and w not in READ_FILLER]
+        attr = re.findall(r"(?i)\b(height|depth|distance|length|elevation|population|weight|speed|area)\b", self.request)[:1]
+        words = list(dict.fromkeys(([field_word(self.request)] if field_word(self.request) else []) + attr
+                                   + (subject or query_words(self.request))[:2]))
+        for word in words:
             try:
                 got = await self.call("find", {"text": word, "k": 8}, skill="voice")
             except MacroStop:
                 got = None
             if got is not None and got.ok:
-                found.extend(str(m.get("text") or elem_label(m)) for m in ((got.data or {}).get("matches") or [])
-                             if isinstance(m, dict))
-        # the matches near the asked field and the query's words first: the model reads a bounded prefix
-        body = "\n".join(found + [main_text(r)])
-        value = extract_answer(kind, body, step)
-        rep.path = "rule"
+                # Windows lists matches as text lines, macOS as dicts: elements_of reads both
+                matches = elements_of(got)
+                found.extend(elem_label(m) for m in matches if elem_label(m))
+                tables.extend(str(m["collection"]) for m in matches if m.get("collection") and str(m["collection"]) not in tables)
+        # a matched row ("Max. depth") keeps its value in the row's other cells: read those tables' rows (label, value);
+        # with no matched row (macOS find names no table), the page's first tables (an infobox is one)
+        if not tables and r is not None and isinstance(r.data, dict):
+            tables = [str(c.get("handle") or c.get("id")) for c in r.data.get("collections") or []
+                      if isinstance(c, dict) and (c.get("kind") == "table" or "table" in str(c.get("name") or ""))
+                      and (c.get("handle") or c.get("id"))][:2]
+        rows = [ln for c in tables[:2] for ln in await self.table_lines(c)]
+        # the rows and the matches near the asked field and the query's words first: the model reads a bounded prefix
+        body = "\n".join(rows + found + [main_text(r)])
+        value, problem, path = await self.answer_from(kind, body, title, step)
+        if problem and self.platform != "web" and "ocr" in getattr(self.client, "tools", {}):
+            # the accessibility tree often leaves a page's text out (Safari's web content, canvases): read the window's
+            # pixels too, then the same extraction and checks on that text
+            seen = await self.ocr_text()
+            if seen:
+                body = body + "\n" + seen
+                value2, problem2, path2 = await self.answer_from(kind, body, title, step)
+                if not problem2:
+                    value, problem, path = value2, problem2, path2 + "+ocr"
+        rep.path = path
+        if not problem:
+            rep.ok = rep.verified = True
+            rep.evidence = value
+            self.answer = value
+            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
+        else:
+            # no grounded answer: done, unverified, with what was found (never a made-up answer, never a claim)
+            rep.ok, rep.soft = True, True
+            rep.error = problem
+            rep.evidence = (f"opened {title or 'the page'!r} but couldn't read the answer there ({problem})"
+                            + (f"; the closest text was {value[:80]!r}" if value else ""))
+            self.unverified.append(rep.evidence)
+
+    async def table_lines(self, collection: str) -> list[str]:
+        """A table's rows as lines of their cells ("Max. depth 1,642 m (5,387 ft)"), read with tiny-grounder's rows tool."""
+        try:
+            got = await self.call("read_rows", {"collection": collection, "limit": 120}, skill="voice")
+        except MacroStop:
+            return []
+        data = got.data if (got is not None and got.ok and isinstance(got.data, dict)) else {}
+        return table_text(data.get("rows") or [])
+
+    async def answer_from(self, kind: str, body: str, title: str, step: Step) -> tuple[str, str, str]:
+        """(value, problem, path): the rules' value of the asked type from ``body``, else the model's quote; then the
+        checks (in the text, of the asked type, a temperature for weather)."""
+        value = extract_answer(kind, body, step) or (extract_typed(self.request, body) if kind in ("question", "") else "")
+        path = "rule"
         if not value:
             value = await self.model_answer(self.request if kind in ("temperature", "price", "amount", "definition",
                                                                      "translation", "question") else kind, body)
-            rep.path = "model_read"
+            path = "model_read"
         problem = answer_problem(self.request, value, body, title)
+        asked, _ = ask_pattern(self.request)
+        if not problem and value and asked is not None and asked is not TEMP and not asked.search(value):
+            # the question asks a typed value (a length, a price): an answer of another type is not one
+            problem = f"{value!r} is not the kind of value asked"
         if not problem and kind == "temperature" and not TEMP.search(value):
             # a weather answer carries the temperature: the page's own, else the answer is not one
             m = TEMP.search(body)
@@ -1483,15 +2005,20 @@ class VoiceSession(SkillsSession):
                 value = f"{value}, {m.group(1)}°{m.group(2) or ''}"
             else:
                 problem = f"{value!r} has no temperature"
-        if not problem:
-            rep.ok = rep.verified = True
-            rep.evidence = value
-            self.answer = value
-            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
-        else:
-            rep.error = problem
-            self.ask = (f"I couldn't read the answer to \"{self.request}\" on {title or 'the page'!r} ({problem}). "
-                        "Should I look somewhere else?")
+        return value, problem, path
+
+    async def ocr_text(self) -> str:
+        """The front window's text read from its pixels (tiny-grounder's OCR), one line per text run."""
+        try:
+            got = await self.call("ocr", {}, skill="voice")
+        except MacroStop:
+            return ""
+        if got is None or not got.ok:
+            return ""
+        lines = got.data.get("lines") if isinstance(got.data, dict) else None
+        if isinstance(lines, list):  # macOS: the lines as records
+            return "\n".join(str(ln.get("text") or "") for ln in lines if isinstance(ln, dict) and ln.get("text"))
+        return "\n".join(m.group(1) for m in re.finditer(r'(?m)^"(.*)" @[\d.,-]+', got.text or ""))  # Windows: text lines
 
     # -- desktop steps
 
@@ -2283,30 +2810,185 @@ class VoiceSession(SkillsSession):
         if step.args.get("from") and not await self.open_from(step, rep):
             return
         item = step.args["item"]
-        res = await self.front_file_browser()
-        if res.ok:
+        if step.args.get("from"):
             res = await self.skill("find_and_select", {"item": item, "search": None})
-        if not (res.ok and res.verified):
-            self.settle(rep, res, "skill")
-            return
+            if not (res.ok and res.verified):
+                self.settle(rep, res, "skill")
+                return
+        else:
+            # no folder named: the folder the file browser shows (the one the user is looking at), else the home
+            # folder's search (one match opens; several are a question; none is said)
+            res = await self.front_file_browser()
+            if not res.ok:
+                self.settle(rep, res, "skill")
+                return
+            here = await self.listed_here(item)
+            if here is not None:
+                sel = await self.act({"op": "select", "ref": here["ref"]})
+                if sel is None or not sel.ok:
+                    rep.error = f"found {elem_label(here)!r} but could not select it"
+                    return
+                self.mark_verified("find_and_select", {"item": item}, f"{elem_label(here)!r} is in the open folder")
+            elif not await self.search_home(item, rep):
+                return
         chord = "ENTER" if self.platform_key() == "windows" else "CMD+DOWN"
         await self.press(chord, self.selected_ref())
         rep.path = "skill"
         app = step.args.get("app") or ("Notepad" if self.platform_key() == "windows" else "TextEdit") \
             if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", item) or not re.search(r"\.\w{2,4}$", item) else step.args.get("app")
         if app:
-            # the opened document's window, raised by its name (a plain snapshot stays on the file browser's surface)
+            # the app that opened the document, raised (a plain snapshot stays on the file browser's surface); by the
+            # window's name only when the app's front window is another document (each miss waits out a timeout)
             stem = re.sub(r"\.\w{2,4}$", "", item)
-            for _ in range(4):
-                await asyncio.sleep(0.8)
-                got = await self.skill("open_app", {"app": app, "window": stem})
-                if got.ok and got.verified and stem.casefold() in str(got.evidence).casefold():
-                    break
+            await asyncio.sleep(0.5)
+            await self.skill("open_app", {"app": app, "window": None})
+            if not await self.opened_item(item, tries=3):
+                await self.skill("open_app", {"app": app, "window": stem})
         if await self.opened_item(item):
             rep.ok = rep.verified = True
             rep.evidence = f"{item} is open"
         else:
             rep.error = f"{item} did not open"
+
+    HOME_SEARCH_SECONDS = 8.0
+
+    async def listed_here(self, item: str) -> dict[str, Any] | None:
+        """The file in the folder the file browser shows (exactly one row that is that file), else None."""
+        try:
+            got = await self.call("find", {"text": item, "k": 20}, skill="voice")
+        except MacroStop:
+            return None
+        rows = {norm_label(elem_label(m)): m for m in (elements_of(got) if got is not None and got.ok else [])
+                if m.get("ref") and same_file(elem_label(m), item) and not FIELD_ROLE.search(str(m.get("role") or ""))
+                and not re.search(r"(?i)sidebar|navigation", str(m.get("parent") or "") + str(m.get("type") or ""))}
+        return next(iter(rows.values())) if len(rows) == 1 else None
+
+    async def search_home(self, item: str, rep: StepReport) -> bool:
+        """The file browser's search over the user's home folder (Finder: Home, Find, the home scope; File
+        Explorer: the user folder, its search box), then the results that are that file. Exactly one: selected
+        (True). Several: ask which one. None: say so. Never a guess."""
+        rep.path = "search"
+        windows = self.platform_key() == "windows"
+        home = await self.open_home()
+        if not home:
+            rep.error = "could not open the home folder to search it"
+            return False
+        if not await self.type_search(item, home):
+            rep.error = "no search field took the name"
+            return False
+        hits: list[dict[str, Any]] = []
+        near: list[str] = []
+        typed_at = time.monotonic()
+        deadline = typed_at + self.HOME_SEARCH_SECONDS
+        stable, last = 0, None
+        while time.monotonic() < deadline:
+            await asyncio.sleep(POLL_SECONDS * 2)
+            try:
+                got = await self.call("find", {"text": item, "k": 20}, skill="voice")
+            except MacroStop:
+                got = None
+            # results: rows and items of the result list, not the sidebar, not the search field holding the typed name
+            rows = [m for m in (elements_of(got) if got is not None and got.ok else [])
+                    if str(m.get("type") or "row") in ("row", "control") and m.get("ref")
+                    and not re.search(r"(?i)sidebar|navigation", str(m.get("parent") or ""))
+                    and not FIELD_ROLE.search(str(m.get("role") or "")) and m.get("role") != "radio"]
+            names = [elem_label(m) for m in rows]
+            # one entry per result row (two files of one name in two folders are two rows with the same label)
+            hits = list({str(m["ref"]): m for m in rows if same_file(elem_label(m), item)}.values())
+            near = list(dict.fromkeys(n for n in names if all(w in norm_label(n) for w in norm_label(item).split())))[:3]
+            key = (len(hits), tuple(names[:10]))
+            stable = stable + 1 if key == last else 0
+            last = key
+            if hits and stable >= 2 and time.monotonic() >= typed_at + 1.5:
+                break  # the results stopped changing (the search fills them in over a second or two)
+        self.trace.write("voice_home_search", item=item, hits=len(hits), near=len(near))
+        if len(hits) == 1:
+            sel = await self.act({"op": "select", "ref": hits[0]["ref"]})
+            if sel is not None and sel.ok:
+                self.mark_verified("find_and_select", {"item": item}, f"the home folder search found {elem_label(hits[0])!r}")
+                return True
+            rep.error = f"found {elem_label(hits[0])!r} but could not select it"
+            return False
+        if len(hits) > 1:
+            names = list(dict.fromkeys(elem_label(h) for h in hits))
+            self.ask = (f"Which one: {' or '.join(repr(n) for n in names[:3])}?" if len(names) > 1 else
+                        f"I found {len(hits)} files called {names[0]!r} in your home folder. Which folder is the one you mean?")
+            rep.path, rep.error = "ask", f"{len(hits)} files match {item!r}"
+            return False
+        if near:
+            self.ask = f"I can't find a file called {item!r}. Did you mean {' or '.join(repr(n) for n in near)}?"
+            rep.path, rep.error = "ask", f"no file is called {item!r}"
+            return False
+        self.ask = f"I couldn't find a file called {item!r} in your home folder."
+        rep.path, rep.error = "ask", f"the home folder search found no {item!r}"
+        return False
+
+    async def open_home(self) -> str:
+        """The home folder in the file browser; its name ("" when it didn't open)."""
+        if self.platform_key() == "windows":
+            res = await self.front_file_browser()
+            if not res.ok:
+                return ""
+            field_ = await self.explorer_address()
+            if field_ is None:
+                return ""
+            await self.act({"op": "type", "ref": field_, "text": "%USERPROFILE%", "replace": True, "submit": True})
+            title = await self.until_title("", "%userprofile%", time.monotonic() + 4.0)
+            return re.split(r" [-\u2013\u2014] ", title)[0] if title else ""
+        if not await self.press("CMD+SHIFT+H"):
+            return ""
+        await self.snap()
+        return self.front_title()
+
+    async def explorer_address(self) -> str | None:
+        """File Explorer's address field (its breadcrumb bar turns into an edit when clicked)."""
+        try:
+            got = await self.call("find", {"text": "Address"}, skill="voice")
+        except MacroStop:
+            return None
+        cands = [e for e in elements_of(got) if e.get("ref") and norm_label(elem_label(e)).startswith("address")]
+        edit = next((e for e in cands if FIELD_ROLE.search(str(e.get("role") or ""))), None)
+        if edit is not None:
+            return str(edit["ref"])
+        if cands:
+            clicked = await self.act({"op": "click", "ref": cands[0]["ref"]})
+            edit = next((e for e in elements_of(clicked) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
+                         and norm_label(elem_label(e)).startswith("address")), None) if clicked is not None else None
+            return str(edit["ref"]) if edit is not None else None
+        return None
+
+    async def type_search(self, item: str, home: str) -> bool:
+        """The name typed into the file browser's search, scoped to the home folder."""
+        if self.platform_key() == "windows":
+            try:
+                got = await self.call("find", {"text": "Search"}, skill="voice")
+            except MacroStop:
+                return False
+            box = next((e for e in elements_of(got) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
+                        and norm_label(elem_label(e)).startswith("search")), None)
+            if box is None:
+                return False
+            typed = await self.act({"op": "type", "ref": box["ref"], "text": item, "replace": True, "submit": True})
+            return bool(typed is not None and typed.ok)
+        await self.press("CMD+F")
+        snap = await self.snap()
+        scope = next((e for e in (elements_of(snap) if snap is not None else []) if "radio" in str(e.get("role") or "")
+                      and norm_label(elem_label(e).strip("\u201c\u201d\"")) == norm_label(home)), None)
+        if scope is not None and not scope.get("checked"):
+            await self.act({"op": "set_checked", "ref": scope["ref"], "checked": True})
+            await self.snap()  # the search field's ref from a tree walked after the scope changed
+        def search_field() -> dict[str, Any] | None:
+            return next((e for e in (elements_of(self._last_receipt) if self._last_receipt is not None else [])
+                         if e.get("ref") and re.search(r"(?i)search|textfield|edit|textbox", str(e.get("role") or ""))
+                         and re.search(r"(?i)search", elem_label(e) or "search")), None)
+        field_ = search_field()
+        if field_ is None:
+            await asyncio.sleep(POLL_SECONDS)  # the search bar slides in after Find
+            await self.snap()
+            field_ = search_field()
+        typed = await self.act({"op": "type", "ref": field_["ref"], "text": item, "replace": True}) if field_ is not None \
+            else await self.act({"op": "type", "text": item})
+        return bool(typed is not None and typed.ok)
 
     async def do_duplicate(self, step: Step, rep: StepReport) -> None:
         if step.args.get("from") and not await self.open_from(step, rep):
@@ -2375,11 +3057,11 @@ class VoiceSession(SkillsSession):
         self.trace.write("session_start", arm="voice", goal=self.goal, request=self.request, platform=self.platform,
                          desktop_os=self.cstate.desktop_os, strict=self.settings.strict, learn=self.settings.learn)
         try:
-            await self.snap()
-            result.auto_calls += 1
             compiled = None
             pending = self.memory.pending_ask() if self.memory is not None and self.settings.learn else None
             if pending and (self.CONFIRM.match(self.request.strip()) or self.NAMED.match(self.request.strip())):
+                await self.snap()
+                result.auto_calls += 1
                 return await self.answer_ask(result, pending, self.reply_to_ask(self.request, pending))
             if pending:
                 self.memory.set_pending_ask(None)  # a new request: the open question lapses
@@ -2392,6 +3074,7 @@ class VoiceSession(SkillsSession):
             rules = None
             if compiled is None:
                 rules = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
+            split_task = None
             if compiled is None and self.settings.splitter == "grammar":
                 from . import split
 
@@ -2399,14 +3082,22 @@ class VoiceSession(SkillsSession):
                     compiled = rules  # a parse shape the rules get right (>= 98% on the pilot's sets): no model call
                     self.plan_source = "rules"
                 else:
-                    steps, why = await self.grammar_split(self.request)
-                    if steps:
-                        compiled, self.plan_source = (steps, "split"), "e4b"
-                    elif rules is not None:
-                        # the model abstained or its output was unusable: the rules' full parse takes over
-                        compiled, self.plan_source = rules, "rules-fallback"
-                    else:
-                        return await self.ask_user(result, self.split_question(why), why)
+                    # the split needs only the request: it runs while the first snapshot is taken
+                    split_task = asyncio.create_task(self.grammar_split(self.request))
+            try:
+                await self.snap()
+            finally:
+                result.auto_calls += 1
+                if split_task is not None:
+                    steps, why = await split_task
+            if split_task is not None:
+                if steps:
+                    compiled, self.plan_source = (steps, "split"), "e4b"
+                elif rules is not None:
+                    # the model abstained or its output was unusable: the rules' full parse takes over
+                    compiled, self.plan_source = rules, "rules-fallback"
+                else:
+                    return await self.ask_user(result, self.split_question(why), why)
             elif compiled is None:
                 compiled = rules
                 if compiled is None:
@@ -2416,6 +3107,7 @@ class VoiceSession(SkillsSession):
                 self.compiled_path = "planner"
                 return await self.hand_over(result, "the request did not compile into steps")
             steps, self.compiled_path = compiled
+            steps = site_by_search(self.request, steps)
             self.trace.write("voice_plan", path=self.compiled_path, source=self.plan_source, steps=[s.record() for s in steps])
             plan, done = list(steps), []
             while plan:
@@ -2429,6 +3121,8 @@ class VoiceSession(SkillsSession):
                 if rep.ok and rep.verified:
                     done.append((step, rep))
                     continue
+                if rep.ok and rep.soft:
+                    continue  # done, not verifiable: the rest of the plan runs, and the request ends unverified
                 if self.ask:
                     # none of the candidates fits (or the answer is not on the page): ask instead of a guess
                     return await self.ask_user(result, self.ask, "step ask")
@@ -2442,6 +3136,12 @@ class VoiceSession(SkillsSession):
                         return await self.ask_user(result, self.recovery_question(step, rep), "recovery abstained")
                 return await self.hand_over(result, f"step {step.label()} did not settle: {rep.error or 'unverified'}")
             steps = [st for st, _ in done]
+            if self.unverified and not self.answer:
+                # never a verified done (and never a claim) without the proof: say what was done and what was found
+                self.trace.write("voice_unverified", evidence=self.unverified)
+                await self._send_done({"blocked": ("Unverified: " + "; ".join(self.unverified))[:300]}, result)
+                result.outcome = "done"
+                return result
             payload = {"status": "answered", "answer": self.answer} if self.answer else {"status": "completed", "answer": None}
             self.plan_steps = list(steps)
             if self.replans:

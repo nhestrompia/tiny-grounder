@@ -35,13 +35,15 @@ SAMPLE_RATE = 16000
 STATE_DIR = Path(os.environ.get("GROUNDER_VOICE_HOME", Path.home() / ".grounder-voice"))
 
 
-def target_command(target: str) -> tuple[str, str]:
-    """(server command, planner platform) for a named target."""
+def target_command(target: str, session: bool = False) -> tuple[str, str]:
+    """(server command, planner platform) for a named target. ``session``: one relay for the whole voice session
+    (multi-turn proxy, the VM lock held until exit; tools/vm_mcp.py --session)."""
     py = REPO / ".venv" / "bin" / "python"
     py_cmd = str(py) if py.exists() else "python3"
     kind = {"win-vm": "win", "mac-vm": "mac"}.get(target)
     if kind:
-        inner = f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(py_cmd)} -m tools.vm_mcp {kind} --label 't3/voice-v0 voice'"
+        inner = (f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(py_cmd)} -m tools.vm_mcp {kind} --label 't3/voice-v0 voice'"
+                 + (" --session" if session else ""))
         return shlex.join(["sh", "-c", inner]), ("windows" if kind == "win" else "desktop")
     raise SystemExit(f"unknown target {target!r}")
 
@@ -100,13 +102,105 @@ def outcome_line(record: dict[str, Any]) -> tuple[str, str]:
         return ("done-verified" if verified else "done-unverified"), (evidence or "done")
     if "blocked" in result:
         text = str(result["blocked"])
+        if text.startswith("Unverified: "):
+            return "done-unverified", text[len("Unverified: "):]
         return ("asked" if text.endswith("?") else "blocked"), text
     if "not_found" in result:
         return "blocked", f"not found: {result['not_found']}"
     return "blocked", f"stopped ({record.get('outcome')}): {record.get('error') or 'no result'}"
 
 
-async def run_request(text: str, args: argparse.Namespace) -> dict[str, Any]:
+class TrackedClient:
+    """The voice session's MCP client: it notes a dropped connection (a transport error) and whether the current
+    request acted, so a drop before any action can be retried once on a new connection."""
+
+    def __init__(self, command: list[str], call_timeout: float = 120.0) -> None:
+        from ..client import GrounderClient
+
+        self.inner = GrounderClient(command, call_timeout=call_timeout)
+        self.dropped = False
+        self.acted = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def start(self) -> None:
+        await self.inner.start()
+
+    async def close(self) -> None:
+        await self.inner.close()
+
+    async def call(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        from ..client import GrounderError
+
+        try:
+            receipt = await self.inner.call(name, arguments)
+        except GrounderError as exc:
+            if exc.code in ("transport", "not_connected"):
+                self.dropped = True
+            raise
+        if name in ("act", "open", "run") and getattr(receipt, "ok", False):
+            self.acted = True
+        return receipt
+
+
+class Runner:
+    """One MCP session to the target for the whole grounder-voice run (the relay and the VM lock are taken once;
+    ``--fresh-session``: one per request, as before). A dropped connection reconnects once; a request that had not
+    acted yet runs again on the new connection, one that had is reported as interrupted."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.client: TrackedClient | None = None
+        self.reconnects = 0
+
+    def command(self) -> tuple[str, str]:
+        if self.args.server_command:
+            return self.args.server_command, self.args.platform
+        return target_command(self.args.target, session=not self.args.fresh_session)
+
+    async def connect(self) -> float:
+        command, _ = self.command()
+        started = time.monotonic()
+        self.client = TrackedClient(shlex.split(command))
+        await self.client.start()
+        return round((time.monotonic() - started) * 1000, 1)
+
+    async def close(self) -> None:
+        if self.client is not None:
+            client, self.client = self.client, None
+            await client.close()
+
+    async def request(self, text: str) -> dict[str, Any]:
+        if self.args.fresh_session:
+            return await run_request(text, self.args)
+        ready = 0.0
+        if self.client is None:
+            ready = await self.connect()
+        record: dict[str, Any] = {}
+        for attempt in range(2):
+            assert self.client is not None
+            self.client.dropped = self.client.acted = False
+            try:
+                record = await run_request(text, self.args, self.client)
+            except Exception as exc:  # a transport failure outside a tool call (the relay exited)
+                record = {"outcome": "error", "error": f"{type(exc).__name__}: {exc}"}
+                self.client.dropped = True
+            if not self.client.dropped:
+                break
+            acted = self.client.acted
+            await self.close()
+            self.reconnects += 1
+            ready += await self.connect()
+            if acted or attempt:
+                record["done_args"] = {"result": {"blocked": "The connection to the computer dropped in the middle; "
+                                                             "I reconnected. Say it again if it didn't happen."}}
+                break
+        record["mcp_ready_ms"] = ready
+        return record
+
+
+async def run_request(text: str, args: argparse.Namespace, client: Any = None) -> dict[str, Any]:
     from ..cli import run_session
     from ..config import load_config
 
@@ -122,7 +216,7 @@ async def run_request(text: str, args: argparse.Namespace) -> dict[str, Any]:
                          trace=str(STATE_DIR / "traces" / f"{stamp}.jsonl"), arm="voice", correction=[],
                          call_timeout=120.0, no_address_bar=args.no_address_bar)
     Path(ns.trace).parent.mkdir(parents=True, exist_ok=True)
-    return await run_session(ns, cfg)
+    return await run_session(ns, cfg, client)
 
 
 def speak(text: str) -> None:
@@ -132,11 +226,12 @@ def speak(text: str) -> None:
         pass
 
 
-def handle(text: str, args: argparse.Namespace, heard_at: float, asr_ms: float, log: Path) -> None:
+async def handle(text: str, runner: Runner, heard_at: float, asr_ms: float, log: Path) -> None:
+    args = runner.args
     request = clean(text)
     print(f"  heard: {text!r}" + (f" -> {request!r}" if request != text else ""), flush=True)
     started = time.monotonic()
-    record = asyncio.run(run_request(request, args))
+    record = await runner.request(request)
     ended = time.monotonic()
     status, line = outcome_line(record)
     ready = float(record.get("mcp_ready_ms") or 0.0)
@@ -189,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target", choices=("mac-vm", "win-vm"), default="win-vm")
     p.add_argument("--server-command", default="", help="any other tiny-grounder MCP command (instead of --target)")
     p.add_argument("--platform", default="desktop", help="with --server-command: desktop | windows | web")
-    p.add_argument("--config", default=str(PLANNER_DIR / "configs" / "voice-v1.toml"))
+    p.add_argument("--config", default=str(PLANNER_DIR / "configs" / "voice-v4.toml"))
     p.add_argument("--desktop-model", default="", help="planner config for desktop fallback (default: the --config model)")
     p.add_argument("--web-model", default="", help="web fallback model config, e.g. cua-fara4b or cua-fara9b (optional)")
     p.add_argument("--no-address-bar", action="store_true", help="strict: no typed addresses; use search and site UI")
@@ -198,24 +293,34 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--audio", nargs="*", default=[], help="16 kHz WAV clips to use as the spoken requests (instead of the mic)")
     p.add_argument("--max-seconds", type=float, default=180.0)
     p.add_argument("--log", default=str(STATE_DIR / "sessions.jsonl"))
+    p.add_argument("--fresh-session", action="store_true",
+                   help="a new MCP session (relay, VM lock) per request instead of one for the whole run")
     args = p.parse_args(argv)
     if args.desktop_model:
         args.config = str(PLANNER_DIR / "configs" / f"{args.desktop_model}.toml") if not args.desktop_model.endswith(".toml") else args.desktop_model
     log = Path(args.log)
     log.parent.mkdir(parents=True, exist_ok=True)
-    if args.once:
-        handle(args.once, args, time.monotonic(), 0.0, log)
+    try:
+        return asyncio.run(session(args, log))
+    except KeyboardInterrupt:
         return 0
+
+
+def inputs(args: argparse.Namespace):
+    """The requests of the run, one at a time: (text, speech end, ASR ms); blocking (keyboard, microphone)."""
+    if args.once:
+        yield args.once, time.monotonic(), 0.0
+        return
     if args.typed:
         print("grounder-voice (typed). Empty line or Ctrl-D to quit.")
         while True:
             try:
                 text = input("> ").strip()
             except EOFError:
-                return 0
+                return
             if not text:
-                return 0
-            handle(text, args, time.monotonic(), 0.0, log)
+                return
+            yield text, time.monotonic(), 0.0
     if args.audio:
         import numpy as np
 
@@ -230,8 +335,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{Path(clip).name}]")
             heard_at = time.monotonic()  # the clip has ended: speech end
             text = asr(audio)
-            handle(text, args, heard_at, (time.monotonic() - heard_at) * 1000, log)
-        return 0
+            yield text, heard_at, (time.monotonic() - heard_at) * 1000
+        return
     rec, asr = Recorder(), Transcriber()
     print("grounder-voice. Enter to start talking, Enter to stop; Ctrl-C to quit.")
     while True:
@@ -240,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             rec.start()
             input("listening... [Enter] when done ")
         except (EOFError, KeyboardInterrupt):
-            return 0
+            return
         samples = rec.stop()
         heard_at = time.monotonic()
         text = asr(samples) if len(samples) > SAMPLE_RATE // 4 else ""
@@ -248,7 +353,23 @@ def main(argv: list[str] | None = None) -> int:
         if not text:
             print("  (heard nothing)")
             continue
-        handle(text, args, heard_at, asr_ms, log)
+        yield text, heard_at, asr_ms
+
+
+async def session(args: argparse.Namespace, log: Path) -> int:
+    """The run: requests in order on one MCP session (closed, with its VM lock, on exit or Ctrl-C)."""
+    runner = Runner(args)
+    source = inputs(args)
+    done = object()
+    try:
+        while True:
+            got = await asyncio.to_thread(next, source, done)
+            if got is done:
+                return 0
+            text, heard_at, asr_ms = got
+            await handle(text, runner, heard_at, asr_ms, log)
+    finally:
+        await runner.close()
 
 
 if __name__ == "__main__":

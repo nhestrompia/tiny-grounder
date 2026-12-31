@@ -742,6 +742,10 @@ def test_no_keyless_keys_while_a_terminal_has_focus(monkeypatch) -> None:
     monkeypatch.setattr(s, "act", fake_act)
     monkeypatch.setattr(s, "snap", fake_snap)
     monkeypatch.setattr(s, "address_bar_ref", lambda: None)
+
+    async def no_field():
+        return None
+    monkeypatch.setattr(s, "find_address_ref", no_field)
     asyncio.run(s.navigate("example.org"))
     assert sent == []
 
@@ -1323,7 +1327,11 @@ def test_a_consent_button_that_ignores_the_click_is_pressed_with_the_keyboard(mo
 
     async def fake_act(*actions):
         acts.append([a.get("op") for a in actions])
+        refs.append(actions[0].get("ref"))
         return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    refs: list = []
+    pages[1:1] = [pages[0]] * 3  # the button stays through the four looks after the click
 
     async def fake_snap(**_):
         d = pages.pop(0) if len(pages) > 1 else pages[0]
@@ -1339,7 +1347,9 @@ def test_a_consent_button_that_ignores_the_click_is_pressed_with_the_keyboard(mo
     monkeypatch.setattr(vs.asyncio, "sleep", no_sleep)
     asyncio.run(s.decline(button))
     assert ["click"] in acts and ["focus", "key"] in acts and acts.index(["click"]) == 0
-    assert acts.count(["focus", "key"]) == 3  # rewalk, keys on the button, rewalk
+    # looks (focus the address field, Escape) until the button is still there after four, then the keys on it
+    keys = [i for i, r in enumerate(refs) if r == "u01:053" and acts[i] == ["focus", "key"]]
+    assert len(keys) == 1 and acts.count(["focus", "key"]) == 6
 
 
 def test_a_recovery_never_quits_what_was_not_asked_or_accepts_cookies() -> None:
@@ -1395,11 +1405,12 @@ def test_web_dev_requests_are_far_from_benchmark_requests() -> None:
 
     bench = [words(t) for t in texts]
     dev = [t["request"] for t in json.loads((ROOT / "tools" / "voice_web_dev.json").read_text(encoding="utf-8"))["tasks"]]
-    assert len(dev) == 14
+    assert len(dev) == 19
     v3 = ("m-timer-1", "m-alarm-1", "m-cal-1", "m-loc-open", "m-loc-move", "m-loc-rename")
+    v4 = ("m-read-1", "m-read-2", "m-read-3", "m-nofolder-1", "m-nofolder-2", "m-nofolder-3")
     dev += [t["request"] for t in json.loads((ROOT / "tools" / "voice_dev_tasks.json").read_text(encoding="utf-8"))["tasks"]
-            if t["id"] in v3]
-    assert len(dev) == 20
+            if t["id"] in v3 + v4]
+    assert len(dev) == 31
     near = sum(1 for req in dev if any(len(words(req) & b) / max(1, len(words(req) | b)) >= 0.5 for b in bench))
     del texts, bench
     assert near == 0, f"{near} web dev request(s) are near a benchmark text"
@@ -1675,16 +1686,17 @@ def test_a_web_landing_needs_the_querys_words_on_the_asked_site() -> None:
     L = vs.landing_problem
     shop = {"site": "shopsite", "site_query": "wireless headphones", "query": "wireless headphones shopsite",
             "intent": "search", "address": "shopsite.com/s?q=wireless+headphones"}
-    assert L("Electronics, Cars, Fashion | ShopSite", "", "", shop)  # the site's front page is not the search
-    assert L("wireless headphones | ShopSite", "", "", shop) == ""
-    assert L("ShopSite", "results for wireless headphones", "", shop) == ""  # every word in the page's own text
+    here = "https://www.shopsite.com/s?q=wireless+headphones"
+    assert L("Electronics, Cars, Fashion | ShopSite", "", here, shop)  # the site's front page is not the search
+    assert L("wireless headphones | ShopSite", "", here, shop) == ""
+    assert L("ShopSite", "results for wireless headphones", here, shop) == ""  # every word in the page's own text
     assert L("wireless headphones - Other", "", "other.com/x", shop)  # not the asked site
-    # an unread address never refuses: the window title alone often names no site
-    assert L("wireless headphones - Search - Profile 1 - Microsoft Edge", "", "", shop) == ""
+    # v3 shape 1: the window title names no site and the address is unread: unverified, never a verified landing
+    assert L("wireless headphones - Search - Profile 1 - Microsoft Edge", "", "", shop).startswith(vs.ADDRESS_UNKNOWN)
     chart = {"site": "exch", "site_query": "BTC", "query": "bitcoin price", "intent": "chart", "address": "exch.com/trade/BTC"}
-    assert L("BTC | Exch", "buy crypto", "", chart) and L("BTC | Exch", "61,204.55 BTC", "", chart) == ""
-    assert L("Reddit - Dive in", "", "", {"site": "reddit", "site_query": "", "query": "reddit", "intent": "site",
-                                           "address": "reddit.com"}) == ""
+    assert L("BTC | Exch", "buy crypto", "exch.com/trade/BTC", chart) and L("BTC | Exch", "61,204.55 BTC", "https://exch.com/trade/BTC", chart) == ""
+    assert L("Reddit - Dive in", "", "https://www.reddit.com/", {"site": "reddit", "site_query": "", "query": "reddit",
+                                                                "intent": "site", "address": "reddit.com"}) == ""
     assert vs.site_stem("en.wikipedia.org/wiki/x") == "wikipedia" and vs.site_stem("news.google.com/q") == "google"
     assert vs.site_stem("bbc.co.uk") == "bbc"
 
@@ -1711,3 +1723,470 @@ def test_a_rename_the_cached_list_still_shows_is_settled_by_a_fresh_tree(monkeyp
         rep = vs.StepReport({})
         asyncio.run(s.do_rename(vs.Step("rename", {"item": "old scan", "new_name": "receipt scan"}), rep))
         assert rep.verified is ok
+
+
+# ------------------------------------------------------------------ voice-v4: landing, page waits, results, reads
+
+
+def test_v4_landing_three_v3_shapes() -> None:
+    L = vs.landing_problem
+    shop = {"site": "shopsite", "site_query": "", "query": "shopsite", "intent": "site", "address": "shopsite.com"}
+    # 1. a title without the site and no address read: unverified (ADDRESS_UNKNOWN), never verified
+    assert L("Today's deals - Profile 1 - Microsoft Edge", "", "", shop).startswith(vs.ADDRESS_UNKNOWN)
+    # 2. a search engine's results page never counts as the asked site, even when its query names that site
+    for results in ("https://www.bing.com/search?q=shopsite&form=x", "https://www.google.com/search?q=shopsite",
+                    "https://duckduckgo.com/?q=shopsite", "https://search.yahoo.com/search?p=shopsite"):
+        assert "search results page" in L("shopsite - Search", "shopsite", results, shop), results
+    # 3. the real site
+    assert L("ShopSite: deals", "", "https://www.shopsite.com/", shop) == ""
+    # a search that was asked for lands on the search engine; a map is not a results page
+    srch = {"site": "", "site_query": "", "query": "lake bled", "intent": "search", "address": "bing.com/search?q=lake+bled"}
+    assert L("lake bled - Search", "", "https://www.bing.com/search?q=lake+bled", srch) == ""
+    assert not vs.is_search_results("https://www.bing.com/maps?q=lake+bled")
+    assert not vs.is_search_results("https://www.google.com/maps/place/x") and not vs.is_search_results("https://en.wikipedia.org/wiki/x")
+    # the site's own search that went straight to an article is a landing; its results list is not
+    wiki = {"site": "wikipedia", "site_query": "capital of fooland", "query": "capital of fooland wikipedia", "intent": "wiki",
+            "address": "en.wikipedia.org/wiki/Special:Search?search=capital+of+fooland&go=Go"}
+    assert L("Barcity - Wikipedia", "", "https://en.wikipedia.org/wiki/Barcity", wiki) == ""
+    assert L("Search results - Wikipedia", "", "https://en.wikipedia.org/w/index.php?search=capital+of+fooland", wiki) != ""
+
+
+def test_v4_macos_reads_the_address_from_the_focused_field(monkeypatch) -> None:
+    s = _mac("macos")
+    acts: list = []
+
+    async def act(*steps):
+        acts.append([x.get("op") for x in steps])
+        return SimpleNamespace(ok=True, text="", payload={}, kind="act",
+                               data={"focus": {"role": "textbox", "label": "smart search field", "value": "https://en.wikipedia.org/wiki/X"}})
+
+    async def field():
+        return "ax-safari:r1:ax364"
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "find_address_ref", field)
+    assert asyncio.run(s.read_address()) == "https://en.wikipedia.org/wiki/X" and acts == [["focus", "key"]]
+
+
+def test_v4_home_search_asks_which_one_when_two_files_match(monkeypatch) -> None:
+    s = _mac("macos")
+    found = [{"ref": "a", "role": "row", "label": "standup notes.txt", "type": "row"},
+             {"ref": "b", "role": "row", "label": "standup notes.txt", "type": "row", "parent": "Desktop"}]
+
+    async def call(name, args, skill=None):
+        return SimpleNamespace(ok=True, data={"matches": found}, payload={"matches": found}, text="")
+
+    async def home():
+        return "testtt"
+
+    async def typed(item, home):
+        return True
+
+    async def fast(_):
+        return None
+    for k, v in dict(call=call, open_home=home, type_search=typed).items():
+        monkeypatch.setattr(s, k, v)
+    monkeypatch.setattr(vs.asyncio, "sleep", fast)
+    clock = iter([0.0] + [i * 0.6 for i in range(1, 40)])
+    monkeypatch.setattr(vs.time, "monotonic", lambda: next(clock))
+    rep = vs.StepReport({})
+    assert asyncio.run(s.search_home("standup notes", rep)) is False
+    assert rep.path == "ask" and s.ask and "2 files" in s.ask or "Which" in (s.ask or "")
+
+
+def test_v4_ocr_text_reads_both_receipt_shapes(monkeypatch) -> None:
+    s = _mac("macos")
+    shapes = iter([SimpleNamespace(ok=True, text="", data={"lines": [{"text": "100°C ="}, {"text": "212 °F"}]}),
+                   SimpleNamespace(ok=True, text='lines:\n"100°C =" @10,20\n"212 °F" @10,40', data={"lines": "text_block"})])
+
+    async def call(name, args, skill=None):
+        return next(shapes)
+    monkeypatch.setattr(s, "call", call)
+    assert asyncio.run(s.ocr_text()) == "100°C =\n212 °F" and asyncio.run(s.ocr_text()) == "100°C =\n212 °F"
+
+
+def test_v4_a_site_by_name_opens_the_first_result_not_the_results_page() -> None:
+    St = vs.Step
+    search = St("open", {"address": "bing.com/search?q=python+documentation", "intent": "search", "query": "python documentation"})
+    got = vs.site_by_search("go to the python documentation website", [search])
+    assert [x.type for x in got] == ["open", "click"] and got[1].args.get("first_result")
+    assert vs.site_by_search("search for python documentation", [search]) == [search]
+
+
+def test_v4_page_title_and_wait_needle() -> None:
+    assert vs.page_title("weather lisbon - Search - Profile 1 - Microsoft\u200b Edge") == "weather lisbon - Search"
+    assert vs.wait_needle("Lake Bled - Wikipedia - Profile 1 - Microsoft Edge") == "Lake Bled - Wikipedia"
+    assert vs.wait_needle("YouTube - Profile 1 - Microsoft Edge") == ""  # "cats - YouTube" would still show it
+    assert vs.wait_needle("New tab - Profile 1 - Microsoft Edge") == ""
+    assert vs.title_settled("cats - YouTube", "YouTube", "") and not vs.title_settled("youtube.com/x", "Start", "youtube.com/x")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def monotonic(self) -> float:
+        return self.t
+
+
+def _titled(monkeypatch, s, titles):
+    """Each snapshot shows the next window title (the last one sticks); sleeps advance a fake clock."""
+    clock = Clock()
+    seen = {"snaps": 0, "slept": 0.0}
+    state = {"title": titles[0]}
+
+    async def snap(**_):
+        seen["snaps"] += 1
+        state["title"] = titles[min(seen["snaps"], len(titles) - 1)]
+        s._last_receipt = SimpleNamespace(data={"surface": {"title": state["title"]}}, payload={}, text="", surface="w", kind="snapshot", ok=True)
+        return s._last_receipt
+
+    async def sleep(d):
+        clock.t += d
+        seen["slept"] += d
+
+    monkeypatch.setattr(s, "snap", snap)
+    monkeypatch.setattr(s, "front_title", lambda: state["title"])
+    monkeypatch.setattr(vs.asyncio, "sleep", sleep)
+    monkeypatch.setattr(vs.time, "monotonic", clock.monotonic)
+    return clock, seen
+
+
+def test_v4_page_wait_exits_early_on_a_new_title(monkeypatch) -> None:
+    s = _mac("windows")
+    clock, seen = _titled(monkeypatch, s, ["Old page - Search", "Old page - Search", "New page - Site"])
+    title = asyncio.run(s.until_title("Old page - Search", "", clock.t + vs.NAV_SECONDS))
+    assert title == "New page - Site" and seen["snaps"] == 2 and seen["slept"] == pytest.approx(2 * vs.POLL_SECONDS)
+
+
+def test_v4_page_wait_stops_at_the_same_max_timeout(monkeypatch) -> None:
+    s = _mac("windows")
+    clock, seen = _titled(monkeypatch, s, ["Old page - Search"])
+    start = clock.t
+    title = asyncio.run(s.until_title("Old page - Search", "", start + vs.NAV_SECONDS))
+    assert title == "Old page - Search"
+    assert clock.t - start <= vs.NAV_SECONDS + 1e-6 and seen["snaps"] <= vs.POLL_LOOKS
+    assert vs.NAV_SECONDS == pytest.approx(8 * 1.2)  # the bound the old fixed polls had
+
+
+def test_v4_navigate_waits_on_the_server_and_reads_the_address(monkeypatch) -> None:
+    s = _mac("windows")
+    acts: list = []
+    clock, seen = _titled(monkeypatch, s, ["weather lisbon - Search - Profile 1 - Microsoft Edge", "Lake Bled - Wikipedia - Profile 1 - Microsoft Edge"])
+
+    async def act(*steps):
+        acts.append(steps)
+        if steps[0].get("op") == "read_text":
+            return SimpleNamespace(ok=True, text="", data={"steps": [{"op": "read_text", "text": "https://en.wikipedia.org/wiki/Lake_Bled"}]}, payload={}, kind="act")
+        return SimpleNamespace(ok=True, text="", data={}, payload={}, kind="act")
+
+    async def field():
+        return "u01:028"
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "find_address_ref", field)
+    title = asyncio.run(s.navigate("en.wikipedia.org/wiki/Lake_Bled", address=True))
+    first = acts[0]
+    assert first[-1] == {"op": "wait", "text": "weather lisbon - Search", "gone": True, "timeout_ms": vs.WAIT_MS}
+    assert title.startswith("Lake Bled") and s.last_address == "https://en.wikipedia.org/wiki/Lake_Bled"
+
+
+def test_v4_navigate_retries_once_when_the_window_refused_typing(monkeypatch) -> None:
+    s = _mac("windows")
+    acts: list = []
+    opened: list = []
+    _titled(monkeypatch, s, ["fiddle tunes - YouTube - Profile 1 - Microsoft Edge", "petrichor Definition - Merriam-Webster - Profile 1 - Microsoft Edge"])
+    refused = ('{"data":{"steps":[{"op":"focus"},{"op":null,"status":"failed","error":{"code":"unavailable","detail":'
+               '"the target window did not receive foreground focus; text input is refused"}}]}}')
+
+    async def act(*steps):
+        acts.append(steps)
+        typing = [x for x in steps if x.get("op") == "type"]
+        text = refused if typing and len([a for a in acts if any(x.get("op") == "type" for x in a)]) == 1 else ""
+        return SimpleNamespace(ok=True, text=text, data={}, payload={}, kind="act", surface="uia-1")
+
+    async def call(name, args, skill=None):
+        opened.append((name, args))
+        return SimpleNamespace(ok=True, text="", data={}, payload={}, kind="open")
+
+    async def field():
+        return "u00:00w"
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "call", call)
+    monkeypatch.setattr(s, "find_address_ref", field)
+    assert vs.input_refused(SimpleNamespace(text=refused)) and not vs.input_refused(SimpleNamespace(text='{"status":"ok"}'))
+    asyncio.run(s.navigate("merriam-webster.com/dictionary/petrichor"))
+    typed = [a for a in acts if any(x.get("op") == "type" for x in a)]
+    assert len(typed) == 2 and ("open", {"destination": "uia-1"}) in opened
+    assert any(a == ({"op": "key", "chord": "ESCAPE"},) for a in acts)
+
+
+def test_v4_organic_results_skip_ads_questions_and_carousels() -> None:
+    els = [{"ref": "a", "role": "link", "label": "Ad · Cheap flights to anywhere today"},
+           {"ref": "b", "role": "link", "label": "How tall is the tower in the old town?"},
+           {"ref": "c", "role": "link", "label": "Related searches for old town tower"},
+           {"ref": "d", "role": "link", "label": "Old town tower walk 1.2M views 3 years ago 12:01"},
+           {"ref": "e", "role": "link", "label": "Old Town Tower - official visitor site"},
+           {"ref": "f", "role": "link", "label": "Old Town Tower - Wikipedia article"}]
+    r = SimpleNamespace(data={"other_controls": els}, payload={"other_controls": els})
+    assert [e["ref"] for e in vs.organic_links(r)] == ["e", "f"]
+    assert vs.organic_links(r, play=True)[0]["ref"] == "d"
+
+
+def test_v4_first_result_by_cite_blocks_skips_overview_sources_carousels_and_news() -> None:
+    # the shape of a Bing results page (own dev request): AI overview sources, a related carousel and news come
+    # first; each organic result is a cite line then its title link
+    els = [{"ref": "a", "role": "link", "label": "How to Repot a Cactus Plant (Guide)", "parent": "References · garden.com"},
+           {"ref": "b", "role": "link", "label": "Signs Christmas Cactus Needs Repotting", "parent": "Please use arrow keys to navigate"},
+           {"ref": "c", "role": "link", "label": "When to repot a Christmas cactus Southern Living on MSN"},
+           {"ref": "d", "role": "option", "label": "Gardening Know Howhttps://www.gardeningknowhow.com › cacti"},
+           {"ref": "e", "role": "link", "label": "Gardening Know How"},
+           {"ref": "f", "role": "link", "label": "Repotting Cactus Tips - How And When To Repot"},
+           {"ref": "g", "role": "link", "label": "Water Plants Water Plants Planning a water garden?"},
+           {"ref": "h", "role": "option", "label": "wikihow.lifehttps://www.wikihow.life › Repot-a-Cactus"},
+           {"ref": "i", "role": "link", "label": "wikihow.life"},
+           {"ref": "j", "role": "link", "label": "Explore this image", "parent": "Gardener's Pathhttps://gardenerspath.com › rep...When"},
+           {"ref": "k", "role": "link", "label": "Gardener's Path"},
+           {"ref": "l", "role": "link", "label": "When and How to Repot a Cactus - Gardener's Path"}]
+    r = SimpleNamespace(data={"other_controls": els}, payload={"other_controls": els})
+    assert [e["ref"] for e in vs.organic_links(r)] == ["f", "l"]
+    # no cite lines (another engine's shape): the label rules decide
+    plain = [e for e in els if e["role"] == "link" and "parent" not in e]
+    r2 = SimpleNamespace(data={"other_controls": plain}, payload={"other_controls": plain})
+    assert vs.cite_results(r2) == [] and vs.organic_links(r2)
+
+
+def test_v4_a_stale_result_ref_is_found_again_by_its_label_and_clicked_once_more(monkeypatch) -> None:
+    s = _mac("windows")
+    stale = '{"data":{"steps":[{"op":null,"status":"failed","error":{"code":"stale_ref","detail":"fresh control label does not match"}}]}}'
+    clicks: list = []
+    ops: list = []
+    where = {"a": "https://www.bing.com/search?q=x"}
+
+    async def act(*steps):
+        clicks.append(steps[0].get("ref"))
+        ops.append([x.get("op") for x in steps])
+        if steps[0]["ref"] == "old":
+            return SimpleNamespace(ok=True, text=stale, data={}, payload={}, kind="act")
+        where["a"] = "https://www.garden.example/repot"
+        return SimpleNamespace(ok=True, text="", data={}, payload={}, kind="act")
+
+    async def relocate(target):
+        return {**target, "ref": "new"}
+
+    async def read_address():
+        return where["a"]
+
+    async def nothing(*a, **k):
+        return None
+    for k, v in dict(act=act, relocate=relocate, read_address=read_address, snap=nothing, front_title=lambda: "Repot - Garden").items():
+        monkeypatch.setattr(s, k, v)
+    s.last_address = "https://www.bing.com/search?q=x"
+    title = asyncio.run(s.follow({"ref": "old", "role": "link", "label": "Repotting tips"}, "x - Search"))
+    assert clicks == ["old", "new"] and title == "Repot - Garden"
+    # Edge on a results page: Enter on the focused link (a UIA click does nothing there), no wait on the old title
+    assert ops[0] == ["focus", "key"]
+    assert vs.UNRESOLVABLE.search("Repotting Cactus Tips ...") and not vs.UNRESOLVABLE.search("How to repot a cactus - BBC")
+
+
+def test_v4_a_result_in_a_new_tab_counts_by_its_address_and_no_link_is_taken_off_a_results_page(monkeypatch) -> None:
+    s = _mac("windows")
+    links = [{"ref": "e", "role": "link", "label": "Old Town Tower - official visitor site"}]
+    clicked: list = []
+
+    async def result_links(skip):
+        return [e for e in links if vs.norm_label(e["label"]) not in skip], "tower - Search"
+
+    async def follow(target, before):
+        clicked.append(target["ref"])
+        s.last_address = "https://tower.example/visit"
+        return "Untitled and 1 more page - Profile 1 - Microsoft Edge"  # the new tab's title has not arrived
+
+    async def read_address():
+        return s.last_address
+
+    async def nothing(*a, **k):
+        return None
+    for k, v in dict(result_links=result_links, follow=follow, read_address=read_address, snap=nothing, press=nothing).items():
+        monkeypatch.setattr(s, k, v)
+    s.last_address = "https://www.bing.com/search?q=tower"
+    s.request = "search for old town tower and open the first result"
+    rep = vs.StepReport({})
+    asyncio.run(s.click_first_result(rep))
+    assert clicked == ["e"] and rep.verified and "tower.example" in rep.evidence
+
+
+def test_v4_first_result_retries_once_when_the_click_stays_on_the_search_engine(monkeypatch) -> None:
+    s = _mac("windows")
+    links = [{"ref": "e", "role": "link", "label": "Old Town Tower - official visitor site"},
+             {"ref": "f", "role": "link", "label": "Old Town Tower - Wikipedia article"}]
+    pages = iter([("results - Search", "https://www.bing.com/images/search?q=x"), ("Old Town Tower - Wikipedia", "https://en.wikipedia.org/wiki/Old_Town_Tower")])
+    state = {"title": "tower - Search", "where": ""}
+    clicked: list = []
+
+    async def result_links(skip):
+        return [e for e in links if vs.norm_label(e["label"]) not in skip], state["title"]
+
+    async def follow(target, before):
+        clicked.append(target["ref"])
+        state["title"], state["where"] = next(pages)
+        return state["title"]
+
+    async def read_address():
+        return state["where"]
+
+    async def nothing(*a, **k):
+        return SimpleNamespace(ok=True)
+
+    async def back(*a, **k):
+        return state["title"]
+    for k, v in dict(result_links=result_links, follow=follow, read_address=read_address, snap=nothing, press=nothing, until_title=back).items():
+        monkeypatch.setattr(s, k, v)
+    s.request = "open the first result for old town tower"
+    rep = vs.StepReport({})
+    asyncio.run(s.click_first_result(rep))
+    assert clicked == ["e", "f"] and rep.verified and "wikipedia" in rep.evidence
+
+
+def test_v4_typed_values_are_copied_from_the_page() -> None:
+    page = "Lake Bled\nElevation 475 m\nSurface area 1.45 km2\nMax depth 30.6 m"
+    assert vs.extract_typed("how deep is lake bled", "Max depth 30.6 m") == "30.6 m"
+    assert vs.extract_typed("what's the price of a gold ounce", "Gold\n$2,315.40 per ounce") == "$2,315.40"
+    assert vs.extract_typed("temperature in oslo right now", "Oslo\n-3°C cloudy") == "-3°C"
+    assert vs.extract_typed("who wrote the hobbit", page) == ""  # a fact the model quotes, never a rule's guess
+    # the asked family only: a depth is a length, never a weight or a percent; unrelated lines are not answers
+    assert vs.extract_typed("how deep does lake bled go", "Serving 06g sugar\n40% humidity") == ""
+    assert vs.extract_typed("how far is the moon", "Chance of rain 40%\nBattery 2.06g") == ""
+    assert vs.extract_typed("how far is the moon", "The Moon is 384,400 km from Earth") == "384,400 km"
+    assert vs.extract_typed("how tall is the old town tower", "Cookies 12 m\nOld Town Tower: 56 m tall") == "56 m"
+    # the attribute's own line, not the subject's first number (an infobox lists several)
+    infobox = ("Lake Alpha is the deepest lake around here, with clear water down to 42 metres in spring\n"
+               "Surface elevation 455.5 m\nAverage depth 744 m\nMax. depth 1,642 m")
+    assert vs.extract_typed("how deep does lake alpha go", infobox) == "1,642 m"
+    assert vs.extract_typed("boiling point of water in fahrenheit", "100 C to F\n100°C =\n212 °F") == "212 °F"
+    rows = vs.table_text([[None], ["Lake Alpha"], ["Max. length"], ["636 km (395 mi)"], [None], ["Max. depth"], ["1,642 m"]])
+    assert "Max. depth 1,642 m" in rows and vs.extract_typed("how deep does lake alpha go", "\n".join(rows)) == "1,642 m"
+    prose = "Lake Alpha is the deepest lake around, and its waters are clear down to 42 metres in the spring months"
+    assert vs.extract_typed("how deep does lake alpha go", prose) == ""
+    assert vs.extract_typed("how deep does lake alpha go", "The lake has a maximum depth of 1,642 m and is very old indeed") == "1,642 m"
+    peak = "Mount Beta, a 5,803 m subsidiary peak\nElevation 5,895 m\nProminence 5,885 m"
+    assert vs.extract_typed("how tall is mount beta", peak) == "5,895 m"
+    assert vs.extract_typed("boiling point of water in fahrenheit", "Water boils at 212 °F at sea level") == "212 °F"
+
+
+def test_v4_a_read_without_a_grounded_answer_ends_unverified(monkeypatch) -> None:
+    s = _mac("macos")
+    FakeUI(lambda: [{"ref": "t", "role": "text", "label": "Opening hours vary by season"}], title="Old Town Tower").install(monkeypatch, s)
+    s.client = SimpleNamespace(tools={"ocr": object()})
+
+    async def ocr():
+        return "Visitors welcome"
+
+    async def model_answer(q, text):
+        return ""
+    monkeypatch.setattr(s, "ocr_text", ocr)
+    monkeypatch.setattr(s, "model_answer", model_answer)
+    s.request = "how tall is the old town tower"
+    rep = vs.StepReport({})
+    asyncio.run(s.do_read(vs.Step("read", {"question": "question"}), rep))
+    assert rep.ok and rep.soft and not rep.verified and not s.answer and s.unverified
+    from grounder_planner.assistant.cli import outcome_line
+    assert outcome_line({"done_args": {"result": {"blocked": "Unverified: opened x"}}})[0] == "done-unverified"
+
+
+def test_v4_a_read_takes_a_matched_rows_value_and_refuses_an_answer_of_another_type(monkeypatch) -> None:
+    s = _mac("macos")
+    calls: list = []
+    page = SimpleNamespace(ok=True, data={"other_controls": [{"ref": "p", "role": "text", "label": "Lake Alpha is 42 metres from the road"}]},
+                           payload={"other_controls": [{"ref": "p", "role": "text", "label": "Lake Alpha is 42 metres from the road"}]},
+                           text="", surface="ax-x")
+
+    async def call(name, args, skill=None):
+        calls.append((name, args))
+        if name == "find":
+            m = [{"ref": "r1", "role": "row", "label": "Max. depth", "collection": "C4"}]
+            return SimpleNamespace(ok=True, data={"matches": m}, payload={"matches": m}, text="")
+        if name == "read_rows":
+            return SimpleNamespace(ok=True, data={"rows": [["Average depth", "744 m"], ["Max. depth", "1,642 m (5,387 ft)"]]}, payload={}, text="")
+        return SimpleNamespace(ok=False, data={}, payload={}, text="")
+
+    async def fresh(*_a, **_k):
+        return page
+
+    async def same(r):
+        return r
+    for k, v in dict(call=call, refresh=fresh, dismiss_consent=same, mark_verified=lambda *a, **k: None,
+                     front_title=lambda: "Lake Alpha - Wikipedia").items():
+        monkeypatch.setattr(s, k, v)
+    s.client = SimpleNamespace(tools={})
+    s.request = "how deep does lake alpha go"
+    rep = vs.StepReport({})
+    asyncio.run(s.do_read(vs.Step("read", {"question": "question"}), rep))
+    assert rep.verified and s.answer == "1,642 m" and [c for c in calls if c[0] == "read_rows"] == [("read_rows", {"collection": "C4", "limit": 120})]
+
+    # a model's answer of another type (an angle for a distance) is not an answer: unverified, never claimed
+    async def model_answer(q, text):
+        return "6.687°"
+    s2 = _mac("macos")
+    page2 = SimpleNamespace(ok=True, data={"other_controls": [{"ref": "p", "role": "text", "label": "Axial tilt 6.687° to the orbit"}]},
+                            payload={"other_controls": [{"ref": "p", "role": "text", "label": "Axial tilt 6.687° to the orbit"}]}, text="", surface="ax-x")
+
+    async def fresh2(*_a, **_k):
+        return page2
+
+    async def nothing(name, args, skill=None):
+        return SimpleNamespace(ok=False, data={}, payload={}, text="")
+    for k, v in dict(call=nothing, refresh=fresh2, dismiss_consent=same, model_answer=model_answer,
+                     front_title=lambda: "Moon - Wikipedia").items():
+        monkeypatch.setattr(s2, k, v)
+    s2.client = SimpleNamespace(tools={})
+    s2.request = "how far away is the moon from earth"
+    rep2 = vs.StepReport({})
+    asyncio.run(s2.do_read(vs.Step("read", {"question": "question"}), rep2))
+    assert rep2.soft and not rep2.verified and not s2.answer and "not the kind of value" in rep2.error
+
+
+def test_v4_one_session_reconnects_once_and_reruns_only_a_request_that_had_not_acted(monkeypatch) -> None:
+    from grounder_planner.assistant import cli as vc
+
+    made: list = []
+
+    class FakeClient:
+        def __init__(self, command, call_timeout=120.0):
+            self.dropped = self.acted = False
+            made.append(self)
+
+        async def start(self):
+            return None
+
+        async def close(self):
+            return None
+
+    plan = iter([("drop", False), ("ok", False), ("drop", True), ("ok", False)])
+
+    async def fake_run(text, args, client=None):
+        kind, acted = next(plan)
+        client.acted = acted
+        client.dropped = kind == "drop"
+        return {"outcome": "done", "done_args": {"result": {"completed": True}}, "voice": {"steps": []}}
+
+    monkeypatch.setattr(vc, "TrackedClient", FakeClient)
+    monkeypatch.setattr(vc, "run_request", fake_run)
+    args = SimpleNamespace(fresh_session=False, server_command="x", platform="desktop", target="mac-vm")
+    runner = vc.Runner(args)
+    first = asyncio.run(runner.request("open notes"))  # dropped before acting: run again on a new connection
+    assert vc.outcome_line(first)[0] == "done-unverified" or "completed" in first["done_args"]["result"]
+    assert len(made) == 2 and runner.reconnects == 1
+    second = asyncio.run(runner.request("open notes"))  # dropped after acting: reconnect, report, never redo
+    assert "dropped" in second["done_args"]["result"]["blocked"] and len(made) == 3 and runner.reconnects == 2
+
+
+def test_v4_session_relay_is_multi_turn(monkeypatch) -> None:
+    from grounder_planner.assistant import cli as vc
+    assert "--session" in vc.target_command("mac-vm", session=True)[0]
+    assert "--session" not in vc.target_command("mac-vm")[0]
+
+
+def test_v4_replan_prompt_shares_the_split_prefix() -> None:
+    split_msgs = sp.messages("open notes", "macos")
+    rec = sp.recovery_messages("macos", "open notes", [], {"type": "open", "args": {"app": "Notes"}}, "x", "Finder", [])
+    assert rec[: len(split_msgs) - 1] == split_msgs[:-1]  # system + few-shot, token for token
+    assert sp.RECOVERY_NOTE in rec[len(split_msgs) - 1]["content"]

@@ -502,11 +502,18 @@ RECOVERY_SHOTS: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [
 ]
 
 
+RECOVERY_NOTE = RECOVERY[len(CONVENTIONS):].strip()
+
+
 def recovery_messages(platform: str, request: str, done: list[tuple[dict[str, Any], str]], failed: dict[str, Any],
                       reason: str, front: str, labels: list[str]) -> list[dict[str, str]]:
-    msgs = [{"role": "system", "content": RECOVERY}]
-    for turn, reply in RECOVERY_SHOTS:
-        msgs += [{"role": "user", "content": recovery_turn(**turn)}, {"role": "assistant", "content": dumps(reply)}]
+    """The split's own prompt (system + few-shot, token for token) as the prefix, so llama-server's prompt cache
+    reuses it; the recovery rules ride on the first recovery turn, then the recovery examples and this turn."""
+    msgs = messages("", platform)[:-1]
+    for i, (turn, reply) in enumerate(RECOVERY_SHOTS):
+        text = recovery_turn(**turn)
+        msgs += [{"role": "user", "content": (RECOVERY_NOTE + "\n\n" + text) if i == 0 else text},
+                 {"role": "assistant", "content": dumps(reply)}]
     return msgs + [{"role": "user", "content": recovery_turn(platform, request, done, failed, reason, front, labels)}]
 
 

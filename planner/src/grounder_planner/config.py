@@ -50,6 +50,7 @@ class RuntimeConfig:
     gpu_layers: int = 99
     chat_template: str = "embedded"  # the GGUF's own Jinja template, rendered by llama-server --jinja
     extra_args: tuple[str, ...] = ()
+    slots: int = 1  # llama-server -np: each slot keeps its own prompt cache (voice: split, re-plan, picks/answers)
 
 
 @dataclass(frozen=True)

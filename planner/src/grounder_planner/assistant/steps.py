@@ -712,6 +712,15 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
             return None
         return [Step("open_item", {**_with_location(c, m.group("n")), "app": app}, c)]
 
+    # "pull up my trip budget": a document of the user's by its name alone (no folder: the home folder is searched);
+    # never an app, a user folder, settings or an account
+    m = re.match(r"^(?:open|pull up|bring up)\s+my\s+(?P<n>[\w '&-]{3,40}?)$", t)
+    if m and not app_name(m.group("n"), platform) and not user_folder(m.group("n")) \
+            and not re.fullmatch(r"(?:notes|files|stuff|work|things|apps?|programs?)", m.group("n").strip()) and not re.search(
+            r"(?i)\b(?:settings?|e-?mail|mail|inbox|calendar|browser|account|bank|profile|messages?|photos?|music|"
+            r"tabs?|bookmarks?|history|downloads?|desktop|documents?|computer|laptop|phone|camera|notifications?)\b", m.group("n")):
+        return [Step("open_item", {"item": _item(c, m.group("n")), "app": None}, c)]
+
     # rename: "rename X to Y", "change the name of X to Y", "call X Y instead"
     m = re.match(r"^(?:rename|re-name)\s+(?P<x>.+?)\s+(?:to|as|into)\s+(?P<y>.+)$", t) \
         or re.match(r"^(?:change|switch)\s+the\s+name\s+of\s+(?P<x>.+?)\s+to\s+(?P<y>.+)$", t)

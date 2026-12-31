@@ -166,6 +166,13 @@ def win_setup(vm, t: dict) -> None:
         s.append(t["pre"] + ";")
     win_ps(vm, " ".join(s))
     gui = []
+    if t.get("family", "").startswith("web") and not t.get("pre_gui"):
+        # one Edge window with one tab per web request (tabs left from earlier requests slow every UIA call)
+        gui += ["Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() };",
+                "for ($i = 0; $i -lt 16 -and (Get-Process msedge -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 };",
+                "Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1;",
+                # a forced stop makes Edge offer "Restore pages" in a window of its own: the flag keeps it away
+                "Start-Process msedge '--hide-crash-restore-bubble','https://example.com/'; Start-Sleep 5;"]
     if t.get("explorer"):
         gui += ["@((New-Object -ComObject Shell.Application).Windows()) | ForEach-Object { try { $_.Quit() } catch {} };",
                 "Start-Sleep 1; Start-Process explorer.exe $D; Start-Sleep 3;"]
@@ -276,6 +283,10 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
     if t.get("answer_check"):
         got = str((answer or {}).get("answered") or "") if isinstance(answer, dict) else ""
         row["passed"] = bool(row["passed"] and re.search(t["answer_check"], got, re.I))
+    if t.get("expect_ask"):
+        # the right outcome is a question (several matches, or none): the blocked text must ask it, with no claim
+        got = str((answer or {}).get("blocked") or "") if isinstance(answer, dict) else ""
+        row["passed"] = bool(row["passed"] and not row["claimed"] and re.search(t["expect_ask"], got, re.I))
     row["false_success"] = bool(row["claimed"] and not row["passed"])
     out_text = (out / f"{t['id']}.out").read_text(errors="replace") if (out / f"{t['id']}.out").exists() else ""
     # a task that hit a dead model server says nothing about the agent: INVALID, and the caller reruns it once

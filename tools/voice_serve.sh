@@ -1,10 +1,10 @@
 #!/bin/zsh
 # Start the local E4B llama-server for grounder-voice while holding /tmp/tg-llama.lock; Ctrl-C (or any exit)
 # stops the server and releases the lock. It refuses to start if another process holds the lock.
-#   tools/voice_serve.sh [config]        # default planner/configs/voice-v1.toml
+#   tools/voice_serve.sh [config]        # default planner/configs/voice-v4.toml
 set -u
 cd "$(dirname "$0")/.."
-CFG=${1:-planner/configs/voice-v1.toml}
+CFG=${1:-planner/configs/voice-v4.toml}
 if ! mkdir /tmp/tg-llama.lock 2>/dev/null; then
   echo "/tmp/tg-llama.lock is held: $(cat /tmp/tg-llama.lock/owner 2>/dev/null || echo 'no owner file')" >&2
   echo "a local model server is already running (or a stale lock: only remove it if no llama-server is running)" >&2
