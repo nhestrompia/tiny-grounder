@@ -649,22 +649,42 @@ HEADING_WORDS = frozenset("definition definitions meaning meanings define define
                           "vocabulary com word pronunciation".split())
 
 
+JOINER = re.compile(r"\s*([:\u2013\u2014])\s*")
+
+
+def flat(text: str) -> str:
+    """Text as compared verbatim: casefolded, every whitespace run (a line wrap too) one space, and a ':' or dash
+    joined to the next word without a space ("companionship:SOCIABLE") the same as with one."""
+    return " ".join(JOINER.sub(r"\1 ", text or "").casefold().split())
+
+
+def page_span(value: str, body: str) -> str:
+    """``value`` as the page text spells it (its own words and joiners, a line wrap read as one space): the answer
+    the finish rule finds verbatim in what was read. ``value`` unchanged when the page has no such span."""
+    toks = re.findall(r"[^\s:\u2013\u2014]+|[:\u2013\u2014]", value or "")
+    if not toks:
+        return value
+    m = re.search(r"\s*".join(re.escape(t) for t in toks), body or "", re.I)
+    return " ".join(m.group(0).split()) if m else value
+
+
 def answer_problem(request: str, value: str, body: str, title: str) -> str:
     """Why ``value`` is not an answer to ``request`` read from the page body ("" when it is one): it must be in the
-    page's own text (not only its title), not a generic word, and of the value type the request asks for."""
+    page's own text (not only its title), not a generic word, and of the value type the request asks for. v8: the
+    value and the text are compared with line wraps and runs of spaces collapsed (an OCR line break inside a quoted
+    definition is not a different text)."""
     v = (value or "").strip()
     if not v:
         return "no answer in the page text"
     if v.casefold() in GENERIC_VALUE:
         return f"{v!r} is not an answer"
-    low = body.casefold()
-    if v.casefold() not in low:
+    low, fv, ft = flat(body), flat(v), flat(title)
+    if fv not in low:
         return "the answer is not in the page text"
-    if title and (v.casefold() in title.casefold() or title.casefold() in v.casefold()) and low.count(v.casefold()) <= 1 \
-            and len(v) > 20:
+    if ft and (fv in ft or ft in fv) and low.count(fv) <= 1 and len(v) > 20:
         return "the answer is only the page's title"
-    page = BROWSER_SUFFIX.sub("", clean_title(title or "")).strip(" .").casefold()
-    if page and (v.strip(" .").casefold() == page or (len(v) > 20 and v.strip(" .").casefold() in page)):
+    page = flat(BROWSER_SUFFIX.sub("", clean_title(title or "")).strip(" ."))
+    if page and (fv.strip(" .") == page or (len(v) > 20 and fv.strip(" .") in page)):
         # v6: the tab's own title, however often the page repeats it ("WORD Definition & Meaning - Site")
         return "the answer is only the page's title"
     if DEFINE_ASK.search(request):
@@ -1183,7 +1203,9 @@ class VoiceSession(SkillsSession):
                 'Reply {"answer": "<value>"} or {"answer": ""} if the text does not answer it.')
         try:
             data = await asyncio.to_thread(self._ask_json, "You read answers off the screen; you never guess.", user, schema)
-        except (ProviderError, ValueError, json.JSONDecodeError):
+        except (ProviderError, ValueError, json.JSONDecodeError) as exc:
+            # v8: a failed read is traced (no prompt cache sits in front of _ask_json: every call reaches the server)
+            self.trace.write("voice_model_error", where="model_answer", error=f"{type(exc).__name__}: {exc}"[:300])
             return ""
         return str(data.get("answer") or "").strip()
 
@@ -2583,10 +2605,16 @@ class VoiceSession(SkillsSession):
             # pixels too, then the same extraction and checks on that text
             seen = await self.ocr_text()
             if seen:
-                body = body + "\n" + seen
-                value2, problem2, path2 = await self.answer_from(kind, body, title, step)
+                # v8: the OCR text alone first (what the user sees; after a long tree text it fell past the model's
+                # 120-line window), then OCR and tree text together. The value must be in the text it was read from
+                value2, problem2, path2 = await self.answer_from(kind, seen, title, step)
+                read_from = seen
+                if problem2:
+                    self.trace.write("voice_read_ocr_widen", problem=problem2[:120])
+                    read_from = seen + "\n" + body
+                    value2, problem2, path2 = await self.answer_from(kind, read_from, title, step)
                 if not problem2:
-                    value, problem, path = value2, problem2, path2 + "+ocr"
+                    value, problem, path, body = value2, problem2, path2 + "+ocr", read_from
         rep.path = path
         if not problem:
             rep.ok = rep.verified = True
@@ -2662,6 +2690,8 @@ class VoiceSession(SkillsSession):
                                                                      "translation", "question") else kind, body)
             path = "model_read"
         problem = answer_problem(self.request, value, body, title)
+        if not problem:
+            value = page_span(value, body)  # v8: the page's own spelling across a line wrap ("companionship:SOCIABLE")
         asked, _ = ask_pattern(self.request)
         if not problem and value and asked is not None and asked is not TEMP and not asked.search(value):
             # the question asks a typed value (a length, a price): an answer of another type is not one
@@ -2684,9 +2714,15 @@ class VoiceSession(SkillsSession):
         if got is None or not got.ok:
             return ""
         lines = got.data.get("lines") if isinstance(got.data, dict) else None
-        if isinstance(lines, list):  # macOS: the lines as records
+        if isinstance(lines, list) and any(isinstance(ln, dict) for ln in lines):  # macOS: the lines as records
             return "\n".join(str(ln.get("text") or "") for ln in lines if isinstance(ln, dict) and ln.get("text"))
-        return "\n".join(m.group(1) for m in re.finditer(r'(?m)^"(.*)" @[\d.,-]+', got.text or ""))  # Windows: text lines
+        if isinstance(lines, list):
+            # v8, Windows: the receipt parser turns the text block into a list of '"text" @x,y' strings (before, this
+            # read none of them: no Windows read ever saw its OCR text)
+            text = "\n".join(str(ln) for ln in lines if isinstance(ln, str))
+        else:
+            text = got.text or ""
+        return "\n".join(m.group(1) for m in re.finditer(r'(?m)^"(.*)" @[\d.,-]+', text))  # Windows: text lines
 
     # -- desktop steps
 
