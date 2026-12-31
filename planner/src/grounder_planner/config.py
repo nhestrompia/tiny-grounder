@@ -96,6 +96,7 @@ class PlannerConfig:
     voice_learn: bool = False  # voice mode: learned recipes (never in benchmark configs)
     voice_planner_fallback: bool = True  # voice mode: the skills planner takes over an unfinished request
     voice_splitter: str = "json"  # voice mode: "json" (E2B json_schema split) or "grammar" (slot-form GBNF splitter)
+    voice_split_format: str = "json"  # the grammar splitter's output: "json" ({"steps": [...]}) or "kv" (one type|key=value line per step, v6)
     voice_speculate: bool = False  # voice mode (v6): a rules-first open of a named app or address runs while the split decodes
     cua_family: str = ""  # mage | fara | scalecua | holo (prompt and action format)
     cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs

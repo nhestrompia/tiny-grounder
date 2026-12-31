@@ -61,6 +61,7 @@ class VoiceSettings:
     learn: bool = False  # learned recipes (assistant/memory.py); always off in benchmark configs
     planner_fallback: bool = True  # hand an unfinished request to the E2B skills planner
     splitter: str = "json"  # "json": the E2B json_schema split; "grammar": the slot-form splitter under a GBNF grammar (split.py)
+    split_format: str = "json"  # the grammar splitter's output form: "json" or "kv" (split.py, v6)
     pick_threshold: float = 0.8
     slots: int = 1  # llama-server slots: with 3, the split, the re-plans and the picks/answers each keep their own cache
     speculate: bool = False  # v6: a rules-first open (a named app, an address) runs while the split decodes
@@ -906,7 +907,7 @@ class VoiceSession(SkillsSession):
                          cached_tokens=getattr(u, "cached_tokens", 0), generated_tokens=u.generated_tokens)
         return json.loads(turn.content)
 
-    def _ask_grammar(self, msgs: list[dict[str, str]], grammar: str, slot: int = 0) -> Any:
+    def _ask_grammar(self, msgs: list[dict[str, str]], grammar: str, slot: int = 0, parse: Any = None) -> Any:
         turn = self._chat(msgs, slot, grammar=grammar)
         self.model_calls += 1
         assert self.result is not None
@@ -919,7 +920,7 @@ class VoiceSession(SkillsSession):
         self.trace.write("voice_model", system="split (grammar)", user=msgs[-1]["content"][:3000], content=turn.content,
                          prefill_ms=u.prefill_ms, decode_ms=u.decode_ms, prompt_tokens=u.prompt_tokens,
                          cached_tokens=getattr(u, "cached_tokens", 0), generated_tokens=u.generated_tokens)
-        return json.loads(turn.content)
+        return (parse or json.loads)(turn.content)
 
     async def grammar_split(self, request: str) -> tuple[list[Step], str]:
         """One constrained call (split.py): (steps, "") or ([], why) when the model abstains, its output is invalid or
@@ -928,7 +929,11 @@ class VoiceSession(SkillsSession):
 
         platform = "windows" if self.platform_key() == "windows" else "macos"
         try:
-            data = await asyncio.to_thread(self._ask_grammar, split.messages(request, platform), split.GRAMMAR)
+            if self.settings.split_format == "kv":  # v6: one line per step, about half the tokens
+                data = await asyncio.to_thread(self._ask_grammar, split.messages_kv(request, platform), split.GRAMMAR_KV,
+                                               0, split.parse_kv)
+            else:
+                data = await asyncio.to_thread(self._ask_grammar, split.messages(request, platform), split.GRAMMAR)
         except (ProviderError, ValueError, json.JSONDecodeError) as exc:
             self.trace.write("voice_split_error", error=str(exc))
             return [], f"the splitter failed: {exc}"
@@ -1847,10 +1852,6 @@ class VoiceSession(SkillsSession):
     # -- open: an app or an address
 
     async def do_open(self, step: Step, rep: StepReport) -> None:
-        if step.args.get("warm"):
-            # v6: the browser brought forward while the split decodes (its window by surface, never a new one)
-            rep.path, rep.ok = "warm", await self.to_browser()
-            return
         if step.args.get("url") or step.args.get("address"):
             await self.open_address(step, rep)
             return
@@ -1955,16 +1956,6 @@ class VoiceSession(SkillsSession):
     async def read_address(self) -> str:
         """Where the browser is: the address field's own text, read back (one act). "" when it can't be read or holds
         no address (Safari shows a search's words there)."""
-        if self.platform_key() == "macos" and self.target_shell() is not None and self.browser_app() == "Safari":
-            # v6: Safari's own scripting (one shell call, ~0.2 s) instead of a focus + Escape act, which re-walks a
-            # heavy page (2-5 s); the field's act below stays the fallback when the shell can't answer
-            from .shell import mac_browser_url
-
-            got = await self.shell_readback(mac_browser_url(), "browser address")
-            if got is not None and "URL" in got:
-                value = str(got["URL"]).strip()
-                if value:
-                    return value if is_address(value) else ""
         cached = getattr(self, "addr_ref", None)
         for ref in ([cached] if cached else []) + [None]:
             ref = ref or await self.find_address_ref()
@@ -4096,13 +4087,13 @@ class VoiceSession(SkillsSession):
                     # the split needs only the request: it runs while the first snapshot is taken
                     split_task = asyncio.create_task(self.grammar_split(self.request))
                     first = site_by_search(self.request, list(rules[0]))[0] if rules is not None and rules[0] else None
-                    if first is not None and self.settings.speculate and speculative_open(first, self.request):
-                        # v6: the rules' first step opens a named app or an address (nothing is written): it runs while
-                        # the split decodes, and counts only when the split's own first step is the same step. An
-                        # address only brings the browser to the front: the rules' address differs from the split's
-                        # one time in three, and a navigation can't be taken back once it runs
-                        if first.args.get("url") or first.args.get("address"):
-                            first = Step("open", {"app": self.browser_app(), "warm": True}, source="warm")
+                    if first is not None and self.settings.speculate and speculative_open(first, self.request) \
+                            and not (first.args.get("url") or first.args.get("address")):
+                        # v6: the rules' first step opens an app the request names (nothing is written): it runs while
+                        # the split decodes, and counts only when the split's own first step is the same step. Never an
+                        # address: the rules' address differs from the split's one time in three and a navigation
+                        # can't be taken back; bringing the browser forward early saved nothing (the step does it, and
+                        # on macOS an open by name re-walks the page in front: 2-9 s on a long one)
                         spec = (first, None, self.spec_state())
                         spec = (first, asyncio.create_task(self.run_step(first, record=False)), spec[2])
             no_look = lambda st: self.settings.speculate and (speculative_open(st, self.request) or self.screenless(st))

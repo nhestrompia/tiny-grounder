@@ -39,9 +39,13 @@ def pilot_schema(pilot: Path) -> Any:
 TIMINGS: list[dict[str, float]] = []
 
 
+FORMAT = "json"  # --format kv: the v6 line form (split.messages_kv / GRAMMAR_KV / parse_kv)
+
+
 def ask(url: str, msgs: list[dict[str, str]]) -> tuple[str, float]:
     body = {"messages": msgs, "temperature": 0.0, "top_k": 1, "seed": 0, "max_tokens": 300, "cache_prompt": True,
-            "chat_template_kwargs": {"enable_thinking": False}, "grammar": split.GRAMMAR}
+            "chat_template_kwargs": {"enable_thinking": False},
+            "grammar": split.GRAMMAR_KV if FORMAT == "kv" else split.GRAMMAR}
     req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.perf_counter()
@@ -67,6 +71,8 @@ def main(argv: list[str]) -> int:
     pilot = Path(argv[1]).resolve()
     url = argv[argv.index("--url") + 1] if "--url" in argv else "http://127.0.0.1:8091"
     sets = (argv[argv.index("--sets") + 1] if "--sets" in argv else "A,C,C_haiku").split(",")
+    global FORMAT
+    FORMAT = argv[argv.index("--format") + 1] if "--format" in argv else "json"
     sch = pilot_schema(pilot)
     data, base = pilot / "runs/step-split-pilot/data", pilot / "runs/step-split-pilot/results"
     out_dir = ROOT / (argv[argv.index("--out") + 1] if "--out" in argv else "runs/voice/split-eval")
@@ -80,11 +86,11 @@ def main(argv: list[str]) -> int:
         res, loc_ok, loc_n = [], 0, 0
         for r in rows:
             try:
-                raw, dt = ask(url, split.messages(r["request"], r["platform"]))
-                obj = json.loads(raw)
+                raw, dt = ask(url, (split.messages_kv if FORMAT == "kv" else split.messages)(r["request"], r["platform"]))
+                obj = split.parse_kv(raw) if FORMAT == "kv" else json.loads(raw)
                 ok = split.validate(obj) is None
                 pred = obj["steps"] if ok else None
-            except (OSError, json.JSONDecodeError, KeyError) as exc:
+            except (OSError, ValueError, KeyError) as exc:
                 raw, dt, ok, pred = f"error: {exc}", float("nan"), False, None
             c = sch.compare(r["gold"], without_location(pred) if pred else None) if ok else {"exact": False}
             abstain = ok and not pred

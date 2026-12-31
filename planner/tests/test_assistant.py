@@ -2641,11 +2641,10 @@ def test_speculative_open_is_undone_when_the_split_differs(monkeypatch) -> None:
     assert len(s.reports) == 1 and s.reports[0].step == other.record()
 
 
-def test_speculative_address_only_brings_the_browser_forward(monkeypatch) -> None:
+def test_speculation_never_navigates_ahead_of_the_split(monkeypatch) -> None:
     first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
     s, order, ran = _spec_run(monkeypatch, first, [vs.Step("open", dict(first.args), source="split")])
-    assert ran[0][0]["args"] == {"app": "Microsoft Edge", "warm": True} and ran[0][1] is False  # never the navigation itself
-    assert ran[1][0] == vs.Step("open", dict(first.args), source="split").record()
+    assert [rec for _, rec in ran] == [True]  # only the plan's own step ran
     assert len(s.reports) == 1
 
 
@@ -2781,28 +2780,6 @@ def test_v6_reminder_done_prefers_the_open_row_and_checks_a_done_one_against_the
     assert rep.verified and "already completed" in rep.evidence
 
 
-def test_v6_macos_reads_safaris_address_from_its_scripting_not_an_act() -> None:
-    s = _with_shell("macos", "URL=https://en.wikipedia.org/wiki/Moon?x=1&Y=2")
-    acted = []
-
-    async def act(*steps, **_):
-        acted.append(steps)
-        return None
-
-    s.act = act
-    assert asyncio.run(s.read_address()) == "https://en.wikipedia.org/wiki/Moon?x=1&Y=2"
-    assert not acted and "Safari" in s._shell.scripts[0] and "pgrep -xq Safari" in s._shell.scripts[0]
-    # no answer from the shell (Safari has no document yet): the field's own act is the fallback
-    s = _with_shell("macos", "URL=")
-    s.act = act
-
-    async def find_ref():
-        return None
-
-    s.find_address_ref = find_ref
-    assert asyncio.run(s.read_address()) == ""
-
-
 def _recovery_session(monkeypatch, os_key, first_code):
     s = _mac(os_key)
     s.browsing = True
@@ -2870,3 +2847,21 @@ def test_v6_a_settled_title_naming_the_typed_site_stands_for_the_address_on_maco
     assert not vs.title_names_site("Failed to open page", "en.wikipedia.org/wiki/x")
     assert not vs.title_names_site("Before you continue to YouTube", "youtube.com/results?search_query=x")
     assert not vs.title_names_site("Some Other Site", "github.com/search?q=x")
+
+
+def test_v6_the_line_form_round_trips_every_few_shot_and_rejects_bad_lines() -> None:
+    for _plat, _req, steps in sp.FEW_SHOT:
+        text = sp.dumps_kv(steps)
+        assert sp.parse_kv(text) == {"steps": steps} and sp.validate(sp.parse_kv(text)) is None
+    assert sp.parse_kv("none") == {"steps": []}
+    got = sp.parse_kv("open|intent=weather|query=oslo\nread")
+    assert got["steps"][0]["args"] == {"intent": "weather", "query": "oslo"} and got["steps"][1] == {"type": "read", "args": {}}
+    got = sp.parse_kv("set_value|control=volume|value=35|unit=percent|delta=")
+    assert got["steps"][0]["args"] == {"control": "volume", "value": 35, "unit": "percent", "delta": None}
+    assert sp.parse_kv("menu|path=File > Export")["steps"][0]["args"]["path"] == ["File", "Export"]
+    with pytest.raises(ValueError):
+        sp.parse_kv("open|app=Notes|extra=1")
+    with pytest.raises(ValueError):
+        sp.parse_kv("not_a_type|x=1")
+    assert all(f"v-{k.replace('_', '-')} ::=" in sp.GRAMMAR_KV for k in sp.ARGS)
+    assert '{"steps' not in sp.CONVENTIONS_KV

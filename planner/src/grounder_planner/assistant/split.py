@@ -212,6 +212,121 @@ def messages(request: str, platform: str) -> list[dict[str, str]]:
     return msgs + [{"role": "user", "content": user_turn(platform, request)}]
 
 
+# --------------------------------------------------------------------------- v6: the compact line form
+
+# The same slot form, one line per step: ``type|key=value|key=value`` (every key, in ARGS order; empty = null),
+# ``none`` to abstain. About half the generated tokens of the JSON form (median 12 vs 22 on the pilot sets' outputs),
+# so the split decodes in about half the time; ``parse_kv`` turns it back into {"steps": [...]} for ``validate``.
+
+def _kv_value_rule(spec: dict[str, Any]) -> str:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    nullable = "null" in types
+    if "enum" in spec:
+        alt = "(" + " | ".join(_lit(str(v)) for v in spec["enum"] if v is not None) + ")"
+    elif "boolean" in types:
+        alt = "kvbool"
+    elif types in (["number", "null"], ["number"]):
+        alt = "num"
+    else:
+        alt = "kvstr"  # strings, a string-or-number value, a menu path (items joined by " > ")
+    return f"{alt}?" if nullable else alt
+
+
+def gbnf_kv(max_steps: int = MAX_STEPS) -> str:
+    lines = [f'root ::= "none" | step ("\\n" step){{0,{max_steps - 1}}}',
+             "step ::= " + " | ".join(f"v-{k.replace('_', '-')}" for k in ARGS)]
+    for k, args in ARGS.items():
+        typ = "open" if k == "open_web" else k
+        parts = [_lit(typ)]
+        for a, spec in args.items():
+            parts.append(_lit(f"|{a}="))
+            parts.append(_kv_value_rule(spec))
+        lines.append(f"v-{k.replace('_', '-')} ::= " + " ".join(parts))
+    lines += ['kvstr ::= [^|\\n] [^|\\n]{0,79}', 'kvbool ::= "true" | "false"',
+              'num ::= "-"? [0-9]{1,6} ("." [0-9]{1,3})?']
+    return "\n".join(lines) + "\n"
+
+
+GRAMMAR_KV = gbnf_kv()
+
+
+def _kv_text(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    if isinstance(v, list):
+        return " > ".join(str(x) for x in v)
+    return str(v)
+
+
+def dumps_kv(steps: list[dict[str, Any]]) -> str:
+    if not steps:
+        return "none"
+    return "\n".join("|".join([st["type"], *(f"{a}={_kv_text(v)}" for a, v in st["args"].items())]) for st in steps)
+
+
+def _kv_parse_value(text: str, spec: dict[str, Any]) -> Any:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    t = text.strip()
+    if t == "":
+        return None
+    if "array" in types:
+        return [x.strip() for x in t.split(">") if x.strip()]
+    if "boolean" in types:
+        return t == "true"
+    if "number" in types and re.fullmatch(r"-?\d+(?:\.\d+)?", t):
+        n = float(t)
+        return int(n) if n.is_integer() else n
+    return t
+
+
+def parse_kv(text: str) -> dict[str, Any]:
+    """The line form back as {"steps": [...]} (keys in ARGS order). Raises ValueError on a line it can't read."""
+    out: list[dict[str, Any]] = []
+    body = (text or "").strip()
+    if body == "none":
+        return {"steps": []}
+    for line in body.splitlines():
+        if not line.strip():
+            continue
+        typ, *fields = line.strip().split("|")
+        got: dict[str, str] = {}
+        for f in fields:
+            if "=" not in f:
+                raise ValueError(f"no key in {f!r}")
+            k, v = f.split("=", 1)
+            got[k.strip()] = v
+        kind = "open_web" if typ == "open" and "intent" in got else typ
+        if kind not in ARGS or set(got) != set(ARGS[kind]):
+            raise ValueError(f"bad keys for {typ}: {sorted(got)}")
+        out.append({"type": typ, "args": {a: _kv_parse_value(got[a], spec) for a, spec in ARGS[kind].items()}})
+    return {"steps": out}
+
+
+_KV_HEAD_JSON = ('You turn one spoken computer request into a JSON list of typed steps for a desktop agent.\n'
+                 'Reply only with {"steps": [...]}; each step is {"type": ..., "args": {...}} with every arg key present (null when unused).\n'
+                 'If the request is not something these steps can do, reply {"steps": []}. Also reply {"steps": []} when')
+_KV_HEAD = ('You turn one spoken computer request into typed steps for a desktop agent.\n'
+            'Reply only with one line per step: type|key=value|key=value, every arg key present in the order listed (empty after = when unused).\n'
+            'If the request is not something these steps can do, reply none. Also reply none when')
+assert _KV_HEAD_JSON in CONVENTIONS
+CONVENTIONS_KV = (CONVENTIONS.replace(_KV_HEAD_JSON, _KV_HEAD)
+                  .replace('{"type":"read","args":{}}', "read")
+                  .replace('{"type":"click","args":{"target":"first result"}}', "click|target=first result"))
+
+
+def messages_kv(request: str, platform: str) -> list[dict[str, str]]:
+    msgs = [{"role": "system", "content": CONVENTIONS_KV}]
+    for plat, req, steps in FEW_SHOT:
+        msgs += [{"role": "user", "content": user_turn(plat, req)}, {"role": "assistant", "content": dumps_kv(steps)}]
+    return msgs + [{"role": "user", "content": user_turn(platform, request)}]
+
+
 # --------------------------------------------------------------------------- validation
 
 def _check(value: Any, spec: dict[str, Any]) -> bool:
@@ -605,4 +720,4 @@ def slot_of(step: Step) -> dict[str, Any]:
     return {"type": kind, "args": args}
 
 
-__all__ = ["FAST_SHAPES", "complete_web", "is_question", "RECOVERY", "recovery_messages", "shape", "slot_of", "ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "messages", "to_steps", "validate", "web_steps"]
+__all__ = ["FAST_SHAPES", "complete_web", "is_question", "RECOVERY", "recovery_messages", "shape", "slot_of", "ARGS", "GRAMMAR", "CONVENTIONS", "FEW_SHOT", "SplitRefused", "gbnf", "gbnf_kv", "GRAMMAR_KV", "messages", "messages_kv", "parse_kv", "dumps_kv", "to_steps", "validate", "web_steps"]

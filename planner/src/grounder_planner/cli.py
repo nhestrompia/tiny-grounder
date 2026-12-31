@@ -130,7 +130,7 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig, client: Any = No
                                        settings=VoiceSettings(strict=cfg.planner.voice_strict or bool(getattr(args, "no_address_bar", False)),
                                                               learn=cfg.planner.voice_learn,
                                                               planner_fallback=cfg.planner.voice_planner_fallback,
-                                                              splitter=cfg.planner.voice_splitter,
+                                                              splitter=cfg.planner.voice_splitter, split_format=cfg.planner.voice_split_format,
                                                               slots=cfg.runtime.slots,
                                                               speculate=cfg.planner.voice_speculate))
             elif arm == "skills":
