@@ -118,6 +118,8 @@ ASSISTANT_QUESTION = re.compile(
     r"^(?:what's|what\s+is|whats|how's|how\s+is|how\s+much|how\s+many|what\s+time|when\s+is|where\s+is|who\s+is|"
     r"what\s+does|what\s+are|is\s+it\s+going\s+to|will\s+it|how\s+do\s+you\s+say|how\s+far|how\s+long)\b")
 EXCLAIM = re.compile(r"^(?:what\s+a|what\s+an|how\s+about|how\s+come|how\s+crazy|how\s+cool|who\s+knows|what\s+if)\b")
+BROADCAST = re.compile(r"\b(?:we|we'll|we're|we've|our|us|today|tonight|this week|the show|this show|episode|listeners|"
+                       r"viewers|folks|everyone|everybody|you guys|you all|the break|sponsor|mentioned)\b")
 SPECIFIC_INTENTS = {"weather", "time", "convert", "currency", "define", "translate", "price", "stock", "crypto",
                     "directions", "news", "music", "video", "sports", "score", "recipe"}
 
@@ -325,6 +327,9 @@ class TurnClassifier:
             ok, steps, why = looks_like_request(raw, self.platform)
             if not ok and why != "unparsed" and not REQUEST_FRAME.search(_norm(raw)):
                 return Verdict("other", "", "e4b", f"model said request, but {why}")
+            if BROADCAST.search(_norm(raw)) and not REQUEST_FRAME.search(_norm(raw)):
+                # an instruction to this computer is about the user ("me", "my"), not "we"/"our"/"the show"
+                return Verdict("other", "", "e4b", "model said request, but it talks like a broadcast")
             return Verdict("request", clean(raw), "e4b", "model", steps=steps)
         if kind == "request" and acting:
             kind = "correction"

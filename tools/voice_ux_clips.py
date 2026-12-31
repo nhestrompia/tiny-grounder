@@ -194,7 +194,7 @@ def room(x, rng, level: float = -55.0):
     return x + at_db(pink(len(x), rng), level)
 
 
-def make(out: Path) -> dict[str, int]:
+def make(out: Path, only: str = "") -> dict[str, int]:
     import numpy as np
 
     rng = np.random.default_rng(7)
@@ -261,6 +261,26 @@ def make(out: Path) -> dict[str, int]:
     write(d / "bg10min.wav", x)
     (d / "manifest.json").write_text(json.dumps([{"file": "bg10min.wav", "seconds": len(x) / RATE, "sentences": k}], indent=1))
     counts["background_sentences"] = k
+    # the same talk with 2.4-3.0 s between sentences: every sentence is its own turn (a harder test of the filter)
+    if not (out / "background_spaced" / "bg10min_spaced.wav").exists() or "--all" in sys.argv:
+        segs, total, k = [sil(1.0)], 1.0, 0
+        while total < 600.0:
+            if k % len(order) == 0:
+                pick.shuffle(order)
+            text = BACKGROUND[order[k % len(order)]]
+            voice = VOICES[pick.randrange(len(VOICES))]
+            sp = say(text, voice, rate_wpm=pick.choice([None, 170, 200, 220]))
+            gap = sil(pick.uniform(2.4, 3.0))
+            segs += [sp * pick.uniform(0.5, 1.0), gap]
+            total += (len(sp) + len(gap)) / RATE
+            k += 1
+        x = np.concatenate(segs)[: 600 * RATE]
+        t = np.arange(len(x)) / RATE
+        x = x + at_db(pink(len(x), rng), -38.0) + (0.004 * np.sin(2 * np.pi * 60 * t)).astype(np.float32)
+        (out / "background_spaced").mkdir(parents=True, exist_ok=True)
+        write(out / "background_spaced" / "bg10min_spaced.wav", x)
+        (out / "background_spaced" / "manifest.json").write_text(json.dumps([{"file": "bg10min_spaced.wav", "seconds": len(x) / RATE, "sentences": k}], indent=1))
+        counts["background_spaced_sentences"] = k
     # interrupts
     d = out / "interrupt"
     d.mkdir(parents=True, exist_ok=True)

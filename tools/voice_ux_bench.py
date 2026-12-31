@@ -136,10 +136,11 @@ async def run_pause(shared: Shared, clips: Path) -> dict:
             "commit_p50_ms": pct(lat, 0.5), "commit_p90_ms": pct(lat, 0.9), "rows": rows}
 
 
-async def run_background(shared: Shared, clips: Path) -> dict:
-    m = load_manifest(clips / "background")[0]
+async def run_background(shared: Shared, clips: Path, name: str = "background") -> dict:
+    m = load_manifest(clips / name)[0]
     t = time.perf_counter()
-    lis, _ = await stream(shared, clips / "background" / m["file"], False)
+    calls0 = shared.classifier.model_calls
+    lis, _ = await stream(shared, clips / name / m["file"], False)
     kinds: dict[str, int] = {}
     for e in lis.history:
         kinds[e.kind] = kinds.get(e.kind, 0) + 1
@@ -147,8 +148,8 @@ async def run_background(shared: Shared, clips: Path) -> dict:
                if e.kind in ("request", "answer")]
     ignored = [{"heard": e.data.get("heard", ""), "reason": e.data.get("reason"), "source": e.data.get("source")}
                for e in lis.history if e.kind == "ignored"]
-    return {"set": "background", "seconds": m["seconds"], "sentences": m["sentences"], "events": kinds,
-            "work_started": len(started), "started": started, "model_calls": shared.classifier.model_calls,
+    return {"set": name, "seconds": m["seconds"], "sentences": m["sentences"], "events": kinds,
+            "work_started": len(started), "started": started, "model_calls": shared.classifier.model_calls - calls0,
             "wall_s": round(time.perf_counter() - t, 1), "ignored_sample": ignored[:200]}
 
 
@@ -231,9 +232,10 @@ async def amain(args: argparse.Namespace) -> dict:
     shared = Shared(not args.no_model)
     shared.no_text = args.no_text_check
     out: dict = {"model": shared.provider is not None}
-    sets = ["complete", "pause", "interrupt", "background"] if args.set == "all" else [args.set]
+    sets = ["complete", "pause", "interrupt", "background", "background_spaced"] if args.set == "all" else args.set.split(",")
     for s in sets:
-        fn = {"complete": run_complete, "pause": run_pause, "background": run_background, "interrupt": run_interrupt}[s]
+        fn = {"complete": run_complete, "pause": run_pause, "background": run_background, "interrupt": run_interrupt,
+              "background_spaced": lambda sh, c: run_background(sh, c, "background_spaced")}[s]
         out[s] = await fn(shared, clips)
         print(json.dumps({k: v for k, v in out[s].items() if k not in ("rows", "ignored_sample", "started")}), flush=True)
     return out
@@ -241,7 +243,7 @@ async def amain(args: argparse.Namespace) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("set", choices=("complete", "pause", "background", "interrupt", "ram", "all"))
+    p.add_argument("set", help="complete | pause | background | background_spaced | interrupt | ram | all (comma list ok)")
     p.add_argument("--clips", default=str(REPO / "runs" / "voice-ux" / "clips"))
     p.add_argument("--out", default="")
     p.add_argument("--no-model", action="store_true")

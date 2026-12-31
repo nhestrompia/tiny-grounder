@@ -1,6 +1,7 @@
 """grounder-voice: a fully local voice computer agent on tiny-grounder.
 
     grounder-voice --target win-vm              # push-to-talk: Enter, speak, Enter
+    grounder-voice --listen --target mac-vm     # hands-free: just talk; talk over it to interrupt (assistant/listen.py)
     grounder-voice --typed --target mac-vm      # type requests instead
     grounder-voice --once "what's the weather in Rome" --target win-vm
     grounder-voice recipes list|show ID|delete ID|clear
@@ -306,12 +307,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--log", default=str(STATE_DIR / "sessions.jsonl"))
     p.add_argument("--fresh-session", action="store_true",
                    help="a new MCP session (relay, VM lock) per request instead of one for the whole run")
+    p.add_argument("--listen", action="store_true",
+                   help="hands-free: one listening session, no key per turn; talk over the agent to interrupt it")
+    p.add_argument("--asr", default="", help="--listen: the recognizer backend (default parakeet; GROUNDER_VOICE_ASR)")
+    p.add_argument("--interrupt-delay", type=float, default=1.5,
+                   help="--listen --audio: seconds after a request starts before the next clip plays (an interrupt)")
+    p.add_argument("--no-earcons", action="store_true", help="--listen: no heard-you / got-it tones")
+    p.add_argument("--no-model-turns", action="store_true", help="--listen: rules only for turn kinds (no E4B call)")
     args = p.parse_args(argv)
     if args.desktop_model:
         args.config = str(PLANNER_DIR / "configs" / f"{args.desktop_model}.toml") if not args.desktop_model.endswith(".toml") else args.desktop_model
     log = Path(args.log)
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
+        if args.listen and not (args.typed or args.once):
+            from .listen import listen_session
+
+            return asyncio.run(listen_session(args, log))
         return asyncio.run(session(args, log))
     except KeyboardInterrupt:
         return 0

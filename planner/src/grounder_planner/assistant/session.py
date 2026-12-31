@@ -4308,7 +4308,13 @@ class VoiceSession(SkillsSession):
                 else:
                     self.spec_restore(spec[2])  # another plan: what the early step found is not its evidence
                     self.trace.write("voice_speculative", kept=False, seconds=spec_rep.seconds)
-            while plan:
+            while True:
+                got = await self.interrupt_point(plan, done, result)  # voice-ux: pause / stop / re-plan between steps
+                if isinstance(got, SessionResult):
+                    return got
+                plan = got
+                if not plan:
+                    break
                 step = plan.pop(0)
                 if time.monotonic() - self.started > self.limits.max_wall_seconds * 0.6:
                     return await self.hand_over(result, "out of time for the plan")
@@ -4362,6 +4368,14 @@ class VoiceSession(SkillsSession):
                             "plan_source": self.plan_source, "replans": self.replans,
                             "steps": [asdict(r) for r in self.reports]}  # type: ignore[attr-defined]
             self.trace.write("voice_end", **result.voice)  # type: ignore[attr-defined]
+
+    async def interrupt_point(self, plan: list[Step], done: list[Any], result: SessionResult) -> Any:
+        """voice-ux: the listener's pause point (assistant/interrupts.py). No hook (benchmarks, typed): the plan as is.
+        Returns the plan to go on with, or a finished SessionResult (stopped, or a question)."""
+        from .interrupts import INTERRUPT_HOOK
+
+        hook = INTERRUPT_HOOK.get()
+        return plan if hook is None else await hook(self, plan, done, result)
 
     def learn(self, steps: list[Step], verified: bool) -> None:
         """Request memory: a done-verified plan that needed the model (a split or a pick) is kept as a recipe; a recipe

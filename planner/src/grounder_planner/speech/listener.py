@@ -140,6 +140,66 @@ class ArraySource(AudioSource):
         self._stop.set()
 
 
+class StreamSource(AudioSource):
+    """A real-time stream of silence into which clips are queued (``enqueue``): the CLI's ``--listen --audio`` mode
+    and the VM checks play a request, then an interrupt while the agent acts, exactly as a speaker would."""
+
+    def __init__(self, chunk: int = FRAME, clock: Callable[[], float] = time.perf_counter) -> None:
+        self.chunk = chunk
+        self.clock = clock
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._pending: list[Any] = []
+        self.pushed = 0
+        self.clip_starts: list[tuple[int, float]] = []  # (sample index where a queued clip began, clock time)
+
+    def enqueue(self, samples: Any) -> None:
+        import numpy as np
+
+        with self._lock:
+            self._pending.append(np.asarray(samples, dtype=np.float32))
+
+    @property
+    def idle(self) -> bool:
+        with self._lock:
+            return not self._pending
+
+    def start(self, push: Callable[[Any], None], done: Callable[[], None]) -> None:
+        import numpy as np
+
+        def run() -> None:
+            self.t0 = self.clock()
+            cur, pos = None, 0
+            silence = np.zeros(self.chunk, dtype=np.float32)
+            while not self._stop.is_set():
+                if cur is None:
+                    with self._lock:
+                        if self._pending:
+                            cur, pos = self._pending.pop(0), 0
+                            self.clip_starts.append((self.pushed, self.clock()))
+                if cur is not None:
+                    piece = cur[pos:pos + self.chunk]
+                    pos += len(piece)
+                    if pos >= len(cur):
+                        cur = None
+                    if len(piece) < self.chunk:
+                        piece = np.concatenate([piece, silence[:self.chunk - len(piece)]])
+                else:
+                    piece = silence
+                due = self.t0 + (self.pushed + len(piece)) / SAMPLE_RATE
+                wait = due - self.clock()
+                if wait > 0:
+                    time.sleep(wait)
+                push(piece)
+                self.pushed += len(piece)
+            done()
+
+        threading.Thread(target=run, name="listener-stream", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
 class MicSource(AudioSource):
     """The default input device at 16 kHz mono (sounddevice). Only the interactive CLI uses it."""
 
@@ -278,8 +338,8 @@ class Listener:
         return self.utt is not None or self.pending_classify > 0
 
     # ------------------------------------------------------------------ events
-    def _emit(self, kind: str, text: str = "", audio_t: float = 0.0, **data: Any) -> ListenEvent:
-        ev = ListenEvent(kind, self.clock(), text, audio_t, data)
+    def _emit(self, event_kind: str, text: str = "", audio_t: float = 0.0, /, **data: Any) -> ListenEvent:
+        ev = ListenEvent(event_kind, self.clock(), text, audio_t, data)
         self.history.append(ev)
         for fn in list(self._callbacks):
             try:
@@ -510,6 +570,9 @@ class Listener:
         def classify() -> None:
             try:
                 self._route(ev, acting, ask_open, request)
+            except Exception as exc:  # a classifier bug must never stop the listener; the turn is dropped, visibly
+                self._emit("ignored", "", ev.audio_t, reason=f"classifier error: {type(exc).__name__}: {exc}"[:300],
+                           heard=ev.text)
             finally:
                 self.pending_classify -= 1
 
@@ -537,6 +600,6 @@ class Listener:
             self.engaged_until = self.clock() + self.cfg.follow_up_s
             self._emit(kind, text, ev.audio_t, verdict=v, **base)
         elif kind == "stop":
-            self._emit("ignored", "", ev.audio_t, reason="stop with nothing running", **base)
+            self._emit("ignored", "", ev.audio_t, **{**base, "reason": "stop with nothing running"})
         else:
-            self._emit("ignored", "", ev.audio_t, reason=data.get("reason", kind), **base)
+            self._emit("ignored", "", ev.audio_t, **{**base, "reason": data.get("reason", kind)})
