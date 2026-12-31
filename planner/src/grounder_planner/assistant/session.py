@@ -637,6 +637,8 @@ MAC_VIEWERS = ((r"(?i)\.(?:aiff?|wav|mp3|m4a|aac|mov|mp4|m4v)$", "QuickTime Play
 
 
 DEFINE_ASK = re.compile(r"(?i)\b(?:meaning|define|definitions?)\b|\bmeans?\s*[?.!]*\s*$|\bdoes\b.*\bmean\b")
+USAGE_NOTE = re.compile(r"(?i)^(?:it\s+|this\s+)?(?:suggests|implies|stresses|emphasizes|applies to|may apply|is applied|"
+                        r"connotes|carries the idea)\b")
 HEADING_WORDS = frozenset("definition definitions meaning meanings define defined synonyms synonym usage examples "
                           "and of the a an in english dictionary merriam webster cambridge oxford collins thesaurus "
                           "vocabulary com word pronunciation".split())
@@ -667,6 +669,10 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
         rest = [w for w in re.findall(r"[a-z']+", v.casefold()) if w not in said and w not in HEADING_WORDS]
         if len(rest) < 2:
             return f"{v!r} is a heading, not the meaning"
+        if USAGE_NOTE.match(v.strip()):
+            # v6: a dictionary's synonym discussion ("... suggests a quick vanishing") compares words; it is not the
+            # word's own definition
+            return f"{v[:60]!r} is a usage note, not the meaning"
     if NUMBER_ASK.search(request) and not re.search(r"\d", v):
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):

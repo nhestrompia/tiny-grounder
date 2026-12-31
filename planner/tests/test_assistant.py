@@ -3002,3 +3002,11 @@ def test_v6_rewalk_after_a_find_uses_the_landed_walks_address_field(monkeypatch)
     s.addr_ref = None
     s.landed_receipt = SimpleNamespace(payload={"controls": [{"ref": "u02:00a", "label": "Address and search bar"}]})
     assert asyncio.run(s.rewalk()) == "walk" and acts[0][0]["ref"] == "u02:00a"
+
+
+def test_v6_a_dictionarys_usage_note_is_not_the_definition() -> None:
+    note, meaning = "suggests a quick vanishing and an airy quality.", "lasting a very short time"
+    body = note + "\n" + meaning
+    req = "give me a quick definition for wistful please"
+    assert "usage note" in vs.answer_problem(req, note, body, "Wistful - Dictionary")
+    assert not vs.answer_problem(req, meaning, body, "Wistful - Dictionary")
