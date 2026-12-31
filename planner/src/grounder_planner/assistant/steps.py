@@ -325,7 +325,8 @@ def web_intent(text: str) -> WebIntent | None:
     if m and t.startswith("turn on") and not re.search(r"\b(?:music|songs?|radio|playlist|podcast|jazz|rock|pop|blues|hip hop|rap|"
                                                        r"classical|country|reggae|metal|lofi|lo-fi|techno|edm|soul|funk|disco)\b", t):
         m = None  # "turn on bluetooth" is a toggle, "turn on some jazz" is media
-    if m and not re.search(r"\b(?:file|song file|local|my music library|from my|the music app|in music|downloads?)\b", t):
+    if m and not re.search(r"\b(?:file|song file|local|my music library|from my|the music app|in music|downloads?|"
+                           r"recording|voice memo|on my desktop)\b", t) and not HERE.search(t):  # v6: a file here is opened
         x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", m.group("x")).strip()
         if x:
             q = x if re.search(r"\b(?:music|song|songs|playlist|album|mix|video|radio|podcast)\b", x) or len(x.split()) > 3 else f"{x} music"
@@ -943,9 +944,10 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
         return [Step("find_file", {"name": _orig(c, name), **({"from": where} if where else {})}, c)]
 
     # open a file: "open the file called poem", "open budget.txt in textedit", "open my report in notepad"
-    if HERE.search(t) and re.match(r"^(?:open|show me|bring up|pull up)\s", t):
-        # "open that packing list in the folder i've got open": the item in the folder in front
-        x = re.sub(r"^(?:open|show me|bring up|pull up)\s+", "", strip_here(t))
+    if HERE.search(t) and re.match(r"^(?:open|show me|bring up|pull up|play|start playing|listen to)\s", t):
+        # "open that packing list in the folder i've got open": the item in the folder in front ("play the doorbell
+        # recording in this folder": its own player opens it)
+        x = re.sub(r"^(?:open|show me|bring up|pull up|play|start playing|listen to)\s+", "", strip_here(t))
         if x and not app_name(x, platform) and not user_folder(x):
             return [Step("open_item", {"item": _item(c, x), "app": None}, c)]
     m = re.match(rf"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+|that\s+|this\s+)?{FILE_NOUN}\s+(?:called|named)\s+(?P<n>.+?)"

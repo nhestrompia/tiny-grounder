@@ -1,6 +1,6 @@
 """Run the voice-v0 desktop dev split (tools/voice_dev_tasks.json) on the VMs, one task per VM lock hold.
 
-    python -m tools.voice_dev run OUT [--platform mac|win] [--config CFG] [--tasks FILE] [--keep-browser] [--only ID ...]
+    python -m tools.voice_dev run OUT [--platform mac|win] [--config CFG] [--tasks FILE[,FILE2]] [--keep-browser] [--only ID ...]
     python -m tools.voice_dev report OUT [OUT2]
 
 Per task: take /tmp/tg-<vm>vm.lock (owner "<label> <date>"), set up its scratch folder (and any app state) in the VM,
@@ -377,9 +377,11 @@ def main(argv: list[str]) -> int:
     plat = argv[argv.index("--platform") + 1] if "--platform" in argv else ""
     only = argv[argv.index("--only") + 1:] if "--only" in argv else []
     config = argv[argv.index("--config") + 1] if "--config" in argv else "planner/configs/voice-v0.toml"
-    file = Path(argv[argv.index("--tasks") + 1]) if "--tasks" in argv else TASKS
-    only = [a for a in only if a not in ("--tasks", str(file), "--keep-browser")]
-    tasks = [t for t in json.loads(file.read_text())["tasks"] if (not plat or t["platform"] == plat) and (not only or t["id"] in only)]
+    spec = argv[argv.index("--tasks") + 1] if "--tasks" in argv else str(TASKS)
+    only = [a for a in only if a not in ("--tasks", spec, "--keep-browser")]
+    # --tasks a.json,b.json: several task files (a sequence can mix their ids)
+    every = [t for f in spec.split(",") for t in json.loads(Path(f).read_text())["tasks"]]
+    tasks = [t for t in every if (not plat or t["platform"] == plat) and (not only or t["id"] in only)]
     global KEEP_BROWSER
     if "--keep-browser" in argv:
         # a sequence: the requests run in the order --only names them, one Edge for all of them

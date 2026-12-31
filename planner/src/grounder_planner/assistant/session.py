@@ -614,6 +614,10 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
     if title and (v.casefold() in title.casefold() or title.casefold() in v.casefold()) and low.count(v.casefold()) <= 1 \
             and len(v) > 20:
         return "the answer is only the page's title"
+    page = BROWSER_SUFFIX.sub("", clean_title(title or "")).strip(" .").casefold()
+    if page and (v.strip(" .").casefold() == page or (len(v) > 20 and v.strip(" .").casefold() in page)):
+        # v6: the tab's own title, however often the page repeats it ("WORD Definition & Meaning - Site")
+        return "the answer is only the page's title"
     if NUMBER_ASK.search(request) and not re.search(r"\d", v):
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
@@ -1275,11 +1279,52 @@ class VoiceSession(SkillsSession):
                     self.ask = self.ask or f"{big}. Should I really go ahead with all of it?"
                     raise MacroStop("too_large")
         receipt = await super().call(tool, args, skill)
+        if not receipt.ok and tool in ("act", "snapshot", "find") and await self.recover_window(receipt) \
+                and (tool != "act" or receipt.error_code == "ambiguous_surface"):
+            # once, the browser in front again: a read, or an act the server refused before running any of it (an
+            # act that failed part-way is not run twice; the step's own checks see the failure)
+            receipt = await super().call(tool, args, skill)
+            self.trace.write("voice_window_recovery_retry", ok=receipt.ok, error_code=receipt.error_code)
         if receipt.ok:
+            if receipt.surface and self.browsing and is_browser_title(clean_title(active_title(receipt))):
+                self.browser_surface = receipt.surface
             for e in elements_of(receipt):
                 if e.get("ref"):
                     self.ref_labels[str(e["ref"])] = elem_label(e)
         return receipt
+
+    RECOVER_CODES = ("ambiguous_surface", "server_error")
+
+    async def recover_window(self, receipt: Receipt) -> bool:
+        """v6: a call refused because no single window is in front (ambiguous_surface) or failed in the server while
+        browsing (a media page's player, a stray dialog or a second window took the foreground): bring the browser's
+        own window to the front by its surface, press Escape (a dialog or flyout closes; a page is unchanged), and let
+        the caller retry once. Windows only, never re-entered, at most twice per request. True when it recovered."""
+        code = receipt.error_code or "server_error"
+        if (code not in self.RECOVER_CODES or not self.browsing or self.platform_key() != "windows"
+                or getattr(self, "_recovering", False) or getattr(self, "recoveries", 0) >= 2):
+            return False
+        self._recovering = True
+        self.recoveries = getattr(self, "recoveries", 0) + 1
+        try:
+            targets = getattr(self, "window_targets", {}) or {}
+            browsers = [(t, sf) for t, sf in targets.items() if is_browser_title(clean_title(t))]
+            surface = getattr(self, "browser_surface", "") or ""
+            if surface not in [sf for _, sf in browsers]:
+                surface = browsers[0][1] if browsers else surface
+            self.trace.write("voice_window_recovery", code=code, surface=surface, browsers=len(browsers))
+            if not surface:
+                return False
+            try:
+                opened = await super().call("open", {"destination": surface}, "voice")
+                if not opened.ok:
+                    return False
+                await super().call("act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}, "voice")
+            except MacroStop:
+                return False
+            return True
+        finally:
+            self._recovering = False
 
     MENU_FILE = re.compile(r"(?i)^(?:compress|copy|duplicate|cut|delete|move to (?:the )?(?:trash|bin|recycle bin))\b")
 
@@ -1827,7 +1872,9 @@ class VoiceSession(SkillsSession):
             self.browser_opened = True
             return True
         w = self.browser_window()
-        if w is None:
+        if w is None and self.platform_key() != "macos":
+            # v6: not on macOS, where a look lists no other app's windows (and walks the front page, 2-6 s in Safari):
+            # the browser is opened by name below
             await self.snap()
             w = self.browser_window()
         if w is None and self.platform_key() == "macos":
@@ -1888,6 +1935,16 @@ class VoiceSession(SkillsSession):
     async def read_address(self) -> str:
         """Where the browser is: the address field's own text, read back (one act). "" when it can't be read or holds
         no address (Safari shows a search's words there)."""
+        if self.platform_key() == "macos" and self.target_shell() is not None and self.browser_app() == "Safari":
+            # v6: Safari's own scripting (one shell call, ~0.2 s) instead of a focus + Escape act, which re-walks a
+            # heavy page (2-5 s); the field's act below stays the fallback when the shell can't answer
+            from .shell import mac_browser_url
+
+            got = await self.shell_readback(mac_browser_url(), "browser address")
+            if got is not None and "URL" in got:
+                value = str(got["URL"]).strip()
+                if value:
+                    return value if is_address(value) else ""
         cached = getattr(self, "addr_ref", None)
         for ref in ([cached] if cached else []) + [None]:
             ref = ref or await self.find_address_ref()
@@ -1970,6 +2027,7 @@ class VoiceSession(SkillsSession):
         # a snapshot's address field (not the typing act's echo of the typed text) is the live address too
         shown = address_value(self._last_receipt)
         self.last_address = self.last_address or (shown if is_address(shown) else "")
+        self.landed_receipt = self._last_receipt  # the landed page's walk: a read right after reads it (do_read)
         return title
 
     async def type_address(self, addr: str, text: str, wait: list[dict[str, Any]] | None = None) -> Receipt | None:
@@ -2328,9 +2386,47 @@ class VoiceSession(SkillsSession):
         type the request asks for (the tree's text, then the window's OCR text); else done-unverified with what was found.
         An answer that only the title shows is not one."""
         kind = step.args.get("question") or ""
-        # Windows: walk the page again (the cached walk dates from the moment the old page left, before this one filled)
-        fresh = await self.rewalk(self.page_budget()) if self.platform_key() == "windows" else None
-        r = await self.dismiss_consent(fresh or await self.refresh(self.page_budget()))
+        # macOS, v6: the landing's own snapshot (taken after the new page's title showed, nothing done since) is the
+        # page; a fresh open + walk of a heavy page costs 2-6 s. Read from it first, and walk again only when it
+        # doesn't hold the answer
+        landed = getattr(self, "landed_receipt", None)
+        reuse = self.platform_key() == "macos" and landed is not None and self._last_receipt is landed
+        if reuse:
+            r = await self.dismiss_consent(landed)
+        else:
+            # Windows: walk the page again (the cached walk dates from the moment the old page left, before this one filled)
+            fresh = await self.rewalk(self.page_budget()) if self.platform_key() == "windows" else None
+            r = await self.dismiss_consent(fresh or await self.refresh(self.page_budget()))
+        value, problem, path, body, title = await self.read_from(r, kind, step)
+        if problem and reuse:
+            self.trace.write("voice_read_rewalk", problem=problem[:120])
+            r = await self.dismiss_consent(await self.refresh(self.page_budget()))
+            value, problem, path, body, title = await self.read_from(r, kind, step)
+        if problem and self.platform != "web" and "ocr" in getattr(self.client, "tools", {}):
+            # the accessibility tree often leaves a page's text out (Safari's web content, canvases): read the window's
+            # pixels too, then the same extraction and checks on that text
+            seen = await self.ocr_text()
+            if seen:
+                body = body + "\n" + seen
+                value2, problem2, path2 = await self.answer_from(kind, body, title, step)
+                if not problem2:
+                    value, problem, path = value2, problem2, path2 + "+ocr"
+        rep.path = path
+        if not problem:
+            rep.ok = rep.verified = True
+            rep.evidence = value
+            self.answer = value
+            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
+        else:
+            # no grounded answer: done, unverified, with what was found (never a made-up answer, never a claim)
+            rep.ok, rep.soft = True, True
+            rep.error = problem
+            rep.evidence = (f"opened {title or 'the page'!r} but couldn't read the answer there ({problem})"
+                            + (f"; the closest text was {value[:80]!r}" if value else ""))
+            self.unverified.append(rep.evidence)
+
+    async def read_from(self, r: Receipt | None, kind: str, step: Step) -> tuple[str, str, str, str, str]:
+        """The answer read from receipt ``r`` and the finds on its page: (value, problem, path, body, title)."""
         title = self.front_title()
         found: list[str] = []
         tables: list[str] = []
@@ -2358,28 +2454,7 @@ class VoiceSession(SkillsSession):
         # the rows and the matches near the asked field and the query's words first: the model reads a bounded prefix
         body = "\n".join(rows + found + [main_text(r)])
         value, problem, path = await self.answer_from(kind, body, title, step)
-        if problem and self.platform != "web" and "ocr" in getattr(self.client, "tools", {}):
-            # the accessibility tree often leaves a page's text out (Safari's web content, canvases): read the window's
-            # pixels too, then the same extraction and checks on that text
-            seen = await self.ocr_text()
-            if seen:
-                body = body + "\n" + seen
-                value2, problem2, path2 = await self.answer_from(kind, body, title, step)
-                if not problem2:
-                    value, problem, path = value2, problem2, path2 + "+ocr"
-        rep.path = path
-        if not problem:
-            rep.ok = rep.verified = True
-            rep.evidence = value
-            self.answer = value
-            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
-        else:
-            # no grounded answer: done, unverified, with what was found (never a made-up answer, never a claim)
-            rep.ok, rep.soft = True, True
-            rep.error = problem
-            rep.evidence = (f"opened {title or 'the page'!r} but couldn't read the answer there ({problem})"
-                            + (f"; the closest text was {value[:80]!r}" if value else ""))
-            self.unverified.append(rep.evidence)
+        return value, problem, path, body, title
 
     async def table_lines(self, collection: str) -> list[str]:
         """A table's rows as lines of their cells ("Max. depth 1,642 m (5,387 ft)"), read with tiny-grounder's rows tool."""
@@ -3606,21 +3681,29 @@ class VoiceSession(SkillsSession):
             return
         item = str(step.args["item"])
         res = await self.front_file_browser()
-        if res.ok:
-            res = await self.skill("find_and_select", {"item": item, "search": None})
-        if not (res.ok and res.verified):
-            self.settle(rep, res, "skill")
-            rep.path = "rule"
-            if not step.args.get("from"):
-                self.ask = f"I couldn't find {item!r} in the folder that's open. Which folder is it in?"
-            return
-        # the item's name as listed (with its extension; a row's label can be another column's text) and its own ref:
-        # the selected element can be the navigation pane's current folder (Explorer), never the item to zip
-        try:
-            got = await self.call("find", {"text": item, "k": 20}, skill="voice")
-        except MacroStop:
-            got = None
-        hits = [e for e in (elements_of(got) if got is not None and got.ok else []) if same_file(elem_label(e), item)]
+
+        async def listed_hits() -> list[dict[str, Any]]:
+            try:
+                got = await self.call("find", {"text": item, "k": 20}, skill="voice")
+            except MacroStop:
+                got = None
+            return [e for e in (elements_of(got) if got is not None and got.ok else []) if same_file(elem_label(e), item)]
+
+        # v6: the item listed in the open folder is selected with its menu in one act below; the skill's select (one
+        # act more) only when it isn't listed there
+        hits = await listed_hits() if res.ok else []
+        if not hits:
+            if res.ok:
+                res = await self.skill("find_and_select", {"item": item, "search": None})
+            if not (res.ok and res.verified):
+                self.settle(rep, res, "skill")
+                rep.path = "rule"
+                if not step.args.get("from"):
+                    self.ask = f"I couldn't find {item!r} in the folder that's open. Which folder is it in?"
+                return
+            # the item's name as listed (with its extension; a row's label can be another column's text) and its own
+            # ref: the selected element can be the navigation pane's current folder (Explorer), never the item to zip
+            hits = await listed_hits()
         listed = [elem_label(e) for e in hits]
         name = min(listed, key=len) if listed else item
         row = next((str(e["ref"]) for e in hits if e.get("ref") and str(e.get("type") or "") != "navigation"
@@ -3656,15 +3739,21 @@ class VoiceSession(SkillsSession):
             rep.error = "the item's menu has no zip command"
             await self.press("ESCAPE")
             return
-        await self.act({"op": "click", "ref": pick["ref"]})
+        clicked = await self.act({"op": "click", "ref": pick["ref"]})
         if windows:
-            await self.nap(POLL_SECONDS * 4)
-            await self.press("RETURN")  # File Explorer names the new .zip in an inline editor: keep its name
+            # File Explorer names the new .zip in an inline editor: Enter keeps its name, once the editor is there
+            # (v6: polled, not a fixed second; Enter on a plain selected row would open it)
+            base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name).casefold()
+            editor = lambda r: any("edit" in str(e.get("role") or "").casefold() and base in
+                                   f"{elem_label(e)} {e.get('value') or ''}".casefold() for e in elements_of(r))
+            await self.poll(editor, POLL_SECONDS * 6, first=clicked, budget=6000)
+            await self.press("RETURN")
         zipped = re.sub(r"(?i)\.zip$", "", name) + ".zip"
         stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name) if not windows and "." in name else name
         wanted = {zipped.casefold(), (stem + ".zip").casefold()}
-        for look in range(8):
-            await self.nap(POLL_SECONDS * (2 if look else 3))
+        for look in range(12):
+            if look:
+                await self.nap(POLL_SECONDS * 2)
             try:
                 got = await self.call("find", {"text": re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name), "k": 20}, skill="voice")
             except MacroStop:
@@ -3762,9 +3851,18 @@ class VoiceSession(SkillsSession):
             self.ask = (f"I couldn't find a reminder called {text!r}." if not best else
                         "Which one: " + " or ".join(repr(n) for n in names[:3]) + "?")
             return
-        b = best[0]
+        # the same name done before and to do now: the row still to do is the one meant
+        b = min(best, key=lambda e: 0 if elem_label(e).casefold().startswith("incomplete") else 1)
         name = elem_label(b).split(",", 1)[1].strip()
         if elem_label(b).casefold().startswith("completed"):
+            if self.target_shell() is not None:
+                # a done row with this name is not proof: an open one may be listed without its button (see above)
+                from .shell import mac_reminder_find
+
+                got = await self.shell_readback(mac_reminder_find([stem(w) for w in words] or [text]), "reminder find")
+                if str((got or {}).get("NAMES", "")).strip():
+                    await self.reminder_done_by_shell(text, [stem(w) for w in words], rep)
+                    return
             self.done_change(rep, "reminder_done", {"text": name}, f"{name!r} was already completed")
             return
         await self.act({"op": "click", "ref": b["ref"]})
@@ -3962,7 +4060,11 @@ class VoiceSession(SkillsSession):
                     first = site_by_search(self.request, list(rules[0]))[0] if rules is not None and rules[0] else None
                     if first is not None and self.settings.speculate and speculative_open(first, self.request):
                         # v6: the rules' first step opens a named app or an address (nothing is written): it runs while
-                        # the split decodes, and counts only when the split's own first step is the same step
+                        # the split decodes, and counts only when the split's own first step is the same step. An
+                        # address only brings the browser to the front: the rules' address differs from the split's
+                        # one time in three, and a navigation can't be taken back once it runs
+                        if first.args.get("url") or first.args.get("address"):
+                            first = Step("open", {"app": self.browser_app()}, source="warm")
                         spec = (first, None, self.spec_state())
                         spec = (first, asyncio.create_task(self.run_step(first, record=False)), spec[2])
             no_look = lambda st: self.settings.speculate and (speculative_open(st, self.request) or self.screenless(st))
@@ -3996,7 +4098,9 @@ class VoiceSession(SkillsSession):
                 self.compiled_path = "planner"
                 return await self.hand_over(result, "the request did not compile into steps")
             steps, self.compiled_path = compiled
-            steps = site_by_search(self.request, steps)
+            from .split import value_read
+
+            steps = value_read(site_by_search(self.request, steps), self.request)
             if not looked and spec is None and steps and not no_look(steps[0]):
                 await self.snap()  # the split's first step is not the open or shell step the rules had: look now
             self.trace.write("voice_plan", path=self.compiled_path, source=self.plan_source, steps=[s.record() for s in steps])

@@ -2236,6 +2236,19 @@ def test_v5_dev_requests_are_far_from_benchmark_requests() -> None:
     near = sum(1 for t in tasks if any(len(words(t["request"]) & b) / max(1, len(words(t["request"]) | b)) >= 0.5 for b in bench))
     del texts, bench
     assert near == 0, f"{near} v5 dev request(s) are near a benchmark text"
+    v6 = json.loads((ROOT / "tools" / "voice_dev_v6.json").read_text(encoding="utf-8"))["tasks"]
+    texts = [t["request"] for t in json.loads((ROOT / "everyday" / "tasks.json").read_text(encoding="utf-8"))["tasks"]]
+    for f in [ROOT / "demo" / "macapps" / "tasks.json", ROOT / "demo" / "winapps" / "tasks.json",
+              *(ROOT / "demo" / "winapps").glob("heldout_v*.json")]:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        for t in data["tasks"] if isinstance(data, dict) else data:
+            texts += [str(t.get(k)) for k in ("request", "goal", "instruction") if t.get(k)]
+    bench = [words(t) for t in texts]
+    assert len({t["id"] for t in v6} | {t["id"] for t in tasks}) == len(v6) + len(tasks)
+    near = sum(1 for t in v6 if any(len(words(t["request"]) & b) / max(1, len(words(t["request"]) | b)) >= 0.5 for b in bench))
+    same = sum(1 for t in v6 if words(t["request"]) in bench)
+    del texts, bench
+    assert near == 0 and same == 0, f"{near} v6 dev request(s) are near a benchmark text"
 
 
 # ------------------------------------------------------------------ voice-v5: named sites, new step types, shell skills
@@ -2576,9 +2589,9 @@ def test_spec_restore_drops_what_the_early_step_recorded() -> None:
     assert not hasattr(s, "last_address") and s.result.skills_verified == 1
 
 
-def _spec_run(monkeypatch, rules_first: vs.Step, split_steps: list[vs.Step]):
+def _spec_run(monkeypatch, rules_first: vs.Step, split_steps: list[vs.Step], goal: str = "Goal: open the thing"):
     s = make_session()
-    s.goal = "Goal: open the thing"
+    s.goal = goal
     s.settings = vs.VoiceSettings(splitter="grammar", speculate=True)
     s.platform_key = lambda: "windows"
     monkeypatch.setattr(vs, "compile_request", lambda *a, **k: ([rules_first, vs.Step("read", {"question": "q"})], "url"))
@@ -2610,9 +2623,9 @@ def _spec_run(monkeypatch, rules_first: vs.Step, split_steps: list[vs.Step]):
 
 
 def test_speculative_open_is_kept_when_the_split_starts_with_it(monkeypatch) -> None:
-    first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
+    first = vs.Step("open", {"app": "Notepad"})
     s, order, ran = _spec_run(monkeypatch, first, [vs.Step("open", dict(first.args), source="split"),
-                                                   vs.Step("read", {"question": "q"})])
+                                                   vs.Step("read", {"question": "q"})], goal="Goal: open Notepad")
     assert "snap" not in order  # the open looks at the screen itself
     assert [r["type"] for r, rec in ran] == ["open", "read"]  # the open ran once
     assert ran[0][1] is False and [h.skill for h in s.history] == ["open_page"]
@@ -2620,13 +2633,20 @@ def test_speculative_open_is_kept_when_the_split_starts_with_it(monkeypatch) -> 
 
 
 def test_speculative_open_is_undone_when_the_split_differs(monkeypatch) -> None:
-    first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
-    other = vs.Step("open", {"url": "youtube.com/results?search_query=x", "address": "youtube.com/results?search_query=x",
-                             "intent": "video"})
-    s, order, ran = _spec_run(monkeypatch, first, [other])
+    first = vs.Step("open", {"app": "Notepad"})
+    other = vs.Step("open", {"app": "Paint"})
+    s, order, ran = _spec_run(monkeypatch, first, [other], goal="Goal: open Notepad")
     assert [r for r, _ in ran] == [first.record(), other.record()]  # the split's own open runs after the early one
     assert s.history == []  # the early open's evidence is gone; the split's step (fake) recorded none
     assert len(s.reports) == 1 and s.reports[0].step == other.record()
+
+
+def test_speculative_address_only_brings_the_browser_forward(monkeypatch) -> None:
+    first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
+    s, order, ran = _spec_run(monkeypatch, first, [vs.Step("open", dict(first.args), source="split")])
+    assert ran[0][0]["args"] == {"app": "Microsoft Edge"} and ran[0][1] is False  # never the navigation itself
+    assert ran[1][0] == vs.Step("open", dict(first.args), source="split").record()
+    assert len(s.reports) == 1
 
 
 # ------------------------------------------------------------------ v6: file-operation safety
@@ -2719,3 +2739,125 @@ def test_a_very_large_item_is_asked_about_before_the_first_file_act(monkeypatch)
     monkeypatch.setattr(s, "do_copy", handler)
     rep = asyncio.run(s.run_step(vs.Step("copy", {"item": "photos", "destination": "Desktop"})))
     assert [t for t, _ in sent] == ["find"] and "more than 1000 files" in s.ask and "too_large" in rep.error
+
+
+# ---- v6
+
+def test_v6_reminder_done_prefers_the_open_row_and_checks_a_done_one_against_the_store() -> None:
+    from grounder_planner.skills_session import SkillResult
+
+    def run(buttons, *shell_outs):
+        s = _with_shell("macos", *shell_outs)
+        clicked = []
+
+        async def skill(name, args):
+            return SkillResult(name, args, ok=True)
+
+        async def snap(budget=0):
+            return None
+
+        async def call(name, args, skill=""):
+            data = {"elements": [{"ref": f"r{i}", "role": "button", "label": b} for i, b in enumerate(buttons)]}
+            return vs.Receipt(tool=name, text="", ok=True, data=data, payload={"data": data})
+
+        async def act(*steps, **_):
+            clicked.extend(steps)
+            return None
+
+        s.skill, s.snap, s.call, s.act = skill, snap, call, act
+        step = vs.Step("reminder_done", {"text": "call the plumber"})
+        rep = _rep(step)
+        asyncio.run(s.do_reminder_done(step, rep))
+        return s, rep, clicked
+
+    # both rows listed: the open one is clicked
+    _, _, clicked = run(["Completed, call the plumber", "Incomplete, call the plumber"])
+    assert clicked and clicked[0]["ref"] == "r1"
+    # only a done row listed, but the store holds an open one: completed through the store, not "already completed"
+    s, rep, clicked = run(["Completed, call the plumber"], "NAMES=call the plumber", "NAMES=call the plumber", "DONE=true")
+    assert not clicked and rep.path == "shell" and rep.verified
+    # only a done row and no open one in the store: already completed
+    s, rep, _ = run(["Completed, call the plumber"], "NAMES=")
+    assert rep.verified and "already completed" in rep.evidence
+
+
+def test_v6_macos_reads_safaris_address_from_its_scripting_not_an_act() -> None:
+    s = _with_shell("macos", "URL=https://en.wikipedia.org/wiki/Moon?x=1&Y=2")
+    acted = []
+
+    async def act(*steps, **_):
+        acted.append(steps)
+        return None
+
+    s.act = act
+    assert asyncio.run(s.read_address()) == "https://en.wikipedia.org/wiki/Moon?x=1&Y=2"
+    assert not acted and "Safari" in s._shell.scripts[0] and "pgrep -xq Safari" in s._shell.scripts[0]
+    # no answer from the shell (Safari has no document yet): the field's own act is the fallback
+    s = _with_shell("macos", "URL=")
+    s.act = act
+
+    async def find_ref():
+        return None
+
+    s.find_address_ref = find_ref
+    assert asyncio.run(s.read_address()) == ""
+
+
+def _recovery_session(monkeypatch, os_key, first_code):
+    s = _mac(os_key)
+    s.browsing = True
+    s.window_targets = {"Lo-fi beats - YouTube - Microsoft Edge": "uia-edge-1", "Taskbar": "uia-tb"}
+    sent = []
+
+    async def base_call(self, tool, args, skill=""):
+        sent.append((tool, args))
+        if len(sent) == 1:
+            return vs.Receipt(tool=tool, text="", ok=False, error_code=first_code)
+        return vs.Receipt(tool=tool, text="", ok=True)
+
+    monkeypatch.setattr(vs.SkillsSession, "call", base_call)
+    return s, sent
+
+
+def test_v6_window_recovery_refocuses_the_browser_and_retries_a_refused_act_once(monkeypatch) -> None:
+    s, sent = _recovery_session(monkeypatch, "windows", "ambiguous_surface")
+    got = asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+L"}]}))
+    assert got.ok
+    assert [t for t, _ in sent] == ["act", "open", "act", "act"]
+    assert sent[1][1] == {"destination": "uia-edge-1"} and sent[2][1]["actions"] == [{"op": "key", "chord": "ESCAPE"}]
+    # an act that failed in the server part-way is not run twice (the browser is still brought back)
+    s, sent = _recovery_session(monkeypatch, "windows", "server_error")
+    got = asyncio.run(s.call("act", {"actions": [{"op": "type", "text": "x"}]}))
+    assert not got.ok and [t for t, _ in sent] == ["act", "open", "act"]
+    # a read is retried after a server error
+    s, sent = _recovery_session(monkeypatch, "windows", "server_error")
+    assert asyncio.run(s.call("snapshot", {})).ok and [t for t, _ in sent] == ["snapshot", "open", "act", "snapshot"]
+    # macOS, or not browsing: no recovery
+    s, sent = _recovery_session(monkeypatch, "macos", "ambiguous_surface")
+    assert not asyncio.run(s.call("act", {"actions": []})).ok and len(sent) == 1
+
+
+def test_v6_an_answer_that_is_the_tabs_title_is_not_one_however_often_the_page_repeats_it() -> None:
+    title = "EPHEMERAL Definition & Meaning - Merriam-Webster - Safari"
+    v = "EPHEMERAL Definition & Meaning - Merriam-Webster"
+    body = f"{v}\n{v}\nephemeral adjective: lasting a very short time"
+    assert vs.answer_problem("what's the meaning of ephemeral", v, body, title) == "the answer is only the page's title"
+    assert vs.answer_problem("what's the meaning of ephemeral", "lasting a very short time", body, title) == ""
+
+
+def test_v6_a_translation_definition_or_conversion_is_read_even_when_not_asked_as_a_question() -> None:
+    for text in ("translate thank you into french", "teach me to say thank you in french"):
+        got = sp.value_read([vs.Step("open", {"intent": "translate", "query": "thank you in french"})], text)
+        assert [s.type for s in got] == ["open", "read"] and got[1].args["question"] == "translation"
+    site = [vs.Step("open", {"intent": "site", "query": "github.com"})]
+    assert sp.value_read(site, "go to github") == site  # a landing request stays a landing
+    music = [vs.Step("open", {"intent": "music", "query": "jazz"}), vs.Step("click", {"target": "first result"})]
+    assert sp.value_read(music, "play some jazz") == music
+
+
+def test_v6_play_a_file_here_opens_the_file_not_a_web_player() -> None:
+    for text in ("play the doorbell recording in this folder", "listen to the voice memo that's in here"):
+        got = compile_request(clean(text), "macos")
+        assert got and [s.type for s in got[0]] == ["open_item"], text
+    got = compile_request(clean("play some jazz"), "macos")
+    assert got and got[0][0].args.get("intent") == "music"

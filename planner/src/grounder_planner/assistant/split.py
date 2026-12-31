@@ -469,6 +469,9 @@ def _last_web_intent(steps: list[Step]) -> str:
     return next((str(s.args["intent"]) for s in reversed(steps) if s.type == "open" and "intent" in s.args), "")
 
 
+VALUE_INTENTS = ("translate", "define", "convert")
+
+
 def complete_web(steps: list[Step], request: str) -> list[Step]:
     """A web plan the request needs more of: a play/watch request opens the first result, and a question reads its
     answer back (a landing on the page is not an answer)."""
@@ -482,7 +485,17 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
         out.insert(at, Step("click", {"target": "first result", "first_result": True}, source="split"))
     if intent not in ("video", "music") and is_question(request) and not any(s.type == "read" for s in out):
         out.append(Step("read", {"question": read_kind(intent, request), "intent": intent}, source="split"))
-    return out
+    return value_read(out, request)
+
+
+def value_read(steps: list[Step], request: str) -> list[Step]:
+    """v6: a translation, a definition or a conversion is a value even when it isn't asked as a question ("teach me
+    to say ...", "give me a definition for ..."): a plan that lands on its page reads it, else the finish has nothing
+    to check (v5's refusals after a checked step). Any plan: the split's and the rules'."""
+    intent = _last_web_intent(steps)
+    if intent in VALUE_INTENTS and not any(s.type == "read" for s in steps):
+        return [*steps, Step("read", {"question": read_kind(intent, request), "intent": intent}, source="value")]
+    return steps
 
 
 # --------------------------------------------------------------------------- the rules' fast path

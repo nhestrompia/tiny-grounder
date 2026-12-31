@@ -67,7 +67,7 @@ def parse_kv(out: str) -> dict[str, str]:
     """KEY=value pairs a builder's script printed (the last value of a key wins)."""
     got: dict[str, str] = {}
     for line in (out or "").splitlines():
-        whole = re.match(r"\s*(NAMES)=(.*)$", line)  # a list of names with spaces takes its whole line
+        whole = re.match(r"\s*(NAMES|URL)=(.*)$", line)  # a list of names with spaces (or a URL) takes its whole line
         if whole:
             got[whole.group(1)] = whole.group(2).strip()
             continue
@@ -164,6 +164,12 @@ def mac_reminder_complete(name: str) -> str:
     script = (f"tell application \"Reminders\" to set completed of (every reminder whose name is {_aq(name)} "
               f"and completed is false) to true")
     return f"osascript -e {shlex.quote(script)} >/dev/null; " + mac_reminder_state(name)
+
+
+def mac_browser_url() -> str:
+    """The address of Safari's front tab (its scripting dictionary; never launches Safari); print URL=<address>."""
+    script = 'tell application "Safari" to get URL of front document'
+    return f"if pgrep -xq Safari; then echo URL=$(osascript -e {shlex.quote(script)} 2>/dev/null); else echo URL=; fi"
 
 
 def mac_file_exists(folder: str, name: str) -> str:
@@ -274,4 +280,4 @@ def readback(out: str) -> dict[str, Any]:
 
 __all__ = ["TargetShell", "shell_from_env", "parse_kv", "readback", "mac_volume", "mac_dark", "mac_maps", "mac_screenshot",
            "mac_reminder_state", "mac_reminder_find",
-           "mac_reminder_complete", "mac_file_exists", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
+           "mac_reminder_complete", "mac_browser_url", "mac_file_exists", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]

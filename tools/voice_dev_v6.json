@@ -1,0 +1,100 @@
+{
+ "_about": "voice-v6 dev additions: requests in the categories where v5's finish refused after a checked step (a word's meaning, a file opened in a named app, a sound file played, a recipe search, a translation) and web reads for the Windows media sequence (tools.voice_dev run ... --keep-browser --only <media and web ids in order>: one Edge for the whole sequence, never reset between requests). Written from general knowledge, not copied or paraphrased from any benchmark text (word Jaccard < 0.5 against every everyday, demo and held-out request: test_v6_dev_requests_are_far_from_benchmark_requests); topics avoid the benchmark's visible task ids. Same setup/check/cleanup conventions as tools/voice_dev_v5.json.",
+ "tasks": [
+  {
+   "id": "m6-define-1",
+   "platform": "mac",
+   "family": "web_define",
+   "request": "i keep hearing the word ephemeral, what's the meaning of it",
+   "check": "true",
+   "answer_check": "short|brief|fleeting|transient|lasting|day"
+  },
+  {
+   "id": "m6-define-2",
+   "platform": "mac",
+   "family": "web_define",
+   "request": "can you look up what gregarious means",
+   "check": "true",
+   "answer_check": "social|sociable|company|group|flock|herd"
+  },
+  {
+   "id": "m6-textedit-1",
+   "platform": "mac",
+   "family": "open_item",
+   "request": "open the grocery notes in textedit",
+   "files": {
+    "grocery notes.txt": "oat milk\n"
+   },
+   "check": "osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq 'grocery notes'",
+   "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1",
+   "finder": true
+  },
+  {
+   "id": "m6-playfile-1",
+   "platform": "mac",
+   "family": "open_item",
+   "request": "play the doorbell recording in this folder",
+   "pre": "say -o \"$D/doorbell recording.aiff\" ding dong",
+   "check": "osascript -e 'if application \"QuickTime Player\" is running then tell application \"QuickTime Player\" to get name of every document' 2>/dev/null | grep -iq doorbell",
+   "cleanup": "osascript -e 'quit app \"QuickTime Player\" saving no' >/dev/null 2>&1",
+   "finder": true
+  },
+  {
+   "id": "m6-translate-1",
+   "platform": "mac",
+   "family": "web_translate",
+   "request": "teach me to wish someone good night in italian",
+   "check": "true",
+   "answer_check": "buona ?notte"
+  },
+  {
+   "id": "w6-recipe-1",
+   "platform": "win",
+   "family": "web_search",
+   "request": "find me a recipe for lentil soup",
+   "title_check": "lentil"
+  },
+  {
+   "id": "w6-translate-1",
+   "platform": "win",
+   "family": "web_translate",
+   "request": "i need the italian phrase for wishing somebody good night",
+   "answer_check": "buona ?notte"
+  },
+  {
+   "id": "w6-translate-2",
+   "platform": "win",
+   "family": "web_translate",
+   "request": "what's thank you very much in german",
+   "answer_check": "vielen dank|danke"
+  },
+  {
+   "id": "w6-define-1",
+   "platform": "win",
+   "family": "web_define",
+   "request": "give me a quick definition for ephemeral please",
+   "answer_check": "short|brief|fleeting|transient|lasting|day"
+  },
+  {
+   "id": "w6-read-1",
+   "platform": "win",
+   "family": "web_fact",
+   "request": "how long is the danube river",
+   "answer_check": "2,?8\\d\\d|1,?7\\d\\d"
+  },
+  {
+   "id": "w6-read-2",
+   "platform": "win",
+   "family": "web_fact",
+   "request": "how deep is lake baikal",
+   "answer_check": "1,?6\\d\\d|5,?3\\d\\d|5,?4\\d\\d"
+  },
+  {
+   "id": "w6-play-3",
+   "platform": "win",
+   "family": "web_play",
+   "request": "put on some lo-fi beats on youtube",
+   "title_check": "youtube"
+  }
+ ]
+}
