@@ -1885,8 +1885,30 @@ def test_v4_navigate_waits_on_the_server_and_reads_the_address(monkeypatch) -> N
     monkeypatch.setattr(s, "find_address_ref", field)
     title = asyncio.run(s.navigate("en.wikipedia.org/wiki/Lake_Bled", address=True))
     first = acts[0]
-    assert first[-1] == {"op": "wait", "text": "weather lisbon - Search", "gone": True, "timeout_ms": vs.WAIT_MS}
+    # v6: the address is read in the same act, right after the server-side wait
+    assert first[-2] == {"op": "wait", "text": "weather lisbon - Search", "gone": True, "timeout_ms": vs.WAIT_MS}
+    assert first[-1] == {"op": "read_text", "ref": "u01:028"}
     assert title.startswith("Lake Bled") and s.last_address == "https://en.wikipedia.org/wiki/Lake_Bled"
+
+
+def test_v6_navigate_folds_the_address_read_only_when_it_is_the_committed_one(monkeypatch) -> None:
+    for shown, calls in (("https://en.wikipedia.org/wiki/Lake_Bled", 1), ("en.wikipedia.org/wiki/Lake_Bled", 2)):
+        s = _mac("windows")
+        acts: list = []
+        _titled(monkeypatch, s, ["weather lisbon - Search - Profile 1 - Microsoft Edge", "Lake Bled - Wikipedia - Profile 1 - Microsoft Edge"])
+
+        async def act(*steps, shown=shown):
+            acts.append(steps)
+            text = shown if any(x.get("op") == "type" for x in steps) else "https://en.wikipedia.org/wiki/Lake_Bled"
+            return SimpleNamespace(ok=True, text="", data={"steps": [{"op": "read_text", "text": text}]}, payload={}, kind="act")
+
+        async def field():
+            return "u01:028"
+        monkeypatch.setattr(s, "act", act)
+        monkeypatch.setattr(s, "find_address_ref", field)
+        asyncio.run(s.navigate("en.wikipedia.org/wiki/Lake_Bled", address=True))
+        # the typed text (no scheme) is not where the browser is yet: the address is read again after the title settled
+        assert len(acts) == calls and s.last_address == "https://en.wikipedia.org/wiki/Lake_Bled"
 
 
 def test_v4_navigate_retries_once_when_the_window_refused_typing(monkeypatch) -> None:
@@ -2527,3 +2549,173 @@ def test_v5_file_ops_act_on_the_item_never_the_selected_folder_in_the_tree(monke
     assert s.selected_ref() == "item"
     matches[:] = matches[:1]  # only the tree's folder: no item to act on
     assert asyncio.run(s.item_ref("budget")) is None
+
+
+# ------------------------------------------------------------------ v6: a rules-first open runs while the split decodes
+
+def test_speculative_open_only_opens_what_the_request_names() -> None:
+    assert vs.speculative_open(vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x"}), "x")
+    assert vs.speculative_open(vs.Step("open", {"app": "Calculator"}), "um open the calculator real quick")
+    assert not vs.speculative_open(vs.Step("open", {"app": "Notes"}), "jot down buy bread")  # an app the rules inferred
+    for st in (vs.Step("type", {"text": "hi"}), vs.Step("click", {"target": "OK"}), vs.Step("move", {"item": "a"}),
+               vs.Step("set_value", {"setting": "volume", "value": 30})):
+        assert not vs.speculative_open(st, "open it")
+
+
+def test_spec_restore_drops_what_the_early_step_recorded() -> None:
+    s = make_session()
+    s.mark_verified("before", {}, "kept")
+    st = s.spec_state()
+    s.mark_verified("open_page", {"url": "a.com"}, "landed on a.com")
+    s.nav_landed, s.last_address, s.answer = "landed", "https://a.com/", "42"
+    s.unverified.append("soft")
+    s.pending["nav"] = "x"
+    s.spec_restore(st)
+    assert [h.skill for h in s.history] == ["before"]
+    assert s.nav_landed == "" and s.answer == "" and not s.unverified and not s.pending
+    assert not hasattr(s, "last_address") and s.result.skills_verified == 1
+
+
+def _spec_run(monkeypatch, rules_first: vs.Step, split_steps: list[vs.Step]):
+    s = make_session()
+    s.goal = "Goal: open the thing"
+    s.settings = vs.VoiceSettings(splitter="grammar", speculate=True)
+    s.platform_key = lambda: "windows"
+    monkeypatch.setattr(vs, "compile_request", lambda *a, **k: ([rules_first, vs.Step("read", {"question": "q"})], "url"))
+    order: list[str] = []
+    ran: list[tuple[dict, bool]] = []
+
+    async def split(request):
+        order.append("split")
+        return list(split_steps), ""
+
+    async def run_step(step, record=True):
+        order.append("step")
+        ran.append((step.record(), record))
+        if record is False:
+            s.mark_verified("open_page", {"url": step.args.get("url")}, "early")
+        return vs.StepReport(step.record(), ok=True, verified=True, path="url")
+
+    async def snap(**_):
+        order.append("snap")
+        return None
+
+    async def finish(args, result):
+        return "done"
+
+    for k, v in dict(grammar_split=split, run_step=run_step, snap=snap, _finish=finish).items():
+        monkeypatch.setattr(s, k, v)
+    asyncio.run(s.run())
+    return s, order, ran
+
+
+def test_speculative_open_is_kept_when_the_split_starts_with_it(monkeypatch) -> None:
+    first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
+    s, order, ran = _spec_run(monkeypatch, first, [vs.Step("open", dict(first.args), source="split"),
+                                                   vs.Step("read", {"question": "q"})])
+    assert "snap" not in order  # the open looks at the screen itself
+    assert [r["type"] for r, rec in ran] == ["open", "read"]  # the open ran once
+    assert ran[0][1] is False and [h.skill for h in s.history] == ["open_page"]
+    assert len(s.reports) == 2
+
+
+def test_speculative_open_is_undone_when_the_split_differs(monkeypatch) -> None:
+    first = vs.Step("open", {"url": "bing.com/search?q=x", "address": "bing.com/search?q=x", "intent": "search"})
+    other = vs.Step("open", {"url": "youtube.com/results?search_query=x", "address": "youtube.com/results?search_query=x",
+                             "intent": "video"})
+    s, order, ran = _spec_run(monkeypatch, first, [other])
+    assert [r for r, _ in ran] == [first.record(), other.record()]  # the split's own open runs after the early one
+    assert s.history == []  # the early open's evidence is gone; the split's step (fake) recorded none
+    assert len(s.reports) == 1 and s.reports[0].step == other.record()
+
+
+# ------------------------------------------------------------------ v6: file-operation safety
+
+from grounder_planner.assistant import safety as sf  # noqa: E402
+
+
+def test_protected_targets_are_drives_system_folders_and_home() -> None:
+    for t in ("Local Disk (C:)", "C:", "C:\\", "New Volume (D:)", "Macintosh HD", "This PC", "the C drive", "Windows",
+              "C:\\Windows", "Program Files", "Program Files (x86)", "/System", "/Library", "Applications", "~",
+              "my home folder", "C:\\Users\\someone", "/Users/someone", "the Applications folder"):
+        assert sf.protected_target(t), t
+    for t in ("draft.txt", "photos", "Downloads", "Documents", "network", "computer notes", "bin", "library books",
+              "System Settings.app", "trip pics 2026"):
+        assert not sf.protected_target(t), t
+    assert sf.file_keys([{"op": "select", "ref": "r"}, {"op": "key", "chord": "CTRL+C"}])
+    assert sf.file_keys([{"op": "key", "chord": "CMD+OPTION+V"}]) and sf.file_keys([{"op": "key", "chord": "DELETE"}])
+    assert not sf.file_keys([{"op": "key", "chord": "RETURN"}]) and not sf.file_keys([{"op": "type", "text": "c"}])
+
+
+def _explorer(selected: list[tuple[str, str, str]], title: str = "Documents - File Explorer"):
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    els = [{"ref": ref, "label": lab, "role": role, "selected": True} for ref, lab, role in selected]
+    data = {"surface": {"title": title}, "other_controls": els}
+    s._last_receipt = SimpleNamespace(data=data, payload=data, surface="uia-1", text="", ok=True)
+    s.ref_labels = {ref: lab for ref, lab, _ in selected}
+    s.front_title = lambda: title
+    return s
+
+
+def test_v5_nav_pane_drive_copy_is_refused() -> None:
+    # the v5 incident: only the navigation pane's "Local Disk (C:)" is selected, and CTRL+C would copy the drive
+    s = _explorer([("n1", "Local Disk (C:)", "unknown")])
+    assert "whole drive" in s.file_safety([{"op": "key", "chord": "CTRL+C"}])
+    assert "whole drive" in s.file_safety([{"op": "select", "ref": "n1"}, {"op": "key", "chord": "CTRL+C"}])
+    # the file row selected too: a keyless copy acts on the file
+    s = _explorer([("n1", "Local Disk (C:)", "unknown"), ("f1", "notes.txt", "listitem")])
+    assert s.file_safety([{"op": "key", "chord": "CTRL+C"}]) == ""
+    assert s.file_safety([{"op": "select", "ref": "f1"}, {"op": "key", "chord": "CTRL+C"}]) == ""
+
+
+def test_paste_into_a_drive_root_and_menu_commands_are_refused() -> None:
+    s = _explorer([("f1", "notes.txt", "listitem")], title="Local Disk (C:) - File Explorer")
+    assert "a paste into it" in s.file_safety([{"op": "key", "chord": "CTRL+V"}])
+    s = _explorer([("m1", "Compress \u201cMacintosh HD\u201d", "menuitem")], title="Finder")
+    assert s.file_act([{"op": "click", "ref": "m1"}])
+    assert "whole drive" in s.file_safety([{"op": "click", "ref": "m1"}])
+    s = _explorer([("m1", "Compress \u201cphotos\u201d", "menuitem")], title="Finder")
+    assert s.file_safety([{"op": "click", "ref": "m1"}]) == ""
+
+
+def test_file_steps_on_protected_names_ask_and_never_act(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    ran: list = []
+
+    async def handler(step, rep):
+        ran.append(step.type)
+    monkeypatch.setattr(s, "do_copy", handler)
+    rep = asyncio.run(s.run_step(vs.Step("copy", {"item": "the C drive", "destination": "Desktop"})))
+    assert not ran and not rep.ok and rep.path == "safety" and "drive" in s.ask
+    s.ask = ""
+    rep = asyncio.run(s.run_step(vs.Step("copy", {"item": "notes.txt", "destination": "C:\\Windows"})))
+    assert not ran and "system folder" in rep.error
+    s.ask = ""
+    asyncio.run(s.run_step(vs.Step("copy", {"item": "notes.txt", "destination": "Desktop"})))
+    assert ran == ["copy"]
+
+
+def test_a_very_large_item_is_asked_about_before_the_first_file_act(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    s.front_title = lambda: "Downloads"
+    sent: list = []
+
+    class Shell:
+        async def run(self, script):
+            return 0, "COUNT=1001\nBYTES=0\n"
+    s._shell = Shell()
+
+    async def base_call(self, tool, args, skill=""):
+        sent.append((tool, args))
+        return SimpleNamespace(ok=True, data={}, payload={}, text="", surface="ax-finder")
+    monkeypatch.setattr(vs.SkillsSession, "call", base_call)
+
+    async def handler(step, rep):
+        await s.call("find", {"text": "photos"})  # finding the item is fine
+        await s.call("act", {"actions": [{"op": "key", "chord": "CMD+C"}]})  # the copy waits for the size check
+    monkeypatch.setattr(s, "do_copy", handler)
+    rep = asyncio.run(s.run_step(vs.Step("copy", {"item": "photos", "destination": "Desktop"})))
+    assert [t for t, _ in sent] == ["find"] and "more than 1000 files" in s.ask and "too_large" in rep.error

@@ -131,7 +131,8 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig, client: Any = No
                                                               learn=cfg.planner.voice_learn,
                                                               planner_fallback=cfg.planner.voice_planner_fallback,
                                                               splitter=cfg.planner.voice_splitter,
-                                                              slots=cfg.runtime.slots))
+                                                              slots=cfg.runtime.slots,
+                                                              speculate=cfg.planner.voice_speculate))
             elif arm == "skills":
                 from .skills_session import SkillsSession
 

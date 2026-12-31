@@ -6,7 +6,7 @@ A RUN_DIR is an everyday bench out dir (``<plat>/logs/*.planner.jsonl``) or a to
 Times are from the session start (the request text is in hand: typed, or the ASR transcript):
 
 * plan ready: the plan is compiled (initial snapshot + rules or the E4B split);
-* first action: the first dispatch that acts (open / act / run), its start;
+* first action: the first dispatch that acts (open / act / run), its start (v6: it can come before the plan);
 * done: the finish.
 
 Where the time goes, summed per request: tiny-grounder calls by tool, E4B time (split, re-plans, picks/reads), and
@@ -40,7 +40,7 @@ def one(path: Path) -> dict | None:
     calls = [e for e in ev if e.get("type") == "call"]
     first = None
     for c in calls:
-        if plan is not None and c["time"] >= plan and c.get("name") in ACTS:
+        if c.get("name") in ACTS:  # v6: an open that runs ahead of the split acts before the plan is final
             first = c["time"] - (c.get("elapsed_ms") or 0) / 1000
             break
     by_tool: dict[str, float] = {}

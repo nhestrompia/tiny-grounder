@@ -36,6 +36,9 @@ def pilot_schema(pilot: Path) -> Any:
     return mod
 
 
+TIMINGS: list[dict[str, float]] = []
+
+
 def ask(url: str, msgs: list[dict[str, str]]) -> tuple[str, float]:
     body = {"messages": msgs, "temperature": 0.0, "top_k": 1, "seed": 0, "max_tokens": 300, "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False}, "grammar": split.GRAMMAR}
@@ -44,7 +47,12 @@ def ask(url: str, msgs: list[dict[str, str]]) -> tuple[str, float]:
     t0 = time.perf_counter()
     with urllib.request.urlopen(req, timeout=120) as resp:
         out = json.loads(resp.read())
-    return out["choices"][0]["message"]["content"] or "", time.perf_counter() - t0
+    dt = time.perf_counter() - t0
+    t = out.get("timings") or {}
+    TIMINGS.append({"wall": dt, "prefill_ms": float(t.get("prompt_ms") or 0), "decode_ms": float(t.get("predicted_ms") or 0),
+                    "tokens": float(t.get("predicted_n") or 0), "draft_n": float(t.get("draft_n") or 0),
+                    "draft_accepted": float(t.get("draft_n_accepted") or 0)})
+    return out["choices"][0]["message"]["content"] or "", dt
 
 
 def without_location(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -61,7 +69,7 @@ def main(argv: list[str]) -> int:
     sets = (argv[argv.index("--sets") + 1] if "--sets" in argv else "A,C,C_haiku").split(",")
     sch = pilot_schema(pilot)
     data, base = pilot / "runs/step-split-pilot/data", pilot / "runs/step-split-pilot/results"
-    out_dir = ROOT / "runs/voice/split-eval"
+    out_dir = ROOT / (argv[argv.index("--out") + 1] if "--out" in argv else "runs/voice/split-eval")
     out_dir.mkdir(parents=True, exist_ok=True)
     print("| set | n | exact % (pilot E4B zs) | exact % (voice splitter) | confident-wrong % (pilot) | confident-wrong % (voice) "
           "| abstain/invalid % (voice) | location right / said |")
@@ -96,6 +104,14 @@ def main(argv: list[str]) -> int:
         print(f"| {s} | {n} | {rate([o['exact'] for o in pilot_rows])} | {rate([o['exact'] for o in res])} | "
               f"{rate([o['confident_wrong'] for o in pilot_rows])} | {rate([o['confident_wrong'] for o in res])} | "
               f"{rate([o['abstain'] or not o['valid'] for o in res])} | {loc_ok} / {loc_n} |", flush=True)
+    if TIMINGS:
+        med = lambda k: sorted(t[k] for t in TIMINGS)[len(TIMINGS) // 2]
+        p90 = lambda k: sorted(t[k] for t in TIMINGS)[min(len(TIMINGS) - 1, int(0.9 * len(TIMINGS)))]
+        drafted = sum(t["draft_n"] for t in TIMINGS)
+        acc = (sum(t["draft_accepted"] for t in TIMINGS) / drafted) if drafted else 0.0
+        print(f"latency (n={len(TIMINGS)}): wall median {med('wall') * 1000:.0f} ms p90 {p90('wall') * 1000:.0f} ms; "
+              f"decode median {med('decode_ms'):.0f} ms; prefill median {med('prefill_ms'):.0f} ms; "
+              f"tokens median {med('tokens'):.0f}; draft acceptance {100 * acc:.0f}%", flush=True)
     return 0
 
 

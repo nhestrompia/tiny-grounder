@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from dataclasses import asdict, dataclass, field
@@ -62,6 +63,7 @@ class VoiceSettings:
     splitter: str = "json"  # "json": the E2B json_schema split; "grammar": the slot-form splitter under a GBNF grammar (split.py)
     pick_threshold: float = 0.8
     slots: int = 1  # llama-server slots: with 3, the split, the re-plans and the picks/answers each keep their own cache
+    speculate: bool = False  # v6: a rules-first open (a named app, an address) runs while the split decodes
 
 
 def window_list(receipt: Receipt | None) -> list[dict[str, Any]]:
@@ -130,6 +132,17 @@ def _play_target(target: str) -> bool:
 QUIT_ASKED = re.compile(r"(?i)\b(?:quit|close|exit|shut|kill)\b")
 ACCEPT_ALL = re.compile(r"(?i)^(?:accept(?: all)?(?: cookies)?|allow all(?: cookies)?|agree|i agree|αποδοχή όλων|alle akzeptieren|"
                         r"tout accepter|aceptar todo|accetta tutto)$")
+
+
+def speculative_open(step: Step, request: str) -> bool:
+    """A first step that may run before the plan is final: it only opens (an address, or an app the request names
+    itself), so running it early changes what is in front and nothing else. Never a write, a key or a click."""
+    if step.type != "open":
+        return False
+    if step.args.get("url") or step.args.get("address"):
+        return True
+    app = str(step.args.get("app") or "").strip()
+    return bool(app) and re.search(r"(?i)\b" + re.escape(app) + r"\b", request) is not None
 
 
 def unsafe_recovery(step: Step, request: str) -> str:
@@ -401,6 +414,14 @@ def focus_value(receipt: Any) -> str:
     data = receipt.data if receipt is not None and isinstance(getattr(receipt, "data", None), dict) else {}
     focus = data.get("focus") if isinstance(data.get("focus"), dict) else {}
     return str(focus.get("value") or "").strip()
+
+
+def last_read_text(receipt: Any) -> str:
+    """The text of the last read_text step in an act receipt ("" when none or it failed)."""
+    data = receipt.data if receipt is not None and isinstance(getattr(receipt, "data", None), dict) else {}
+    got = [st for st in data.get("steps") or [] if isinstance(st, dict) and st.get("op") == "read_text"
+           and isinstance(st.get("text"), str) and st.get("status") != "failed"]
+    return got[-1]["text"].strip() if got else ""
 
 
 def read_text_value(receipt: Any) -> str:
@@ -834,6 +855,8 @@ class VoiceSession(SkillsSession):
         self.change_done: list[str] = []  # verified timer/alarm/calendar_event/new_tab/bookmark steps
         self.failed_steps: list[dict[str, Any]] = []  # steps that did not settle in this request (re-plans never repeat one)
         self.unverified: list[str] = []  # what soft steps found: the request ends done-unverified with it
+        self.ref_labels: dict[str, str] = {}  # ref -> label, from every receipt (the file-safety guard's lookup)
+        self.size_task: Any = None  # the running file step's size check (safety.size_script), awaited before its first file act
 
     # ------------------------------------------------------------------ model calls (choose only)
 
@@ -1086,7 +1109,7 @@ class VoiceSession(SkillsSession):
             # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
             if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
                 break
-            await asyncio.sleep(2.0)
+            await self.nap(2.0)
             await self._run_skill(skill, args, self.result)
             res = self.history[-1]
         return res
@@ -1098,7 +1121,7 @@ class VoiceSession(SkillsSession):
         for _ in range(tries - 1):
             if res.ok or not res.error.startswith("not_found"):
                 break
-            await asyncio.sleep(1.2)
+            await self.nap(1.2)
             await self.refresh()  # a re-opened surface re-reads the tree (a pane's content can lag behind its title)
             res = await self.skill(name, args)
         return res
@@ -1144,6 +1167,25 @@ class VoiceSession(SkillsSession):
                 self.rejected.append(f"finish refused: {why}.")
                 return "refused"
         return await super()._finish(args, result)
+
+    SET_TYPES = ("toggle", "set_value", "select", "setting")
+
+    def screen_readback_needed(self) -> bool:  # type: ignore[override]
+        """A setting changed through the shell is verified by the system's own readback (shell.py): a screen look at
+        finish shows nothing more. Any setting step that went through the GUI still needs it."""
+        sets = [r for r in self.reports if r.step.get("type") in self.SET_TYPES]
+        return not (sets and all(r.path == "shell" and r.verified for r in sets))
+
+    def screenless(self, step: Step) -> bool:
+        """A step that runs in the target's shell and never looks at the screen (volume, mute, dark mode, a
+        screenshot): no snapshot is taken before it."""
+        if self.target_shell() is None:
+            return False
+        if step.type == "set_value":
+            return step.args.get("control") in ("volume", "sound", "output volume", "audio")
+        if step.type == "toggle":
+            return step.args.get("setting") == "dark mode"
+        return step.type == "screenshot"
 
     async def facts(self, intents: Any) -> Any:  # type: ignore[override]
         f = await super().facts(intents)
@@ -1212,6 +1254,138 @@ class VoiceSession(SkillsSession):
         self.verified_any = True
         assert self.result is not None
         self.result.skills_verified += 1
+
+    FILE_STEPS = ("zip", "move", "copy", "duplicate", "rename", "trash", "delete")
+
+    async def call(self, tool: str, args: dict[str, Any], skill: str = "") -> Receipt:  # type: ignore[override]
+        """Every tiny-grounder call (the voice steps' and the skill macros'): an act that copies, cuts, pastes or
+        deletes files is refused when what it acts on is a drive, a system folder or the home folder (safety.py)."""
+        if tool == "act" and self.file_act(list(args.get("actions") or [])):
+            acts = list(args.get("actions") or [])
+            why = self.file_safety(acts)
+            if why:
+                self.trace.write("voice_safety_refused", why=why, actions=acts)
+                self.ask = self.ask or (f"I stopped: that would act on {why.split(' is ', 1)[0]}, which {why.split(' is ', 1)[1]}. "
+                                        "Which file or folder did you mean?")
+                raise MacroStop("protected_target")
+            if self.size_task is not None:
+                big = await self.size_task  # started with the step, while it found the item: ready by now
+                if big:
+                    self.trace.write("voice_safety_large", why=big)
+                    self.ask = self.ask or f"{big}. Should I really go ahead with all of it?"
+                    raise MacroStop("too_large")
+        receipt = await super().call(tool, args, skill)
+        if receipt.ok:
+            for e in elements_of(receipt):
+                if e.get("ref"):
+                    self.ref_labels[str(e["ref"])] = elem_label(e)
+        return receipt
+
+    MENU_FILE = re.compile(r"(?i)^(?:compress|copy|duplicate|cut|delete|move to (?:the )?(?:trash|bin|recycle bin))\b")
+
+    def file_act(self, actions: list[dict[str, Any]]) -> bool:
+        """An act batch that copies, cuts, pastes, duplicates, compresses or deletes files: by key, by op, or by a
+        click on a file browser's menu command."""
+        from .safety import file_keys
+
+        return file_keys(actions) or any(a.get("op") == "click" and a.get("ref")
+                                         and self.MENU_FILE.match(self.ref_labels.get(str(a["ref"]), "")) for a in actions)
+
+    def file_safety(self, actions: list[dict[str, Any]]) -> str:
+        """Why this act batch must not run ("" when it may): a file key on a protected item, or a paste into a
+        protected place."""
+        from .safety import acted_refs, protected_target
+
+        refs = acted_refs(actions)
+        labels = [self.ref_labels.get(r) or label_of(self._last_receipt, r) for r in refs]
+        menu = [lab for lab in labels if self.MENU_FILE.match(lab or "")]
+        if menu:
+            # a menu command names its item ('Compress "photos"'); the row it was opened on was selected before
+            quoted = [m.group(1) for lab in menu for m in [re.search(r"[\"\u201c\u2018']([^\"\u201d\u2019']+)[\"\u201d\u2019']", lab)] if m]
+            labels = [lab for lab in labels if lab not in menu] + quoted
+            refs = [r for r in refs if (self.ref_labels.get(r) or "") not in menu]
+        if not refs:
+            # a keyless key acts on the selection: refused when everything selected is protected (the navigation
+            # pane's drive with no file selected is the v5 case)
+            picked = [elem_label(e) for e in (elements_of(self._last_receipt) if self._last_receipt is not None else [])
+                      if e.get("selected")]
+            if picked and all(protected_target(x) for x in picked):
+                labels = picked
+        for lab in labels:
+            why = protected_target(lab or "")
+            if why:
+                return why
+        if any(str(a.get("chord") or "").upper().endswith("+V") for a in actions):
+            here = re.split(r" [-\u2013\u2014] ", clean_title(self.front_title() or ""))[0]
+            why = protected_target(here)
+            if why:
+                return f"{why} (a paste into it)"
+        return ""
+
+    async def file_step_safety(self, step: Step, rep: StepReport) -> bool:
+        """Before a file step: its item, source and destination are never a drive, a system folder or the home
+        folder, and a very large item (files or GB, read through the shell when there is one) is asked about
+        first. False (with the question set) when the step must not run."""
+        from .safety import protected_target, size_script, too_large
+
+        for key in ("item", "from", "destination"):
+            name = str(step.args.get(key) or "")
+            why = protected_target(name) if key != "from" or name not in USER_FOLDERS.values() else ""
+            if key == "destination" and name in USER_FOLDERS.values() and name != "Home":
+                why = ""
+            if why:
+                rep.path, rep.error = "safety", f"refused: {why}"
+                self.ask = f"I won't {step.type} {name!r}: it {why.split(' is ', 1)[1]}. Which file or folder did you mean?"
+                self.trace.write("voice_safety_refused", why=why, step=step.record())
+                return False
+        item = str(step.args.get("item") or "")
+        if not item or step.type == "rename" or self.target_shell() is None:
+            return True
+        folder = str(step.args.get("from") or "")
+        if not folder:
+            front = re.split(r" [-\u2013\u2014] ", clean_title(self.front_title() or ""))[0]
+            folder = front if front in USER_FOLDERS.values() else ""
+        if not folder or folder == "Home":
+            return True  # where the item is isn't known as a path: the act-level guard still applies
+        windows = self.platform_key() == "windows"
+        path = "~" + ("\\" if windows else "/") + folder + ("\\" if windows else "/") + item
+
+        async def size_reason() -> str:
+            got = await self.shell_readback(size_script(path, "windows" if windows else "macos"), "item size")
+            why = too_large(got)
+            return f"{item!r} is big ({why})" if why else ""
+
+        # the size is read while the step finds the item; the first act that would copy, move, zip or delete
+        # waits for it (call())
+        self.size_task = asyncio.create_task(size_reason())
+        return True
+
+    async def nap(self, seconds: float) -> None:
+        """A fixed wait in the executor, logged with the function that waited (the time budget's "naps")."""
+        if seconds <= 0:
+            return
+        await asyncio.sleep(seconds)
+        self.trace.write("voice_nap", seconds=round(float(seconds), 3), where=sys._getframe(1).f_code.co_name)
+
+    async def poll(self, check: Any, seconds: float, first: Receipt | None = None, budget: int | None = 3000,
+                   gap: float = POLL_SECONDS) -> Any:
+        """Event-driven wait: ``check(receipt)`` on ``first`` (an act's own receipt is current), then on a fresh
+        snapshot every ``gap`` seconds until it returns something truthy or ``seconds`` pass. What check returned,
+        else None. Replaces "sleep a fixed time, then look once"."""
+        if first is not None:
+            got = check(first)
+            if got:
+                return got
+        deadline = time.monotonic() + seconds
+        looks, most = 0, max(1, int(seconds / gap) + 1)
+        while True:
+            r = await self.snap(**({"budget": budget} if budget else {}))
+            looks += 1
+            got = check(r) if r is not None else None
+            if got or looks >= most or time.monotonic() + gap > deadline:
+                self.trace.write("voice_poll", looks=looks, hit=bool(got), where=sys._getframe(1).f_code.co_name)
+                return got or None
+            await asyncio.sleep(gap)
 
     async def snap(self, **args: Any) -> Receipt | None:
         try:
@@ -1299,7 +1473,7 @@ class VoiceSession(SkillsSession):
                         self.trace.write("voice_consent", label=label, via="keys")
                         await self.act({"op": "key", "chord": "SPACE"})
                         for _ in range(8):
-                            await asyncio.sleep(POLL_SECONDS * 2)
+                            await self.nap(POLL_SECONDS * 2)
                             r = await self.refresh(self.page_budget())
                             if r is None or not any(CONSENT_TITLE.search(elem_label(e).strip()) for e in elements_of(r)):
                                 return r
@@ -1316,7 +1490,7 @@ class VoiceSession(SkillsSession):
         for attempt in range(2):
             # look again every half second (at most 4 looks) until the button is gone
             for _ in range(4):
-                await asyncio.sleep(0.5)
+                await self.nap(0.5)
                 r = await self.rewalk(self.page_budget()) or await self.refresh(self.page_budget())
                 still = next((e for e in elements_of(r) if e.get("ref") and elem_label(e).strip() == label
                               and "button" in str(e.get("role") or "")), None) if r is not None else None
@@ -1365,7 +1539,7 @@ class VoiceSession(SkillsSession):
 
     # ------------------------------------------------------------------ step execution
 
-    async def run_step(self, step: Step) -> StepReport:
+    async def run_step(self, step: Step, record: bool = True) -> StepReport:
         rep = StepReport(step.record())
         started = time.monotonic()
         calls_before = self.model_calls
@@ -1374,10 +1548,16 @@ class VoiceSession(SkillsSession):
             handler = getattr(self, f"do_{step.type}", None)
             if handler is None:
                 rep.error = f"no executor for step type {step.type}"
+            elif step.type in self.FILE_STEPS and not await self.file_step_safety(step, rep):
+                pass  # a protected target: the request ends with the question
             else:
                 await handler(step, rep)
         except MacroStop as exc:
             rep.ok, rep.error = False, f"stopped: {exc}"
+        finally:
+            if self.size_task is not None and not self.size_task.done():
+                self.size_task.cancel()  # the step never reached a file act
+            self.size_task = None
         if rep.ok and rep.verified and step.type in ("toggle", "set_value", "select", "setting"):
             # the step read the setting back changed: that is the verified setting change the postcondition asks for
             self.mark_verified("toggle", {k: str(v) for k, v in step.args.items()}, rep.evidence)
@@ -1388,8 +1568,36 @@ class VoiceSession(SkillsSession):
                 self.pending.pop(key, None)
         rep.model_calls = self.model_calls - calls_before
         rep.seconds = round(time.monotonic() - started, 2)
-        self.trace.write("voice_step", **asdict(rep))
+        if record:
+            self.trace.write("voice_step", **asdict(rep))
         return rep
+
+    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent")
+
+    def spec_state(self) -> dict[str, Any]:
+        """What a step records as evidence (the finish rule's facts, landings, answers): kept before a step runs
+        ahead of the split, so a plan that turns out different starts from none of it."""
+        return {"history": len(self.history), "pending": dict(self.pending), "change_done": list(self.change_done),
+                "unverified": list(self.unverified), "failed_steps": list(self.failed_steps),
+                "verified_any": getattr(self, "verified_any", False),
+                "skills_verified": self.result.skills_verified if self.result is not None else 0,
+                "attrs": {k: getattr(self, k) for k in self.SPEC_ATTRS if hasattr(self, k)}}
+
+    def spec_restore(self, st: dict[str, Any]) -> None:
+        del self.history[st["history"]:]
+        self.pending.clear()
+        self.pending.update(st["pending"])
+        self.change_done[:] = st["change_done"]
+        self.unverified[:] = st["unverified"]
+        self.failed_steps[:] = st["failed_steps"]
+        self.verified_any = st["verified_any"]
+        if self.result is not None:
+            self.result.skills_verified = st["skills_verified"]
+        for k in self.SPEC_ATTRS:
+            if k in st["attrs"]:
+                setattr(self, k, st["attrs"][k])
+            elif hasattr(self, k) and k not in ("nav_landed", "answer", "ask"):
+                delattr(self, k)
 
     def settle(self, rep: StepReport, res: SkillResult, path: str) -> None:
         rep.path = path
@@ -1450,7 +1658,7 @@ class VoiceSession(SkillsSession):
                 self.mark_verified("landed", {}, f"heading {elem_label(heads[0])!r}")
                 return True
             if i < tries - 1:
-                await asyncio.sleep(0.4)
+                await self.nap(0.4)
         self.trace.write("voice_not_landed", label=label, title=title)
         return False
 
@@ -1596,7 +1804,7 @@ class VoiceSession(SkillsSession):
             if norm_label(elem_label(e)) in ("microsoft edge", "safari", "google chrome") and e.get("ref"):
                 await self.act({"op": "select", "ref": e["ref"]}, {"op": "key", "chord": "RETURN"})
                 for _ in range(8):
-                    await asyncio.sleep(1.5)
+                    await self.nap(1.5)
                     r = await self.snap()
                     if self.browser_window():
                         return True
@@ -1653,7 +1861,7 @@ class VoiceSession(SkillsSession):
             if left <= 0 or looks >= POLL_LOOKS:
                 break
             gap = POLL_SECONDS if looks < POLL_LOOKS // 2 else max(POLL_SECONDS, left / (POLL_LOOKS - looks))
-            await asyncio.sleep(min(gap, left))
+            await self.nap(min(gap, left))
             got = await self.snap()
             looks += 1
             if got is None or not getattr(got, "ok", True):
@@ -1718,7 +1926,9 @@ class VoiceSession(SkillsSession):
                 receipt = await self.type_address(addr, text.strip(), wait)
             else:
                 steps = ({"op": "focus", "ref": addr}, {"op": "type", "ref": addr, "text": text, "replace": True, "submit": True})
-                receipt = await self.act(*steps, *wait)
+                # v6: the address is read in the same act, after the wait (Windows' read_text): one call less
+                tail = [{"op": "read_text", "ref": addr}] if address and wait and self.platform_key() == "windows" else []
+                receipt = await self.act(*steps, *wait, *tail)
                 if input_refused(receipt):
                     # the window lost the foreground (a flyout, another app): bring the browser to the front by its
                     # surface, close any flyout, then type once more
@@ -1745,8 +1955,14 @@ class VoiceSession(SkillsSession):
         typed = text.casefold()[:40] if URLISH.fullmatch(text.strip()) else ""
         accept = (lambda t: any(e.casefold() in t.casefold() for e in expect or []) and not (typed and t.casefold().startswith(typed))) \
             if replaced and expect else None
+        folded = last_read_text(receipt) if address else ""
         title = await self.until_title(before, typed, started + NAV_SECONDS, accept)
-        if address:
+        if address and re.match(r"(?i)^https?://", folded) and is_address(folded) and title_settled(title, before, typed):
+            # the committed address (the browser shows the scheme only once the new page commits), read after the
+            # old page's title went away
+            self.last_address = folded
+            self.addr_ref = addr
+        elif address:
             self.last_address = await self.read_address()
         if getattr(self._last_receipt, "kind", "") != "snapshot":
             await self.snap()  # the landed page's own tree and window list (the wait committed a fresh walk)
@@ -1890,7 +2106,7 @@ class VoiceSession(SkillsSession):
                            and re.match(r"(?i)^(?:open )?search\b", elem_label(e))), None) if r is not None else None
             if button is not None:
                 await self.act({"op": "click", "ref": button["ref"]})
-                await asyncio.sleep(POLL_SECONDS * 2)
+                await self.nap(POLL_SECONDS * 2)
                 r = await self.refresh(self.page_budget())
                 boxes = [e for e in elements_of(r) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
                          and not ADDRESS_LABEL.match(elem_label(e))] if r is not None else []
@@ -1956,7 +2172,7 @@ class VoiceSession(SkillsSession):
             links.sort(key=lambda e: bool(UNRESOLVABLE.search(elem_label(e))))
             if links or time.monotonic() >= deadline:
                 return links, title
-            await asyncio.sleep(POLL_SECONDS * 2)
+            await self.nap(POLL_SECONDS * 2)
 
     async def follow(self, target: dict[str, Any], before: str) -> str:
         """Click a result link and wait for the new page: the server-side wait in the click's act, then the address
@@ -2003,7 +2219,7 @@ class VoiceSession(SkillsSession):
                 left = deadline - time.monotonic()
                 if left <= 0 or looks >= POLL_LOOKS // 2:
                     break
-                await asyncio.sleep(min(left, POLL_SECONDS * (1 + looks)))
+                await self.nap(min(left, POLL_SECONDS * (1 + looks)))
                 looks += 1
             await self.snap()
             if title_settled(self.front_title(), before, ""):
@@ -2082,7 +2298,7 @@ class VoiceSession(SkillsSession):
         """A played item is playing when its player shows a Pause button; a Play button is pressed once. A player
         whose state can't be read leaves the request done-unverified (the page is open, playing is not shown)."""
         for attempt in range(4):
-            await asyncio.sleep(POLL_SECONDS * (4 if attempt == 0 else 2))
+            await self.nap(POLL_SECONDS * (4 if attempt == 0 else 2))
             try:
                 got = await self.call("find", {"text": "Pause", "k": 10}, skill="voice")
             except MacroStop:
@@ -2260,7 +2476,7 @@ class VoiceSession(SkillsSession):
             await self.press(chord)
         closes = 0
         for _ in range(3 + 4):
-            await asyncio.sleep(1.2)
+            await self.nap(1.2)
             try:
                 after = await self.call("snapshot", {"surface": surface}, skill="voice")
             except MacroStop:
@@ -2376,7 +2592,7 @@ class VoiceSession(SkillsSession):
             return False
         for attempt in range(4):
             if attempt:
-                await asyncio.sleep(1.0)
+                await self.nap(1.0)
             r = await self.snap()
             if shows_heading(r, heading):
                 self.trace.write("voice_settings_page", uri=uri, heading=heading)
@@ -2514,7 +2730,7 @@ class VoiceSession(SkillsSession):
         before = [str(w.get("title")) for w in window_list(self._last_receipt)]
         title = self.front_title()
         await self.act({"op": "key", "chord": "CTRL+W" if self.platform_key() == "windows" else "CMD+W"})
-        await asyncio.sleep(1.0)
+        await self.nap(1.0)
         await self.snap()
         after = self.front_title()
         rep.path = "rule"
@@ -2543,12 +2759,18 @@ class VoiceSession(SkillsSession):
         self.current_app = app
         return await self.snap(budget=3000)
 
-    async def open_tab(self, r: Receipt | None, name: str) -> Receipt | None:
-        """A Clock view (World Clock / Alarms / Stopwatch / Timers) by its tab: a click, then a fresh tree."""
+    async def open_tab(self, r: Receipt | None, name: str, expect: Any = None) -> Receipt | None:
+        """A Clock view (World Clock / Alarms / Stopwatch / Timers) by its tab: a click, then a fresh tree. With
+        ``expect`` (receipt -> bool), the tree is looked at until the view shows what it should (up to 1.5 s)."""
         tab = find_ref(r, name, "radio") or find_ref(r, name)
         if tab:
             await self.act({"op": "click", "ref": tab})
-            await asyncio.sleep(0.5)
+            if expect is None:
+                await self.nap(0.5)
+        if expect is not None:
+            kept: list[Receipt] = []
+            await self.poll(lambda x: (kept.append(x), expect(x))[1], 1.5)
+            return kept[-1] if kept else None
         return await self.snap(budget=3000)
 
     async def do_timer(self, step: Step, rep: StepReport) -> None:
@@ -2563,17 +2785,17 @@ class VoiceSession(SkillsSession):
         r = await self.open_named("Clock", rep)
         if r is None:
             return
-        r = await self.open_tab(r, "Timers")
+        r = await self.open_tab(r, "Timers", lambda x: bool(find_ref(x, "minutes", "slider", exact=False) or find_ref(x, "Add", "button")))
         if not find_ref(r, "minutes", "slider", exact=False):
             add = find_ref(r, "Add", "button")  # a timer already runs: a new one is added beside it
             if add:
                 r = await self.act({"op": "click", "ref": add})
-                await asyncio.sleep(0.5)
+                await self.nap(0.5)
                 r = await self.snap(budget=3000)
                 custom = find_ref(r, "Custom Timer", "menuitem", exact=False)  # Add opens a menu: Custom Timer… / Presets
                 if custom:
                     await self.act({"op": "click", "ref": custom})
-                    await asyncio.sleep(0.5)
+                    await self.nap(0.5)
                     r = await self.snap(budget=3000)
         for unit, value in want.items():
             # the sliders adjust by an amount (at most 50 per call, no wrap); the label is read back until it
@@ -2601,14 +2823,11 @@ class VoiceSession(SkillsSession):
         if not start:
             rep.error = "no Start button in Clock's Timers view"
             return
-        await self.act({"op": "click", "ref": start})
-        for _ in range(3):
-            await asyncio.sleep(1.0)
-            r = await self.snap(budget=3000)
-            if find_ref(r, "Pause", "button"):
-                spoken = ", ".join(f"{v} {u}" for u, v in want.items() if v)
-                self.done_change(rep, "timer", {k: str(v) for k, v in want.items()}, f"timer for {spoken} runs (Pause shown)")
-                return
+        r = await self.act({"op": "click", "ref": start})
+        if await self.poll(lambda x: find_ref(x, "Pause", "button"), 3.0, first=r):
+            spoken = ", ".join(f"{v} {u}" for u, v in want.items() if v)
+            self.done_change(rep, "timer", {k: str(v) for k, v in want.items()}, f"timer for {spoken} runs (Pause shown)")
+            return
         rep.error = "the timer did not start (no Pause button)"
 
     TIMER_PRESET = re.compile(r"(?:(\d+)\s*hours?\s*)?(\d+)\s*minutes?\s*(\d+)\s*seconds?", re.I)
@@ -2633,7 +2852,7 @@ class VoiceSession(SkillsSession):
             if i >= len(starts):
                 break
             await self.act({"op": "click", "ref": starts[i]})
-            await asyncio.sleep(1.0)
+            await self.nap(1.0)
             r = await self.snap(budget=6000)
             now = next((elem_label(x) for x in elements_of(r) if elem_label(x).startswith("Edit timer")
                         and self.TIMER_PRESET.search(elem_label(x)) and elem_label(x).split(",")[1:2] == elem_label(e).split(",")[1:2]), "") if r else ""
@@ -2660,16 +2879,17 @@ class VoiceSession(SkillsSession):
         r = await self.open_named("Clock", rep)
         if r is None:
             return
-        r = await self.open_tab(r, "Alarms")
+        r = await self.open_tab(r, "Alarms", lambda x: bool(find_ref(x, "Add an alarm", "button") or find_ref(x, "Add", "button")))
         add = find_ref(r, "Add an alarm", "button") or find_ref(r, "Add", "button")
         if not add:
             rep.error = "no Add an alarm button in Clock"
             return
-        await self.act({"op": "click", "ref": add})
-        await asyncio.sleep(0.8)
-        r = await self.snap(budget=3000)
-        field_ref = find_ref(r, "2000-01-01", "textbox", exact=False) or next(
-            (e["ref"] for e in elements_of(r) if re.match(r"\d{4}-\d\d-\d\d", elem_label(e)) and "text" in str(e.get("role"))), None) if r else None
+        time_field = lambda x: (find_ref(x, "2000-01-01", "textbox", exact=False) or next(
+            (e["ref"] for e in elements_of(x) if re.match(r"\d{4}-\d\d-\d\d", elem_label(e)) and "text" in str(e.get("role"))), None)) if x else None
+        sheet: list[Receipt] = []
+        field_ref = await self.poll(lambda x: (sheet.append(x), time_field(x))[1], 2.4,
+                                    first=await self.act({"op": "click", "ref": add}))
+        r = sheet[-1] if sheet else None
         if not field_ref:
             rep.error = "the alarm sheet has no time field"
             return
@@ -2684,16 +2904,18 @@ class VoiceSession(SkillsSession):
         if not save:
             rep.error = "the alarm sheet has no Save button"
             return
-        await self.act({"op": "click", "ref": save})
+        saved = await self.act({"op": "click", "ref": save})
         h12, half = (hh % 12 or 12), ("AM" if hh < 12 else "PM")
         shown = re.compile(rf"^{h12}:{mm:02d}\s*{half}\b", re.I)
-        for _ in range(3):
-            await asyncio.sleep(0.8)
-            r = await self.snap(budget=3000)
-            row = next((elem_label(e) for e in elements_of(r) if shown.match(elem_label(e))), "") if r else ""
-            if row and (not step.args.get("label") or step.args["label"].casefold() in row.casefold()):
-                self.done_change(rep, "alarm", {"time": f"{hh:02d}:{mm:02d}"}, f"alarm row {row!r}")
-                return
+
+        def alarm_row(x: Receipt | None) -> str:
+            row = next((elem_label(e) for e in elements_of(x) if shown.match(elem_label(e))), "") if x else ""
+            return row if row and (not step.args.get("label") or step.args["label"].casefold() in row.casefold()) else ""
+
+        row = await self.poll(alarm_row, 2.4, first=saved)
+        if row:
+            self.done_change(rep, "alarm", {"time": f"{hh:02d}:{mm:02d}"}, f"alarm row {row!r}")
+            return
         rep.error = f"no {h12}:{mm:02d}{half} alarm in the list after Save"
 
     async def do_calendar_event(self, step: Step, rep: StepReport) -> None:
@@ -2719,8 +2941,8 @@ class VoiceSession(SkillsSession):
             return
         # the quick event field reads natural language ("lunch with priya next tuesday at noon")
         await self.act({"op": "type", "ref": quick, "text": f"{title} {when}", "submit": True})
-        for _ in range(3):
-            await asyncio.sleep(1.0)
+        for _ in range(12):  # every POLL_SECONDS for up to 3 s (was 3 looks 1 s apart)
+            await self.nap(POLL_SECONDS)
             try:
                 got = await self.call("find", {"text": title, "k": 5}, skill="voice")
             except MacroStop:
@@ -2740,9 +2962,9 @@ class VoiceSession(SkillsSession):
             rep.error = "the new event's popover could not be closed to save it (no Add Event button)"
             return
         await self.act({"op": "click", "ref": add})
-        await asyncio.sleep(0.8)
+        await self.nap(0.8)
         await self.press("ESCAPE")
-        await asyncio.sleep(0.8)
+        await self.nap(0.8)
         try:
             got = await self.call("find", {"text": title, "k": 5}, skill="voice")
         except MacroStop:
@@ -2767,7 +2989,7 @@ class VoiceSession(SkillsSession):
         before, _ = await self.tab_titles()
         await self.press("CTRL+T" if self.platform_key() == "windows" else "CMD+T")
         for _ in range(3):
-            await asyncio.sleep(0.8)
+            await self.nap(0.8)
             after, _ = await self.tab_titles()
             if self.NEW_TAB_TITLE.search(after) and (after != before or not self.NEW_TAB_TITLE.search(before)):
                 self.done_change(rep, "new_tab", {}, f"front tab was {before!r}, now {after!r}")
@@ -2789,7 +3011,7 @@ class VoiceSession(SkillsSession):
         windows = self.platform_key() == "windows"
         await self.press("CTRL+D" if windows else "CMD+D")
         for _ in range(3):
-            await asyncio.sleep(0.8)
+            await self.nap(0.8)
             r = await self.snap()
             said = self.BOOKMARK_DONE.search(" ".join(elem_label(e) for e in elements_of(r))) if r else None
             dialog = active_title(r) if r is not None else ""
@@ -2797,7 +3019,7 @@ class VoiceSession(SkillsSession):
             confirm = find_ref(r, "Done", "button") if windows else find_ref(r, "Add", "button")
             if confirm:
                 await self.act({"op": "click", "ref": confirm})
-                await asyncio.sleep(0.5)
+                await self.nap(0.5)
                 r = await self.snap()
                 # closed: the flyout's window is no longer in front (Edge's is its own window), or no confirm button
                 if (dialog and active_title(r) != dialog) or find_ref(r, "Done" if windows else "Add", "button") is None:
@@ -2853,7 +3075,7 @@ class VoiceSession(SkillsSession):
         if rep.ok and not rep.verified and m:
             # Finder's file list can keep the old row in its cached collection right after an inline rename: a
             # fresh tree decides
-            await asyncio.sleep(1.0)
+            await self.nap(1.0)
             await self.snap(budget=3000)
             try:
                 got = await self.call("find", {"text": m.group(2), "k": 20}, skill="voice")
@@ -2881,7 +3103,7 @@ class VoiceSession(SkillsSession):
         if res.ok and not res.verified and dest in USER_FOLDERS.values():
             # the paste lands a moment after the skill's one look at the folder: look again, bounded
             for _ in range(6):
-                await asyncio.sleep(0.5)
+                await self.nap(0.5)
                 try:
                     got = await self.call("find", {"text": item, "k": 10}, skill="voice")
                 except MacroStop:
@@ -2921,7 +3143,7 @@ class VoiceSession(SkillsSession):
         await self.press("CTRL+V" if windows else "CMD+OPTION+V")
         rep.path = "skill"
         for _ in range(6):
-            await asyncio.sleep(0.5)
+            await self.nap(0.5)
             try:
                 got = await self.call("find", {"text": item, "k": 10}, skill="voice")
             except MacroStop:
@@ -3005,7 +3227,7 @@ class VoiceSession(SkillsSession):
             if want and all(w in have for w in want) and not same_place(title, self.file_browser_app()):
                 self.mark_verified("landed", {}, f"front window {title!r}")
                 return True
-            await asyncio.sleep(0.5)
+            await self.nap(0.5)
         self.trace.write("voice_not_landed", label=item, title=title)
         return False
 
@@ -3087,7 +3309,7 @@ class VoiceSession(SkillsSession):
             rep.error = "no search field"
             return
         for _ in range(10):
-            await asyncio.sleep(0.8)
+            await self.nap(0.8)
             try:
                 got = await self.call("find", {"text": name, "k": 10}, skill="voice")
             except MacroStop:
@@ -3148,7 +3370,7 @@ class VoiceSession(SkillsSession):
             # the app that opened the document, raised (a plain snapshot stays on the file browser's surface); by the
             # window's name only when the app's front window is another document (each miss waits out a timeout)
             stem = re.sub(r"\.\w{2,4}$", "", item)
-            await asyncio.sleep(0.5)
+            await self.nap(0.5)
             await self.skill("open_app", {"app": app, "window": None})
             if not await self.opened_item(item, tries=3):
                 await self.skill("open_app", {"app": app, "window": stem})
@@ -3190,7 +3412,7 @@ class VoiceSession(SkillsSession):
         deadline = typed_at + self.HOME_SEARCH_SECONDS
         stable, last = 0, None
         while time.monotonic() < deadline:
-            await asyncio.sleep(POLL_SECONDS * 2)
+            await self.nap(POLL_SECONDS * 2)
             try:
                 got = await self.call("find", {"text": item, "k": 20}, skill="voice")
             except MacroStop:
@@ -3291,7 +3513,7 @@ class VoiceSession(SkillsSession):
                          and re.search(r"(?i)search", elem_label(e) or "search")), None)
         field_ = search_field()
         if field_ is None:
-            await asyncio.sleep(POLL_SECONDS)  # the search bar slides in after Find
+            await self.nap(POLL_SECONDS)  # the search bar slides in after Find
             await self.snap()
             field_ = search_field()
         typed = await self.act({"op": "type", "ref": field_["ref"], "text": item, "replace": True}) if field_ is not None \
@@ -3317,7 +3539,7 @@ class VoiceSession(SkillsSession):
             await self.press(k, row if i == 0 else None)
         rep.path = "skill"
         for _ in range(6):
-            await asyncio.sleep(0.5)
+            await self.nap(0.5)
             snap = await self.snap()
             labels = [elem_label(e) for e in (elements_of(snap) if snap is not None else [])]
             copy = next((lab for lab in labels if re.match(rf"(?i)^{re.escape(item)}\b.*\bcopy\b", lab)), None)
@@ -3436,13 +3658,13 @@ class VoiceSession(SkillsSession):
             return
         await self.act({"op": "click", "ref": pick["ref"]})
         if windows:
-            await asyncio.sleep(POLL_SECONDS * 4)
+            await self.nap(POLL_SECONDS * 4)
             await self.press("RETURN")  # File Explorer names the new .zip in an inline editor: keep its name
         zipped = re.sub(r"(?i)\.zip$", "", name) + ".zip"
         stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name) if not windows and "." in name else name
         wanted = {zipped.casefold(), (stem + ".zip").casefold()}
         for look in range(8):
-            await asyncio.sleep(POLL_SECONDS * (2 if look else 3))
+            await self.nap(POLL_SECONDS * (2 if look else 3))
             try:
                 got = await self.call("find", {"text": re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name), "k": 20}, skill="voice")
             except MacroStop:
@@ -3523,7 +3745,7 @@ class VoiceSession(SkillsSession):
                 if snap is not None else None
             if every is not None:
                 await self.act({"op": "select", "ref": every["ref"]})
-                await asyncio.sleep(POLL_SECONDS * 2)
+                await self.nap(POLL_SECONDS * 2)
                 await self.snap(budget=3000)
                 buttons = await look()
         want = {stem(w) for w in words}
@@ -3547,7 +3769,7 @@ class VoiceSession(SkillsSession):
             return
         await self.act({"op": "click", "ref": b["ref"]})
         for _ in range(4):
-            await asyncio.sleep(POLL_SECONDS * 2)
+            await self.nap(POLL_SECONDS * 2)
             try:
                 got = await self.call("find", {"text": name, "k": 20}, skill="voice")
             except MacroStop:
@@ -3607,7 +3829,7 @@ class VoiceSession(SkillsSession):
             return
         self.current_app = app
         await self.press("CTRL+N" if windows else "CMD+N")
-        await asyncio.sleep(POLL_SECONDS * 2)
+        await self.nap(POLL_SECONDS * 2)
         for attempt in range(3):
             snap = await self.snap(budget=3000)
             boxes = [e for e in elements_of(snap) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
@@ -3616,7 +3838,7 @@ class VoiceSession(SkillsSession):
             box = (empty or boxes or [None])[0]
             if box is not None:
                 break
-            await asyncio.sleep(POLL_SECONDS * 2)
+            await self.nap(POLL_SECONDS * 2)
         if box is None:
             rep.error = f"no new note's text area in {app}"
             return
@@ -3624,7 +3846,7 @@ class VoiceSession(SkillsSession):
         data = got.data if got is not None and isinstance(got.data, dict) else {}
         seen = " ".join(str(v) for v in ((data.get("focus") or {}).get("value"), (data.get("readback") or {}).get("value")) if v)
         if not seen:
-            await asyncio.sleep(POLL_SECONDS)
+            await self.nap(POLL_SECONDS)
             snap = await self.snap(budget=3000)
             seen = " ".join(str(e.get("value") or elem_label(e)) for e in elements_of(snap)) if snap is not None else ""
             seen += " " + self.front_title()
@@ -3659,7 +3881,7 @@ class VoiceSession(SkillsSession):
         picked: list[str] = []
         took = ""
         for look in range(8):
-            await asyncio.sleep(POLL_SECONDS * (4 if look == 0 else 2))
+            await self.nap(POLL_SECONDS * (4 if look == 0 else 2))
             snap = await self.snap(budget=3000)
             shown = " ".join([self.front_title(), *(elem_label(e) for e in elements_of(snap))]).casefold() if snap is not None else ""
             # an end Maps can't place on its own ("Oakland") shows a list of suggestions: take its first one
@@ -3727,6 +3949,7 @@ class VoiceSession(SkillsSession):
             if compiled is None:
                 rules = compile_request(self.request, "windows" if os_key == "windows" else "macos", self.settings.strict)
             split_task = None
+            spec: tuple[Step, Any, dict[str, Any]] | None = None  # (step, task, state before it) run ahead of the split
             if compiled is None and self.settings.splitter == "grammar":
                 from . import split
 
@@ -3736,12 +3959,26 @@ class VoiceSession(SkillsSession):
                 else:
                     # the split needs only the request: it runs while the first snapshot is taken
                     split_task = asyncio.create_task(self.grammar_split(self.request))
+                    first = site_by_search(self.request, list(rules[0]))[0] if rules is not None and rules[0] else None
+                    if first is not None and self.settings.speculate and speculative_open(first, self.request):
+                        # v6: the rules' first step opens a named app or an address (nothing is written): it runs while
+                        # the split decodes, and counts only when the split's own first step is the same step
+                        spec = (first, None, self.spec_state())
+                        spec = (first, asyncio.create_task(self.run_step(first, record=False)), spec[2])
+            no_look = lambda st: self.settings.speculate and (speculative_open(st, self.request) or self.screenless(st))
+            ahead_plan = compiled[0] if compiled is not None else (rules[0] if rules is not None else [])
+            looked = False
             try:
-                await self.snap()
+                if spec is None and not (ahead_plan and no_look(ahead_plan[0])):
+                    await self.snap()  # an open step looks at the screen itself, a shell step never does: no snapshot
+                    looked = True
             finally:
                 result.auto_calls += 1
                 if split_task is not None:
                     steps, why = await split_task
+            spec_rep: StepReport | None = None
+            if spec is not None:
+                spec_rep = await spec[1]
             if split_task is not None:
                 if steps:
                     compiled, self.plan_source = (steps, "split"), "e4b"
@@ -3760,15 +3997,29 @@ class VoiceSession(SkillsSession):
                 return await self.hand_over(result, "the request did not compile into steps")
             steps, self.compiled_path = compiled
             steps = site_by_search(self.request, steps)
+            if not looked and spec is None and steps and not no_look(steps[0]):
+                await self.snap()  # the split's first step is not the open or shell step the rules had: look now
             self.trace.write("voice_plan", path=self.compiled_path, source=self.plan_source, steps=[s.record() for s in steps])
             plan, done = list(steps), []
+            ahead: StepReport | None = None
+            if spec is not None and spec_rep is not None:
+                if plan and (plan[0].type, plan[0].args) == (spec[0].type, spec[0].args):
+                    ahead = spec_rep  # the step already ran while the split decoded: its report is the plan's first
+                    self.trace.write("voice_speculative", kept=True, seconds=spec_rep.seconds)
+                else:
+                    self.spec_restore(spec[2])  # another plan: what the early step found is not its evidence
+                    self.trace.write("voice_speculative", kept=False, seconds=spec_rep.seconds)
             while plan:
                 step = plan.pop(0)
                 if time.monotonic() - self.started > self.limits.max_wall_seconds * 0.6:
                     return await self.hand_over(result, "out of time for the plan")
                 if len(self.reports) >= self.MAX_STEPS:
                     return await self.hand_over(result, f"the step budget ({self.MAX_STEPS}) is used up")
-                rep = await self.run_step(step)
+                if ahead is not None:
+                    rep, ahead = ahead, None
+                    self.trace.write("voice_step", **asdict(rep))
+                else:
+                    rep = await self.run_step(step)
                 self.reports.append(rep)
                 if rep.ok and rep.verified:
                     done.append((step, rep))

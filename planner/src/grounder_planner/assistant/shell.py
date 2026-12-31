@@ -253,7 +253,7 @@ def win_file_exists(folder: str, name: str) -> str:
     known = {"desktop": "Desktop", "documents": "MyDocuments", "pictures": "MyPictures", "music": "MyMusic", "videos": "MyVideos"}
     base = (f"[Environment]::GetFolderPath('{known[folder.casefold()]}')" if folder.casefold() in known
             else "(Join-Path $env:USERPROFILE 'Downloads')" if folder.casefold() == "downloads" else _pq(folder))
-    return f"if (Test-Path (Join-Path {base} {_pq(name)})) {{ 'EXISTS=yes' }} else {{ 'EXISTS=no' }}"
+    return f"if (Test-Path -LiteralPath (Join-Path ({base}) {_pq(name)})) {{ 'EXISTS=yes' }} else {{ 'EXISTS=no' }}"
 
 
 def readback(out: str) -> dict[str, Any]:

@@ -606,6 +606,11 @@ class SkillsSession(PlannerSession):
                         "fill in the rest, then finish (completed if the rest is verified)")
         return ""
 
+    def screen_readback_needed(self) -> bool:
+        """Whether a setting must be read back from the screen at finish (a subclass whose change was read back by
+        the system itself says no)."""
+        return True
+
     async def facts(self, intents: list[Any]) -> Facts:
         """The run's verified steps and the document text before the first change and now (read once, at finish,
         only when an intent is about the document's text)."""
@@ -627,7 +632,8 @@ class SkillsSession(PlannerSession):
                 after = next((r.data["after"] for r in reversed(self.history)
                               if r.ok and r.verified is True and isinstance(r.data.get("after"), str)), None)
         screen = dialog_open = None
-        if self.platform_key() != "web" and any(i.kind == "set" for i in intents) and "snapshot" in self.client.tools:
+        if self.platform_key() != "web" and any(i.kind == "set" for i in intents) and "snapshot" in self.client.tools \
+                and self.screen_readback_needed():
             # a setting is read back from the screen as it is now: a fresh snapshot after the last act
             self._skill_name = "postcondition"
             try:

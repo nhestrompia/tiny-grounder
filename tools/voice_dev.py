@@ -1,6 +1,6 @@
 """Run the voice-v0 desktop dev split (tools/voice_dev_tasks.json) on the VMs, one task per VM lock hold.
 
-    python -m tools.voice_dev run OUT [--platform mac|win] [--config CFG] [--tasks FILE] [--only ID ...]
+    python -m tools.voice_dev run OUT [--platform mac|win] [--config CFG] [--tasks FILE] [--keep-browser] [--only ID ...]
     python -m tools.voice_dev report OUT [OUT2]
 
 Per task: take /tmp/tg-<vm>vm.lock (owner "<label> <date>"), set up its scratch folder (and any app state) in the VM,
@@ -194,6 +194,10 @@ def win_gui(vm, t: dict, script: str, timeout: float = 60.0) -> str:
     return str(run_interactive(vm, f"voicedev-{t['id']}", spec, timeout).get("stdout") or "")
 
 
+KEEP_BROWSER = False  # --keep-browser: web requests after the first keep Edge as the last one left it (a sequence)
+KEPT: list[str] = []
+
+
 def win_setup(vm, t: dict) -> None:
     s = [win_prelude(t), "Remove-Item -Recurse -Force $D -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $D | Out-Null;"]
     s += [f"New-Item -ItemType Directory -Force (Join-Path $D '{d}') | Out-Null;" for d in t.get("dirs", [])]
@@ -205,13 +209,15 @@ def win_setup(vm, t: dict) -> None:
         s.append(t["pre"] + ";")
     win_ps(vm, " ".join(s))
     gui = []
-    if t.get("family", "").startswith("web") and not t.get("pre_gui"):
+    if t.get("family", "").startswith("web") and not t.get("pre_gui") and not (KEEP_BROWSER and KEPT):
         # one Edge window with one tab per web request (tabs left from earlier requests slow every UIA call)
         gui += ["Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() };",
                 "for ($i = 0; $i -lt 16 -and (Get-Process msedge -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 };",
                 "Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1;",
                 # a forced stop makes Edge offer "Restore pages" in a window of its own: the flag keeps it away
                 "Start-Process msedge '--hide-crash-restore-bubble','https://example.com/'; Start-Sleep 5;"]
+    if t.get("family", "").startswith("web"):
+        KEPT.append(t["id"])  # --keep-browser: only the run's first web request starts from a clean Edge
     if t.get("explorer"):
         gui += ["@((New-Object -ComObject Shell.Application).Windows()) | ForEach-Object { try { $_.Quit() } catch {} };",
                 "Start-Sleep 1; Start-Process explorer.exe $D; Start-Sleep 3;"]
@@ -372,8 +378,27 @@ def main(argv: list[str]) -> int:
     only = argv[argv.index("--only") + 1:] if "--only" in argv else []
     config = argv[argv.index("--config") + 1] if "--config" in argv else "planner/configs/voice-v0.toml"
     file = Path(argv[argv.index("--tasks") + 1]) if "--tasks" in argv else TASKS
-    only = [a for a in only if a not in ("--tasks", str(file))]
+    only = [a for a in only if a not in ("--tasks", str(file), "--keep-browser")]
     tasks = [t for t in json.loads(file.read_text())["tasks"] if (not plat or t["platform"] == plat) and (not only or t["id"] in only)]
+    global KEEP_BROWSER
+    if "--keep-browser" in argv:
+        # a sequence: the requests run in the order --only names them, one Edge for all of them
+        KEEP_BROWSER = True
+        tasks.sort(key=lambda t: only.index(t["id"]) if t["id"] in only else len(only))
+    try:
+        run_all(tasks, out, config)
+    finally:
+        if any(t["platform"] == "win" for t in tasks) and not os.environ.get("VOICE_DEV_NO_SHELL"):
+            # the run's resident PowerShell and its ssh master (tools/win_shell_server.py), under the VM lock
+            lock = take_lock("win", "t3/voice-v0 dev resident shell stop")
+            try:
+                subprocess.run([sys.executable, "-m", "tools.vm_shell", "win", "--stop"], cwd=REPO, timeout=60, check=False)
+            finally:
+                release(lock)
+    return 0
+
+
+def run_all(tasks: list[dict], out: Path, config: str) -> None:
     for t in tasks:
         row = run_task(t, out, config, "t3/voice-v0 dev")
         if row.get("invalid"):
@@ -384,7 +409,6 @@ def main(argv: list[str]) -> int:
             row = run_task(t, out, config, "t3/voice-v0 dev")
         print(json.dumps({k: row.get(k) for k in ("id", "passed", "false_success", "compiled", "source", "replans", "model_calls", "wall", "steps")},
                          ensure_ascii=False, default=str), flush=True)
-    return 0
 
 
 if __name__ == "__main__":

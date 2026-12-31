@@ -6,7 +6,9 @@ planner/src/grounder_planner/assistant/shell.py).
 
 The script is the last argument; its stdout is printed and its exit code returned. macOS runs it with bash over the
 VM's ssh; Windows runs it in the logged-in desktop session (a hidden, non-admin PowerShell job), so per-user settings
-and the screen are the user's. The VM lock is NOT taken here: the voice session that calls this already holds it
+and the screen are the user's: on one resident PowerShell that the first call starts
+(tools/win_shell_server.py, ~0.05 s a script after that), else as a scheduled-task job (~2.2 s). After a run:
+``python -m tools.vm_shell win --stop`` stops the resident PowerShell and its ssh master. The VM lock is NOT taken here: the voice session that calls this already holds it
 (tools/vm_mcp.py). VM settings come from the environment (MACVM_*, WINVM_*); nothing is printed about them.
 """
 from __future__ import annotations
@@ -33,11 +35,21 @@ def main(argv: list[str]) -> int:
         sys.stdout.write(out)
         return p.returncode
     from demo.winapps.vm import VMConfig, run_interactive
+    from tools import win_shell_server
+
+    vm = VMConfig.from_env_or_args()
+    if script == "--stop":
+        print("resident shell stopped" if win_shell_server.stop(vm) else "no resident shell recorded")
+        return 0
+    fast = win_shell_server.run(vm, script)  # the run's resident PowerShell (tools/win_shell_server.py)
+    if fast is not None:
+        sys.stdout.write(fast[1])
+        return fast[0]
 
     encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     spec = {"command": ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
                         "-EncodedCommand", encoded]}
-    res = run_interactive(VMConfig.from_env_or_args(), f"voiceshell-{int(time.time() * 1000) % 10**9}", spec, 60)
+    res = run_interactive(vm, f"voiceshell-{int(time.time() * 1000) % 10**9}", spec, 60)
     sys.stdout.write(str(res.get("stdout") or ""))
     return 124 if res.get("timeout") else int(res.get("returncode") or 0)
 
