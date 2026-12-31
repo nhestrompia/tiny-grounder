@@ -1,0 +1,339 @@
+"""What a committed utterance is for: the addressee filter (idle) and the interrupt kinds (while the agent acts).
+
+Idle, an utterance starts work only when it reads as a request (a command verb or a request frame, and the step rules
+or the E4B splitter make steps of it), an answer to the open question, a correction or a stop. Everything else
+(fillers, talk to someone else, a podcast in the room) is ignored. There is no wake word.
+
+While the agent acts, an utterance is one of:
+
+* ``stop``: "stop", "never mind", "cancel that", "forget it", "that's enough"
+* ``correction``: "no, the other one", "not that, the blue one", "actually Lisbon", or a new request said over the
+  agent ("open Notes instead")
+* ``hold``: "wait", "hang on", "one sec"
+* ``addition``: "and also mute it", "then email it to me", "mute it too"
+* ``resume``: "ok go on", "carry on" (after a hold)
+* ``other``: not for the agent; the executor resumes at once
+
+Rules decide first. Only an utterance the rules can't place (content words, no marker, not a parseable request) goes to
+E4B, as one constrained call that picks a kind; it never writes steps. No command vocabulary is required: the rules are
+about how people talk (markers, frames), not a fixed phrase list, and E4B covers the rest.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Literal
+
+from .cleanup import clean
+
+Kind = Literal["request", "answer", "stop", "correction", "hold", "addition", "resume", "other"]
+INTERRUPT_KINDS = ("stop", "correction", "hold", "addition", "other")
+
+
+@dataclass
+class Verdict:
+    kind: Kind
+    text: str  # what the utterance asks for, cleaned: the request, the correction's new words, the added request
+    source: str = "rules"  # rules | e4b | e4b-failed
+    reason: str = ""
+    ms: float = 0.0
+    steps: list[Any] = field(default_factory=list)
+
+    @property
+    def directed(self) -> bool:
+        return self.kind != "other"
+
+
+def _norm(text: str) -> str:
+    t = (text or "").lower().replace("’", "'")
+    t = re.sub(r"[^a-z0-9' ]+", " ", t)
+    return " ".join(t.split())
+
+
+FILLER = r"(?:(?:um+|uh+|erm|er|hmm+|mm+|ah+|oh|ok(?:ay)?|so|well|hey|yeah|yes|right|sorry|please|just|actually)\s+)*"
+_FILLER_WORDS = {"um", "umm", "uh", "uhh", "erm", "er", "hmm", "hmmm", "mm", "mmm", "ah", "oh", "ok", "okay", "so", "well",
+                 "hey", "please", "just", "now", "right", "sorry", "a", "the", "it", "that", "this", "there", "for", "me",
+                 "you", "on", "no", "second", "minute", "moment", "sec", "bit", "little", "real", "quick", "quickly"}
+
+# stop: the whole utterance says "stop what you're doing"
+STOP = re.compile(
+    r"^" + FILLER + r"(?:no+\s+)*(?:"
+    r"stop(?:\s+(?:it|that|this|now|everything|there|right there|please|stop))*|cancel(?:\s+(?:it|that|this|everything|please))*|"
+    r"never\s*mind(?:\s+(?:that|it|then))?|nevermind|forget\s+(?:it|that|about\s+it|about\s+that|the\s+whole\s+thing)|"
+    r"(?:that's|that\s+is|thats)\s+enough|enough(?:\s+already)?|abort|halt|quit\s+it|leave\s+it(?:\s+there)?|"
+    r"don't\s+(?:do\s+(?:it|that)|bother|worry\s+about\s+it)|dont\s+(?:do\s+(?:it|that)|bother)|"
+    r"i\s+changed\s+my\s+mind|scratch\s+that|call\s+it\s+off|drop\s+it|no\s+no(?:\s+no)*"
+    r")(?:\s+(?:please|now|thanks|thank\s+you|then|for\s+now|okay|ok))*$")
+# hold: the whole utterance says "pause"
+HOLD = re.compile(
+    r"^" + FILLER + r"(?:"
+    r"wait(?:\s+(?:wait|a\s+(?:sec(?:ond)?|minute|moment|bit)|up|for\s+me))*|hang\s+on(?:\s+a\s+(?:sec(?:ond)?|minute|moment))?|"
+    r"hold\s+(?:on|up|it)(?:\s+a\s+(?:sec(?:ond)?|minute|moment))?|"
+    r"(?:just\s+)?(?:one|a)\s+(?:sec(?:ond)?|moment|minute)|give\s+me\s+a\s+(?:sec(?:ond)?|moment|minute)|"
+    r"pause(?:\s+(?:it|that|for\s+a\s+(?:sec(?:ond)?|moment)))?|let\s+me\s+(?:think|see|check)|not\s+yet|"
+    r"(?:hold|wait)\s+(?:on\s+)?a\s+(?:sec(?:ond)?|minute|moment)"
+    r")(?:\s+(?:please|now|okay|ok|there))*$")
+RESUME = re.compile(
+    r"^" + FILLER + r"(?:"
+    r"(?:ok(?:ay)?\s+)?(?:go\s+on|go\s+ahead|carry\s+on|continue|keep\s+going|resume|proceed|you\s+can\s+(?:go|continue))|"
+    r"(?:ok(?:ay)?\s+)?(?:go|done|all\s+good|that's\s+fine|fine|never\s+mind\s+go\s+on)"
+    r")(?:\s+(?:please|now|then|thanks))*$")
+# correction markers at the start: the rest is the new words (may be empty: "no, that's wrong")
+CORRECTION_HEAD = re.compile(
+    r"^" + FILLER + r"(?:"
+    r"no+(?:pe)?(?:\s+no)*|nah|not\s+(?:that|this|those|these|there|him|her|it)(?:\s+one)?|"
+    r"wrong(?:\s+one)?|that's\s+(?:wrong|not\s+(?:it|right|the\s+one|what\s+i\s+(?:said|meant|asked|wanted)))|"
+    r"that\s+is\s+(?:wrong|not\s+(?:it|right))|thats\s+(?:wrong|not\s+(?:it|right))|"
+    r"actually|i\s+meant|i\s+mean|i\s+said|instead|rather|make\s+(?:it|that)|change\s+(?:it|that)\s+to|"
+    r"wait\s+(?:no|not)|oops|whoops|my\s+bad|correction"
+    r")\b[\s,]*(?P<rest>.*)$")
+CORRECTION_ANY = re.compile(r"\b(?:instead|the other one|the other|other one|not that one|wrong one|i meant|"
+                            r"not the|rather than)\b")
+ADDITION_HEAD = re.compile(
+    r"^" + FILLER + r"(?:"
+    r"and\s+also|and\s+then|and\s+after\s+that|also|then|after\s+that|afterwards|plus|oh\s+and|and|"
+    r"one\s+more\s+thing|while\s+you're\s+at\s+it|while\s+you\s+are\s+at\s+it|when\s+you're\s+done|"
+    r"when\s+you\s+are\s+done|once\s+you're\s+done|once\s+that's\s+done|after\s+you're\s+done"
+    r")\b[\s,]*(?P<rest>.+)$")
+ADDITION_TAIL = re.compile(r"\b(?:too|as\s+well|also)$")
+
+# a request: a command verb first (after cleanup), or a frame that addresses the agent
+COMMAND_VERB = re.compile(
+    r"^(?:open|launch|start|play|pause|resume|search|google|look\s+up|go|head|navigate|visit|browse|turn|set|show|"
+    r"find|close|quit|exit|add|create|make|type|write|read|tell\s+me|switch|change|put|take|move|copy|rename|delete|"
+    r"remove|save|mute|unmute|zip|compress|unzip|remind|new|empty|check|translate|define|convert|mark|bookmark|"
+    r"duplicate|enable|disable|increase|decrease|raise|lower|bring|pull\s+up|minimize|maximise|maximize|scroll|"
+    r"click|press|select|send|reply|email|call|schedule|book|empty|lock|restart|refresh|reload|download|upload|"
+    r"install|uninstall|calculate|compute|count|list|sort|print|share|post|record|capture|screenshot|wake|dim|"
+    r"brighten|connect|disconnect|pair|give\s+me|get\s+me|show\s+me|find\s+me)\b")
+REQUEST_FRAME = re.compile(
+    r"\b(?:can\s+you|could\s+you|would\s+you|will\s+you|would\s+you\s+mind|i\s+want\s+you\s+to|i\s+need\s+you\s+to|"
+    r"i'd\s+like\s+you\s+to|please|let's\s+(?:open|go|check|see|look|play|search|find)|help\s+me|i\s+want\s+to\s+"
+    r"(?:open|see|check|find|play|watch|listen|know|read|search|look)|i\s+need\s+to\s+(?:open|see|check|find|know|"
+    r"search|look)|remind\s+me|tell\s+me|show\s+me|look\s+up|search\s+for)\b")
+# questions the step rules can answer (a web intent with a specific kind), asked directly
+ASSISTANT_QUESTION = re.compile(
+    r"^(?:what's|what\s+is|whats|how's|how\s+is|how\s+much|how\s+many|what\s+time|when\s+is|where\s+is|who\s+is|"
+    r"what\s+does|what\s+are|is\s+it\s+going\s+to|will\s+it|how\s+do\s+you\s+say|how\s+far|how\s+long)\b")
+EXCLAIM = re.compile(r"^(?:what\s+a|what\s+an|how\s+about|how\s+come|how\s+crazy|how\s+cool|who\s+knows|what\s+if)\b")
+SPECIFIC_INTENTS = {"weather", "time", "convert", "currency", "define", "translate", "price", "stock", "crypto",
+                    "directions", "news", "music", "video", "sports", "score", "recipe"}
+
+
+def _only_fillers(t: str) -> bool:
+    return all(w in _FILLER_WORDS for w in t.split())
+
+
+def _rules_parse(text: str, platform: str) -> tuple[list[Any], str] | None:
+    from .steps import compile_request
+
+    try:
+        return compile_request(text, platform)
+    except Exception:  # a rule bug must not take the listener down
+        return None
+
+
+def _weak(step: Any) -> bool:
+    """A rule parse that a sentence from a conversation can produce by accident."""
+    a = step.args
+    if step.type == "read" and not a.get("intent"):
+        return True  # any question at all
+    if step.type in ("toggle", "setting") and not (a.get("appearance") or a.get("uri") or a.get("pane")) \
+            and len(str(a.get("setting", "")).split()) > 3:
+        return True
+    if step.type in ("type", "click", "key", "select") and not a:
+        return True
+    return False
+
+
+def _tail(raw: str, k: int) -> str:
+    """The last ``k`` words of ``raw`` with their case (the normalized text lowercases names)."""
+    words = re.findall(r"[\w'’.-]+", raw or "")
+    return " ".join(words[-k:]).strip(" .") if k else ""
+
+
+def looks_like_request(raw: str, platform: str = "macos") -> tuple[bool, list[Any], str]:
+    """(is a request, rule steps, why). Verb- or frame-anchored, and the step rules parse it (or it is a frame/verb
+    utterance the rules don't know, which the splitter then gets: ``why == "unparsed"``)."""
+    t = _norm(raw)
+    c = clean(raw)
+    cn = _norm(c)
+    if not cn or _only_fillers(cn):
+        return False, [], "filler"
+    if EXCLAIM.match(cn):
+        return False, [], "exclamation"
+    verb = bool(COMMAND_VERB.match(cn))
+    frame = bool(REQUEST_FRAME.search(t))
+    question = bool(ASSISTANT_QUESTION.match(cn))
+    if not (verb or frame or question):
+        return False, [], "no command verb or request frame"
+    parsed = _rules_parse(c, platform)
+    steps = list(parsed[0]) if parsed else []
+    if steps and any(_weak(st) for st in steps):
+        return True, steps, "unparsed"  # a loose parse ("check out our sponsor" as a toggle): the model decides
+    if question and not (verb or frame):
+        # a bare question counts only when the rules read it as one they can answer (weather, time, a definition...)
+        intents = {str(s.args.get("intent", "")) for s in steps}
+        if not intents & SPECIFIC_INTENTS:
+            return False, steps, "a question the rules can't place"
+    if steps:
+        return True, steps, "rules"
+    return True, [], "unparsed"
+
+
+def complete_request(text: str, platform: str = "macos") -> bool:
+    """The listener's text check: the step rules read all of the transcript as a request with no loose step. "Open Safari and" or "set a timer for" never pass (the listener's dangling-word
+    check runs first, and the rules don't parse them)."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    ok, steps, why = looks_like_request(t, platform)
+    return ok and why == "rules" and bool(steps)
+
+
+def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = False) -> Verdict | None:
+    """The rules' verdict, or None when they can't place it (then E4B decides)."""
+    t = _norm(raw)
+    from ..speech.base import is_stop_intent
+
+    if t and (STOP.match(t) or is_stop_intent(raw)):
+        return Verdict("stop", "", reason="stop words")
+    if not t or _only_fillers(t):
+        return Verdict("other", "", reason="filler")
+    if HOLD.match(t):
+        return Verdict("hold" if acting else "other", "", reason="hold words")
+    if acting and RESUME.match(t):
+        return Verdict("resume", "", reason="resume words")
+    if ask_open and not acting:
+        from .session import VoiceSession
+
+        if VoiceSession.CONFIRM.match(raw.strip()) or VoiceSession.NAMED.match(raw.strip()):
+            return Verdict("answer", raw.strip(), reason="answers the open question")
+    m = CORRECTION_HEAD.match(t)
+    if m:
+        rest = clean(_tail(raw, len(m.group("rest").split())))
+        if not acting:
+            # idle: "no, open Notes" is a new request; "no, that's wrong" with nothing to fix is not for us
+            ok, steps, why = looks_like_request(rest, platform) if rest else (False, [], "empty")
+            if ok:
+                return Verdict("request", clean(raw), reason="correction marker + request", steps=steps)
+            return None if rest else Verdict("other", "", reason="correction with nothing running")
+        return Verdict("correction", rest, reason="correction marker")
+    if acting:
+        m = ADDITION_HEAD.match(t)
+        if m and len(m.group("rest").split()) >= 1:
+            rest = clean(_tail(raw, len(m.group("rest").split())))
+            ok, steps, _ = looks_like_request(rest, platform)
+            if ok:
+                return Verdict("addition", rest, reason="addition marker", steps=steps)
+        if ADDITION_TAIL.search(t):
+            words = re.findall(r"[\w'’.-]+", raw)
+            cut = len(t.split()) - len(ADDITION_TAIL.sub("", t).split())
+            body = clean(" ".join(words[:max(0, len(words) - cut)]))
+            ok, steps, _ = looks_like_request(body, platform)
+            if ok:
+                return Verdict("addition", body, reason="too/as well", steps=steps)
+        if CORRECTION_ANY.search(t):
+            return Verdict("correction", clean(raw), reason="correction words")
+    ok, steps, why = looks_like_request(raw, platform)
+    if ok and why == "rules":
+        # a whole request said over the agent replaces what it was doing
+        return Verdict("correction" if acting else "request", clean(raw), reason="request said over the agent" if acting else "rules",
+                       steps=steps)
+    if ok:
+        return None  # verb or frame, but the rules don't parse it: the model decides
+    if why in ("filler", "exclamation", "no command verb or request frame") and len(t.split()) >= 3:
+        # content words but no command shape: talk in the room unless the model hears an instruction in it
+        return Verdict("other", "", reason=why) if not acting else None
+    return Verdict("other", "", reason=why)
+
+
+CLASSIFY_SYSTEM = (
+    "You sort one utterance heard by a voice computer assistant. The assistant {state}. Pick the kind:\n"
+    "- request: the user asks the assistant to do or look up something on the computer\n"
+    "- stop: the user wants the assistant to stop what it is doing\n"
+    "- correction: the user says the assistant got something wrong or wants something different from what it is doing\n"
+    "- hold: the user asks the assistant to pause or wait\n"
+    "- addition: the user adds one more thing to do after the current task\n"
+    "- other: not addressed to the assistant (talking to someone else, thinking aloud, TV, radio, podcast)\n"
+    "If unsure between other and anything else, answer other. Return the kind and the words that say what to do "
+    "(empty if none)."
+)
+CLASSIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"kind": {"type": "string", "enum": ["request", "stop", "correction", "hold", "addition", "other"]},
+                   "words": {"type": "string"}},
+    "required": ["kind", "words"],
+    "additionalProperties": False,
+}
+
+
+class TurnClassifier:
+    """Rules first; E4B only when the rules can't place an utterance. ``provider``: a LlamaCppProvider (or None:
+    rules only, an unplaceable utterance is then ``other``)."""
+
+    def __init__(self, provider: Any = None, platform: str = "macos", slot: int | None = 2,
+                 clock: Callable[[], float] = time.perf_counter) -> None:
+        self.provider = provider
+        self.platform = platform
+        self.slot = slot
+        self.clock = clock
+        self.model_calls = 0
+
+    def classify(self, raw: str, acting: bool, ask_open: bool = False, request: str = "") -> Verdict:
+        t0 = self.clock()
+        v = rule_kind(raw, acting, self.platform, ask_open)
+        if v is None:
+            v = self._model(raw, acting, request)
+        if not acting and v.kind in ("hold", "addition", "resume"):
+            v = Verdict("other", "", v.source, f"{v.kind} with nothing running")
+        if not acting and v.kind == "correction":
+            ok, steps, _ = looks_like_request(v.text or raw, self.platform)
+            v = Verdict("request", clean(raw), v.source, "correction with nothing running", steps=steps) if ok else \
+                Verdict("other", "", v.source, "correction with nothing running")
+        if v.kind == "request" and not v.steps and v.source != "rules":
+            ok, steps, _ = looks_like_request(raw, self.platform)
+            v.steps = steps
+        v.ms = round((self.clock() - t0) * 1000, 1)
+        return v
+
+    def _model(self, raw: str, acting: bool, request: str) -> Verdict:
+        if self.provider is None:
+            return Verdict("other", "", "rules", "unplaced, no model")
+        from ..decisions import response_format
+
+        state = (f"is busy doing this request: {request!r}" if request else "is busy with a request") if acting \
+            else "is idle, waiting for a request"
+        msgs = [{"role": "system", "content": CLASSIFY_SYSTEM.format(state=state)},
+                {"role": "user", "content": json.dumps({"utterance": raw})}]
+        kw: dict[str, Any] = {"response_format": response_format(CLASSIFY_SCHEMA)}
+        if self.slot is not None:
+            kw["slot"] = self.slot
+        try:
+            turn = self.provider.chat(msgs, [], thinking=False, **kw)
+            data = json.loads(turn.content)
+            self.model_calls += 1
+            kind = data.get("kind", "other")
+            words = clean(str(data.get("words") or ""))
+        except Exception as exc:  # the server is down or the output broke: never act on a guess
+            return Verdict("other", "", "e4b-failed", f"{type(exc).__name__}: {exc}"[:200])
+        if kind not in ("request", "stop", "correction", "hold", "addition", "other"):
+            kind = "other"
+        if kind == "request" and not acting:
+            ok, steps, why = looks_like_request(raw, self.platform)
+            if not ok and why != "unparsed" and not REQUEST_FRAME.search(_norm(raw)):
+                return Verdict("other", "", "e4b", f"model said request, but {why}")
+            return Verdict("request", clean(raw), "e4b", "model", steps=steps)
+        if kind == "request" and acting:
+            kind = "correction"
+        return Verdict(kind, words if kind in ("correction", "addition") else "", "e4b", "model")  # type: ignore[arg-type]
+
+
+def merge_correction(request: str, words: str) -> str:
+    """The request with the correction applied, through cleanup's own "X, actually Y" rule."""
+    words = (words or "").strip(" ,.")
+    if not words:
+        return request
+    return clean(f"{request}, actually {words}")
