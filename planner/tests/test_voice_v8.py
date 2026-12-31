@@ -474,3 +474,20 @@ def test_v8_the_windows_app_picker_gets_the_named_app_just_once(monkeypatch) -> 
     s._last_receipt = SimpleNamespace(ok=True, data={"steps": [{"op": "key", "focus_readback": {"name": "Text editor"}}]},
                                       payload={}, text="")
     assert not asyncio.run(s.pick_open_with("Notepad"))
+
+
+# ------------------------------------------------------------------ round 2: wrong changes the v8 dev set found
+
+def test_v8_appearance_only_for_a_request_about_it() -> None:
+    import pytest
+    from grounder_planner.assistant import split as sp
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "setting", "args": {"name": "appearance", "on": None, "value": "Plain Text"}}],
+                    "make the editor start new documents as plain text", "macos")
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "toggle", "args": {"setting": "dark mode", "on": True}}], "make the font bigger", "macos")
+    got = sp.to_steps([{"type": "setting", "args": {"name": "appearance", "on": True, "value": None}}],
+                      "switch my mac over to the dark theme", "macos")
+    assert got[0].args == {"setting": "dark mode", "on": True, "appearance": "Dark"}
+    got = sp.to_steps([{"type": "toggle", "args": {"setting": "light mode", "on": True}}], "go back to light mode", "macos")
+    assert got[0].args["on"] is False

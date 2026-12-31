@@ -474,7 +474,12 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         elif kind == "setting":
             name = a["name"]
             if name == "appearance":
-                on = a.get("on") if a.get("on") is not None else "light" not in _words(str(a.get("value") or ""))
+                # v8: the system's appearance only when the request is about it (a model once turned dark mode on for
+                # "make textedit start new documents as plain text": value "Plain Text"), and only to dark or light
+                value = _words(str(a.get("value") or ""))
+                if not APPEARANCE_ASK.search(request) or (value and not re.search(r"\b(?:dark|light|night|day|auto)\b", value)):
+                    raise SplitRefused(f"appearance {a.get('value')!r} for a request that doesn't ask for dark or light mode")
+                on = a.get("on") if a.get("on") is not None else "light" not in value
                 out.append(Step("toggle", {"setting": "dark mode", "on": bool(on), "appearance": "Dark" if on else "Light"}, source="split"))
                 continue
             if os_key not in SETTINGS.get(name, {}):
@@ -490,6 +495,8 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         elif kind == "toggle":
             args = {"setting": a["setting"], "on": a["on"]}
             if _words(a["setting"]) in ("dark mode", "dark", "light mode"):
+                if not APPEARANCE_ASK.search(request):
+                    raise SplitRefused(f"{a['setting']!r} for a request that doesn't ask for dark or light mode")
                 on = a["on"] if _words(a["setting"]) != "light mode" else not a["on"]
                 args = {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}
             out.append(Step("toggle", args, source="split"))
@@ -576,6 +583,9 @@ WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put o
                    r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b", re.I)
 # a click a model writes for "play it" on a video or music results page: the first result
 PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
+
+
+APPEARANCE_ASK = re.compile(r"(?i)\b(?:dark|light|night)\s*(?:mode|theme|appearance)?\b|\bappearance\b|\btheme\b")
 
 
 def is_question(request: str) -> bool:
