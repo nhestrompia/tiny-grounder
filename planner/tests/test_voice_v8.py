@@ -3,6 +3,7 @@ popups that hold the foreground, quitting an app with several windows, bounded o
 phrasing here is a generic voice-assistant request, never a benchmark task."""
 from __future__ import annotations
 
+import pytest
 import json
 import re
 from pathlib import Path
@@ -635,3 +636,21 @@ def test_v8_a_conversion_always_reads_its_value() -> None:
     for r in ("convert one kilogram to ounces", "kilograms to ounces, how many ounces make one kilo"):
         st = sp.to_steps([{"type": "open", "args": {"intent": "convert", "query": "1 kilogram to ounces"}}], r, "macos")
         assert [s.type for s in st] == ["open", "read"] and st[1].args["question"] == "amount", r
+
+
+def test_v8_a_search_query_of_the_requests_words_in_another_order() -> None:
+    from grounder_planner.assistant import split as sp
+    st = sp.to_steps([{"type": "search", "args": {"query": "vue framework github stars"}}],
+                     "roughly how many github stars has the vue framework got", "windows")
+    assert st[0].type == "search"
+    with pytest.raises(sp.SplitRefused):
+        sp.to_steps([{"type": "search", "args": {"query": "react github stars"}}],
+                    "roughly how many github stars has the vue framework got", "windows")
+
+
+def test_v8_a_search_for_a_question_reads_the_answer() -> None:
+    from grounder_planner.assistant import split as sp
+    st = sp.to_steps([{"type": "search", "args": {"query": "vue framework github stars"}}],
+                     "roughly how many github stars has the vue framework got", "windows")
+    assert [s.type for s in st] == ["search", "read"]
+    assert [s.type for s in sp.to_steps([{"type": "search", "args": {"query": "cat videos"}}], "search for cat videos", "windows")] == ["search"]

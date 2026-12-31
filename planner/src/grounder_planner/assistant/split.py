@@ -388,6 +388,14 @@ def _own_words(text: str, request: str) -> bool:
     return bool(t) and (t in r or t.replace(" ", "") in r.replace(" ", ""))
 
 
+def _query_words_in(query: str, request: str) -> bool:
+    """v8: a search query is read-only: every one of its words is one of the request's own (any order, a plural's
+    singular too) - "vue framework github stars" for "how many github stars has the vue framework got"."""
+    stem = lambda w: w[:-1] if len(w) > 3 and w.endswith("s") else w
+    q, r = _words(query).split(), {stem(w) for w in _words(request).split()}
+    return bool(q) and all(stem(w) in r for w in q)
+
+
 def _language_in(request: str) -> str:
     t = _words(request)
     hits = [lang for lang in LANGUAGES if re.search(rf"\b{lang}\b", t)]
@@ -472,7 +480,7 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
             if kind in ("type", "add_note", "add_reminder", "append", "new_text_file") and a.get(key) \
                     and not _own_words(a[key], request):
                 raise SplitRefused(f"{kind} text {a[key]!r} is not the request's own words")
-        if kind == "search" and not _own_words(a.get("query") or "", request):
+        if kind == "search" and not _own_words(a.get("query") or "", request) and not _query_words_in(a.get("query") or "", request):
             raise SplitRefused(f"search query {a.get('query')!r} is not the request's own words")
         if kind in ("open", "quit"):
             app = app_name(a["app"], platform) or strip_article(a["app"])
@@ -620,6 +628,10 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
     answer back (a landing on the page is not an answer)."""
     intent = _last_web_intent(steps)
     if not intent:
+        if steps and steps[-1].type == "search" and is_question(request):
+            # v8: a web search for a question ends with its answer read back, as an opened search does
+            return value_read(list(steps) + [Step("read", {"question": read_kind("search", request), "intent": "search"},
+                                                  source="split")], request)
         return steps
     out = list(steps)
     if intent in ("video", "music") and WATCH.search(request or "") \
