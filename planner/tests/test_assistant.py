@@ -498,6 +498,11 @@ def test_navigate_without_a_completion_just_presses_return(monkeypatch) -> None:
     monkeypatch.setattr(s, "act", fake_act)
     asyncio.run(s.type_address("ax-safari:r1:ax43", "bing.com/search?q=x"))
     assert [a["chord"] for batch in acts for a in batch if a.get("op") == "key"] == ["RETURN"]
+    # v6: an address with a path is typed and submitted in one act (one walk of the old page)
+    assert len(acts) == 1 and [a["op"] for a in acts[0]] == ["focus", "type", "key"]
+    acts.clear()
+    asyncio.run(s.type_address("ax-safari:r1:ax43", "bing.com", [{"op": "wait", "text": "x", "gone": True}]))
+    assert len(acts) >= 2 and [a["op"] for a in acts[-1]] == ["key", "wait"]  # a bare domain keeps its completion check
 
 
 def test_address_value_reads_a_field_change_in_an_act_receipt() -> None:
@@ -2865,3 +2870,19 @@ def test_v6_the_line_form_round_trips_every_few_shot_and_rejects_bad_lines() -> 
         sp.parse_kv("not_a_type|x=1")
     assert all(f"v-{k.replace('_', '-')} ::=" in sp.GRAMMAR_KV for k in sp.ARGS)
     assert '{"steps' not in sp.CONVENTIONS_KV
+
+
+def test_v6_a_dictionary_heading_is_not_a_definition() -> None:
+    body = "EPHEMERAL Definition & Meaning - Merriam-Webster\\nlasting a very short time\\nDefinition & Meaning"
+    for v in ("Definition & Meaning", "GREGARIOUS Definition & Meaning - Merriam-Webster"):
+        req = "can you look up what gregarious means" if "GREG" in v else "what's the meaning of ephemeral"
+        b = body if "GREG" not in v else v + "\\n" + v + "\\nlikes company"
+        assert "heading" in vs.answer_problem(req, v, b, "Some Other Tab - Safari")
+    assert vs.answer_problem("what's the meaning of ephemeral", "lasting a very short time", body, "x") == ""
+    assert vs.answer_problem("how tall is the tower", "330 m", "the tower is 330 m tall", "x") == ""
+
+
+def test_v6_a_listed_sound_file_is_looked_for_in_its_player_not_the_text_editor() -> None:
+    pats = dict((a, p) for p, a in vs.MAC_VIEWERS)
+    assert re.search(pats["QuickTime Player"], "doorbell recording.aiff")
+    assert re.search(pats["Preview"], "scan.pdf") and not re.search(pats["Preview"], "notes.txt")

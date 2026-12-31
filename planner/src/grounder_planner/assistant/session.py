@@ -617,6 +617,17 @@ def field_word(request: str) -> str:
     return next((word for pat, word in ASK_FIELD if pat.search(request or "")), "")
 
 
+# the macOS app a file of this kind opens in by default (its window names the file)
+MAC_VIEWERS = ((r"(?i)\.(?:aiff?|wav|mp3|m4a|aac|mov|mp4|m4v)$", "QuickTime Player"),
+               (r"(?i)\.(?:pdf|png|jpe?g|gif|heic|tiff?)$", "Preview"))
+
+
+DEFINE_ASK = re.compile(r"(?i)\b(?:meaning|define|definitions?)\b|\bmeans?\s*[?.!]*\s*$|\bdoes\b.*\bmean\b")
+HEADING_WORDS = frozenset("definition definitions meaning meanings define defined synonyms synonym usage examples "
+                          "and of the a an in english dictionary merriam webster cambridge oxford collins thesaurus "
+                          "vocabulary com word pronunciation".split())
+
+
 def answer_problem(request: str, value: str, body: str, title: str) -> str:
     """Why ``value`` is not an answer to ``request`` read from the page body ("" when it is one): it must be in the
     page's own text (not only its title), not a generic word, and of the value type the request asks for."""
@@ -635,6 +646,13 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
     if page and (v.strip(" .").casefold() == page or (len(v) > 20 and v.strip(" .").casefold() in page)):
         # v6: the tab's own title, however often the page repeats it ("WORD Definition & Meaning - Site")
         return "the answer is only the page's title"
+    if DEFINE_ASK.search(request):
+        # v6: a dictionary page's heading ("EPHEMERAL Definition & Meaning - Merriam-Webster") names the word, not
+        # its meaning: a definition says something beyond the word, "definition"/"meaning" and the site's name
+        said = set(re.findall(r"[a-z']+", request.casefold()))
+        rest = [w for w in re.findall(r"[a-z']+", v.casefold()) if w not in said and w not in HEADING_WORDS]
+        if len(rest) < 2:
+            return f"{v!r} is a heading, not the meaning"
     if NUMBER_ASK.search(request) and not re.search(r"\d", v):
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
@@ -2052,7 +2070,13 @@ class VoiceSession(SkillsSession):
         """Type a bare address, then Enter. A browser completes a typed domain inline from its history
         ("youtube.com" -> "youtube.com/watch?v=..."), and Enter would open that entry: when the field shows more than
         was typed, Delete first drops the selected completion. (A typed scheme is not an option: the GUI-only benches
-        refuse http:// arguments.) ``wait`` rides on the Enter's act."""
+        refuse http:// arguments.) ``wait`` rides on the Enter's act. v6: an address with a path or query is submitted in the same act (one walk
+        of the old page instead of two); history rarely completes past a typed path, and a wrong landing is refused by
+        the landing check."""
+        if re.search(r"[/?]", text):
+            self.trace.write("voice_address_one_act", typed=text[:200])
+            return await self.act({"op": "focus", "ref": addr}, {"op": "type", "ref": addr, "text": text, "replace": True},
+                                  {"op": "key", "chord": "RETURN"}, *(wait or []))
         receipt = await self.act({"op": "focus", "ref": addr}, {"op": "type", "ref": addr, "text": text, "replace": True})
         if receipt is None or not receipt.ok:
             return receipt
@@ -3440,6 +3464,7 @@ class VoiceSession(SkillsSession):
     async def do_open_item(self, step: Step, rep: StepReport) -> None:
         """Select the file in the file browser (searching when it isn't listed), open it, and see its window."""
         opened_ref: str | None = None
+        here: dict[str, Any] | None = None
         if step.args.get("from") and not await self.open_from(step, rep):
             return
         item = step.args["item"]
@@ -3468,8 +3493,14 @@ class VoiceSession(SkillsSession):
         chord = "ENTER" if self.platform_key() == "windows" else "CMD+DOWN"
         await self.press(chord, opened_ref or await self.item_ref(item) or self.selected_ref())
         rep.path = "skill"
+        # v6: the listed file's own name says what it is ("doorbell recording.aiff" for "the doorbell recording"): a
+        # sound, a film, a PDF or a picture opens in its viewer, never in the text editor
+        listed = elem_label(here) if here is not None else ""
+        named = listed if re.search(r"\.\w{2,4}$", listed) else item
         app = step.args.get("app") or ("Notepad" if self.platform_key() == "windows" else "TextEdit") \
-            if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", item) or not re.search(r"\.\w{2,4}$", item) else step.args.get("app")
+            if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", named) or not re.search(r"\.\w{2,4}$", named) else step.args.get("app")
+        if not app and self.platform_key() == "macos":
+            app = next((a for pat, a in MAC_VIEWERS if re.search(pat, named)), None)
         if app:
             # the app that opened the document, raised (a plain snapshot stays on the file browser's surface); by the
             # window's name only when the app's front window is another document (each miss waits out a timeout)
