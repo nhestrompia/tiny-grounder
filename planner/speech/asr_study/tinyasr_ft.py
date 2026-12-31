@@ -366,7 +366,20 @@ def cmd_train(a) -> int:
     task = load_items(a.train_manifest)
     replay = load_items(a.replay_manifest) if a.replay_manifest else []
     print(f"train: {len(task)} task clips, {len(replay)} replay clips, replay share {a.replay_share}", flush=True)
+    if a.train_only:  # freeze everything but these parameter-name prefixes (e.g. decoder.,joiner.,encoder.encoders.5.)
+        keep = tuple(x for x in a.train_only.split(",") if x)
+        for n_, p_ in model.named_parameters():
+            if not n_.startswith(keep):
+                p_.requires_grad_(False)
+    teacher = None
+    if a.distill > 0:  # the recipe's v5 distillation: encoder-output MSE to the frozen start model (anti-forgetting)
+        import copy
+        teacher = copy.deepcopy(model).eval()
+        for p_ in teacher.parameters():
+            p_.requires_grad_(False)
     params = [p for p in model.parameters() if p.requires_grad]
+    print(f"trainable params: {sum(p.numel() for p in params) / 1e6:.2f}M of "
+          f"{sum(p.numel() for p in model.parameters()) / 1e6:.2f}M; distill {a.distill}", flush=True)
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
     sched = lambda s: min(1.0, (s + 1) / a.warmup) * (0.5 * (1 + math.cos(math.pi * min(1.0, s / a.steps))) * 0.9 + 0.1)  # noqa: E731
     cache: dict[Path, torch.Tensor] = {}
@@ -386,10 +399,11 @@ def cmd_train(a) -> int:
     t0 = time.perf_counter()
     model.decoder._lstm_cache = None
     for step in range(a.steps):
-        batch = []
+        batch, is_rep = [], []
         for _ in range(a.batch):
-            src = replay if (replay and random.random() < a.replay_share) else task
-            batch.append(random.choice(src))
+            r_ = bool(replay) and random.random() < a.replay_share
+            batch.append(random.choice(replay if r_ else task))
+            is_rep.append(r_)
         fs = [feats(p, True) for p, _ in batch]
         ys = [tok.encode(t) for _, t in batch]
         T = max(f.shape[0] for f in fs)
@@ -406,6 +420,22 @@ def cmd_train(a) -> int:
         loss_vec = tdt_joint_loss(model.joiner, enc, enc_lens, dec, y_pad, y_lens,
                                   allowed.unsqueeze(0).expand(len(batch), -1), blank, model.tdt_durations, sigma=0.05)
         loss = loss_vec.sum() / max(1, int(y_lens.sum()))
+        dist = None
+        if teacher is not None:
+            keep_b = torch.tensor([r_ or a.distill_all for r_ in is_rep], device=dev)
+            if keep_b.any():
+                with torch.no_grad():
+                    teacher._v5_lang = model._v5_lang
+                    teacher.encoder._force_chunk = getattr(model.encoder, "_last_chunk", None)
+                    try:
+                        t_enc, _ = teacher.forward_encoder(x, x_lens)
+                    finally:
+                        teacher.encoder._force_chunk = None
+                n = min(enc.shape[1], t_enc.shape[1])
+                valid = (torch.arange(n, device=dev)[None, :] < enc_lens[:, None]) & keep_b[:, None]
+                d = ((enc[:, :n] - t_enc[:, :n]) ** 2).mean(-1)
+                dist = (d * valid).sum() / max(1, int(valid.sum()))
+                loss = loss + a.distill * dist
         for g in opt.param_groups:
             g["lr"] = a.lr * sched(step)
         opt.zero_grad(set_to_none=True)
@@ -413,12 +443,24 @@ def cmd_train(a) -> int:
         gn = torch.nn.utils.clip_grad_norm_(params, a.clip)
         opt.step()
         if step % 10 == 0 or step == a.steps - 1:
-            msg = (f"step {step} loss/token {loss.item():.4f} grad {float(gn):.2f} lr {a.lr * sched(step):.2e} "
+            msg = (f"step {step} loss/token {loss.item():.4f} distill {float(dist) if dist is not None else 0:.4f} "
+                   f"grad {float(gn):.2f} lr {a.lr * sched(step):.2e} "
                    f"elapsed {time.perf_counter() - t0:.0f}s load {os.getloadavg()[0]:.1f}")
             print(msg, flush=True)
             log.write(msg + "\n"); log.flush()
         if (step + 1) % a.save_every == 0 or step == a.steps - 1:
             save(model, ck, a.out_dir / f"step-{step + 1}.pt")
+    return 0
+
+
+def cmd_avg(a) -> int:
+    """Uniform weight average of training checkpoints (float32; the recipe's checkpoint.py does the same)."""
+    cks = [torch.load(p, map_location="cpu", weights_only=False) for p in a.ckpts]
+    out = dict(cks[0])
+    out["model"] = {k: (sum(c["model"][k].double() for c in cks) / len(cks)).to(v.dtype) if v.is_floating_point() else v
+                    for k, v in cks[0]["model"].items()}
+    torch.save(out, a.out)
+    print(f"averaged {len(cks)} checkpoints -> {a.out}")
     return 0
 
 
@@ -457,10 +499,16 @@ def main(argv=None) -> int:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--qat", action="store_true")
     p.add_argument("--batch-count", type=float, default=200000.0, help="ScheduledFloat clock (end of training)")
+    p.add_argument("--train-only", default="", help="comma-separated parameter-name prefixes to train; the rest frozen")
+    p.add_argument("--distill", type=float, default=0.0, help="weight of the encoder-output MSE to the start model")
+    p.add_argument("--distill-all", action="store_true", help="distil on task clips too, not only replay")
+    p = sub.add_parser("avg")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("ckpts", type=Path, nargs="+")
     a = ap.parse_args(argv)
     if a.cmd == "train":
         a.out_dir.mkdir(parents=True, exist_ok=True)
-    return {"topt": cmd_topt, "export": cmd_export, "decode": cmd_decode, "train": cmd_train}[a.cmd](a)
+    return {"topt": cmd_topt, "export": cmd_export, "decode": cmd_decode, "train": cmd_train, "avg": cmd_avg}[a.cmd](a)
 
 
 if __name__ == "__main__":

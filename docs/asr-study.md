@@ -227,6 +227,28 @@ the converged model was trained with its start-of-training regularisation (dropo
 After 200 steps, LibriSpeech WER went 4.7 → 13.5, critical words 88.4 → 83.5, and stop words 80 → 58. The
 toolkit now sets `batch_count` to the end-of-schedule value (`--batch-count 200000`).
 
+**What the successful community fine-tunes did.** I read both threads in full.
+
+* **Persian Lombalo** (tinyasr issue #20, GPL-3.0, from en-fa via Shenava-Rizeh):
+  * Data: 89.8 h of Neyshekar read speech, speaker-disjoint splits.
+  * Training: 5 epochs, 36.5k steps, peak LR 5e-6 with 300 warmup steps, 48 s duration batches, BF16, QAT
+    on, knowledge distillation (`kd=1`; the README does not say against what). It ran on one RTX 4060 Ti 8 GB in 2 h 39 min.
+  * Selection: export every epoch, keep the best by validation WER, then try weight mixtures.
+  * Result: Neyshekar test WER 10.96 → 4.99. The upstream author replied that it *"improves WER on specific
+    test set, very same you trained on. On FLEURS/CV I see no difference."*
+* **Tanglish** (discussion #117, from ta-te-kn-ml):
+  * Data: continued training on many corpora (IndicVoices, Kathbath, Shrutilipi, Vaani, SPRING-INX,
+    IISc-MILE, Common Voice) with rewritten labels.
+  * Method: label filtering, noise/echo/codec augmentation, and a weight average of two runs.
+  * Result: big in-domain gains (IndicVoices 61.5 → 29.4) and a small loss on formal read speech (FLEURS
+    25.7 → 27.8, CV 30.5 → 32.4). The author also found beam 4 ≈ beam 8, while greedy decoding cost 2–3 WER
+    points.
+
+The lesson for us: both used tens to hundreds of hours of real speech and very low LRs, and both kept
+general speech in the mix. Upstream's "distillation" is an encoder-output MSE to the frozen starting model on
+replay utterances, which works against forgetting. Even then, gains stay in-domain. Our pilots use 660 TTS
+clips.
+
 <!-- FINETUNE -->
 
 ## 7. Always-on interrupt words
