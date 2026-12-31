@@ -51,17 +51,26 @@ fn main() {
         if pad > 0 { let mut v = vec![0.0f32; pad]; v.extend_from_slice(&pcm); v.extend(std::iter::repeat(0.0f32).take(pad)); pcm = v; }
         let name = std::path::Path::new(p).file_name().unwrap().to_string_lossy().to_string();
         let phrases: Vec<&str> = ctx.get(&name).map(|v| v.iter().map(|x| x.as_str()).collect()).unwrap_or_default();
+        let _ = m.take_nbest();
         let (text, dt, fin) = if stream {
             let opt = tinyasr::Options { beam, ..Default::default() };
             let t1 = Instant::now();
             let mut s = tinyasr::Session::new(&m, &a[3], opt).unwrap();
             if !phrases.is_empty() { s.set_context_phrases(&phrases, score); }
+            // KW: a second, always-on listener Session over the same Models (shared weights), biased to the interrupt words
+            let kw: Vec<String> = std::env::var("KW").map(|v| v.split('|').map(String::from).collect()).unwrap_or_default();
+            let mut l = if kw.is_empty() { None } else {
+                let mut l = tinyasr::Session::new(&m, &a[3], tinyasr::Options { beam: std::env::var("KW_BEAM").ok().and_then(|x| x.parse().ok()).unwrap_or(4), ..Default::default() }).unwrap();
+                let k: Vec<&str> = kw.iter().map(|x| x.as_str()).collect();
+                l.set_context_phrases(&k, std::env::var("KW_SCORE").ok().and_then(|x| x.parse().ok()).unwrap_or(1.5)); Some(l) };
+            let mut heard: Vec<tinyasr::Word> = Vec::new();
             let mut committed: Vec<tinyasr::Word> = Vec::new();
             let mut apply = |ev: Vec<tinyasr::Event>, c: &mut Vec<tinyasr::Word>| for e in ev { match e {
                 tinyasr::Event::Commit(w) => c.extend(w), tinyasr::Event::Replace(w) => *c = w, _ => {} } };
-            for ch in pcm.chunks(10240) { let ev = s.push(ch); apply(ev, &mut committed); }
+            for ch in pcm.chunks(10240) { let ev = s.push(ch); apply(ev, &mut committed); if let Some(l) = l.as_mut() { let ev = l.push(ch); apply(ev, &mut heard); } }
             let tf = Instant::now();
             let ev = s.finish(); apply(ev, &mut committed);
+            if let Some(l) = l.as_mut() { let ev = l.finish(); apply(ev, &mut heard); eprintln!("{{\"clip\": \"{}\", \"listener\": \"{}\"}}", esc(&name), esc(&words_text(&heard))); }
             (words_text(&committed), t1.elapsed().as_secs_f64(), Some(tf.elapsed().as_secs_f64()))
         } else {
             let t1 = Instant::now();
@@ -72,7 +81,12 @@ fn main() {
             for ws in t.by_ref() { words.extend(ws); }
             (words_text(&words), t1.elapsed().as_secs_f64(), None)
         };
-        let fin_s = fin.map(|f| format!(", \"final_s\": {:.4}", f)).unwrap_or_default();
+        let mut fin_s = fin.map(|f| format!(", \"final_s\": {:.4}", f)).unwrap_or_default();
+        let nb = m.take_nbest();
+        if nb.len() == 1 {  // n-best only for a clip searched as one piece (commands)
+            let items: Vec<String> = nb[0].iter().map(|(t, lp)| format!("[\"{}\", {:.4}]", esc(t), lp)).collect();
+            fin_s.push_str(&format!(", \"nbest\": [{}]", items.join(", ")));
+        }
         println!("{{\"clip\": \"{}\", \"text\": \"{}\", \"decode_s\": {:.4}, \"audio_s\": {:.3}{}}}", esc(&name), esc(&text), dt, pcm.len() as f64 / 16000.0, fin_s);
     }
     eprintln!("{{\"peak_rss\": {}}}", maxrss());

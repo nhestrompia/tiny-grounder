@@ -97,7 +97,7 @@ def main(argv=None) -> int:
         write(meta, rows, clips, a.names_weight, a.grammar_weight, cache, sys.stdout)
         return 0
     tmp = a.inp.with_suffix(".grid.jsonl")
-    for wa, wb in itertools.product([0.0, 0.5, 1.0, 2.0, 4.0], [0.0, 0.5, 1.0, 2.0]):
+    for wa, wb in itertools.product([0.0, 1.0, 2.0, 4.0, 8.0, 16.0], [0.0, 1.0, 2.0, 4.0, 8.0]):
         with tmp.open("w") as f:
             write(meta, rows, clips, wa, wb, cache, f)
         o = score_file(tmp, clips)
