@@ -1380,7 +1380,130 @@ is pinned to the browser surface it opened.
 
 **Tests:** planner 922 passed, 2 skipped (leakage tests included). Root 3416 passed, 81 skipped.
 
+## voice-v7 (tiny-grounder from PR #50)
+
+The same voice agent (`t3/voice-v0` at e7419837, config `voice-v6.toml`) measured on two tiny-grounders, run one
+after the other per task on the same VMs and host (Dec 31):
+- **Arm A:** the current tiny-grounder on this branch.
+- **Arm B:** `grounder_tool/`, `grounder/`, `demo/` and `tests/` taken verbatim from PR #50
+  (`t3/cross-platform-efficiency` at 70778a22). The one merge conflict, `demo/macapps/remote.py` (bench setup
+  timeouts), was resolved with PR #50's hunks. `tools/readme_bench.py`, `tools/webarena.py` and
+  `runs/webarena/compare/` also came from PR #50, only because its root tests import them. Arm B is local only;
+  nothing of it is pushed here.
+
+**Contract:** PR #50 doesn't change what the voice executor relies on: the tool names and arguments, and the receipt
+fields it reads (`dispatched`, `page_replaced`, `readback`, `state_changes`, `focus`, `first_rows`, `collections`,
+`windows`, `next_call`). Neither arm needed a voice-side change.
+
+**How it ran:**
+- Each task ran on both arms, alternating which arm went first. Each run was one bench runner process, which deploys
+  that arm's tiny-grounder (and on Mac its Swift helpers) into the VM at start. After every run, the md5 of 7
+  server/extract files (+2 Mac helpers) in the VM was checked against the arm. All 106 runs matched, and the two arms'
+  files differ, so the check tells them apart. The settings dev runner doesn't deploy, so the arm was deployed before
+  each settings run.
+- **Load gate:** before each run, the 1-minute load had to be under 6. After a sample of 6 or more, it had to stay
+  under 6 for 3 minutes first. Above 15, the run would have been stopped and redone. Load during the runs was
+  2.6–6.9, with no stop.
+- Before Win web, the leftover windows from my dev runs (two File Explorer windows) were closed by their Close-button
+  refs, so both arms started from the same Edge state.
+
+**Step 1, the post-freeze fixes on my dev requests (arm A, host load 12–38, timings not usable):**
+
+| set | pass | claimed but failed |
+|---|---|---|
+| Mac (35) | 31/35 | 0 |
+| Windows (37) | 32/37 (first pass 29/37) | 0 |
+| media then web, Edge not reset (8) | 6/8 (first attempt 0/8) | 0 |
+
+- The TextEdit request passes again: content-writing steps keep the goal check.
+- On Windows, an Edge "Translate page from Russian?" bubble, left by a translate request, held the foreground.
+  tiny-grounder then refused keys to Edge. Every request ended blocked, with no keyless input (14 navigations refused
+  for want of an address ref, 0 keys sent without a ref). After the bubble went away, 3 of the 6 failed requests
+  passed on rerun.
+- 10 Windows requests were cut off by ssh timeouts under the load and were resumed.
+
+### Results
+
+Haiku is the existing records on the same tasks (no Haiku runs on this branch).
+
+| set | tasks | pass A / B / Haiku | claimed-but-failed A / B / Haiku | median done A / B / Haiku | p90 done A / B / Haiku | median tool calls A / B / Haiku | model calls A / B, Haiku turns |
+|---|---|---|---|---|---|---|---|
+| Mac desktop | 30 | 21 / 21 / 26 | 0 / 0 / 2 | **5.1** / 6.1 / 16.3 s | **8.9** / 9.9 / 36.6 s | 9.5 / 9.0 / 12.5 | 33 / 33, 437 |
+| Win web, product | 23 | 6 / 7 / 14 | 2 / 2 / 9 | **3.9** / 4.4 / 12.8 s | 19.8 / **18.0** / 38.7 s | 9 / 11 / 8 | 48 / 47, 274 |
+| Win settings | 4 | 3 / 3 / n/a | 0 / 0 | 7.4 / 8.4 s | | 1 model call each | |
+
+- **Mac:** the same 21 tasks pass in both arms. Arm B is slower: faster on only 9 of 30 tasks. The gap is mostly in
+  `open`, 1587 ms per call against 807 ms. Acts are 684 against 561 ms; snapshots are about the same.
+- **Win web:** the arms differ on one task. Arm A got 16 `server_error` codes, all in that one task (the video task),
+  and failed it; arm B passed it. Neither arm cascaded: 0 `ambiguous_surface` in both (v6: 28), and each had 2
+  `unknown_surface` and 1 `open_failed`. The keyless guard refused 5 keyless steps in each arm, and no keyless input
+  reached a window. 6–7 of 23 is still far below Haiku's 14, though Haiku claimed 9 false successes against our 2.
+- **Win settings:** the same 3 of 4 pass (the 24-hour clock fails in both).
+
+**Latency (tools/voice_latency.py: plan ready / first action / done, median; done p90):**
+
+| set | arm A | arm B |
+|---|---|---|
+| Mac desktop | 0.79 / 0.81 / 4.92 s, p90 8.67 s | 0.95 / 0.97 / 5.84 s, p90 9.69 s |
+| Win web | 0.58 / 0.75 / 3.71 s, p90 19.57 s | 0.57 / 0.69 / 4.17 s, p90 17.73 s |
+
+**Per class, median done (tools/voice_budget.py), arm A / arm B:**
+- **Mac:**
+  - clock/calendar/notes: 5.02 / 6.97 s
+  - settings: 3.85 / 3.01 s
+  - file op: 5.00 / 6.74 s
+  - web read: 5.76 / 7.44 s
+  - open app: 1.86 / 2.67 s
+  - maps: 7.98 / 7.17 s
+- **Win web:**
+  - web read: 6.19 / 4.50 s
+  - web open: 3.21 / 3.61 s
+  - media: 19.57 / 17.73 s
+  - open app: 4.44 / 4.36 s
+  - file op: 0.41 / 1.26 s
+
+**tiny-grounder time per call (mean), arm A / arm B:**
+
+| OS | act | snapshot | open | find |
+|---|---|---|---|---|
+| macOS | 561 / 684 ms | 271 / 283 ms | 807 / 1587 ms | 59 / 54 ms |
+| Windows | 1033 / 1114 ms | 73 / 73 ms | 156 / 122 ms | 68 / 86 ms |
+
+Windows act times include the in-act page-load waits: 1.86 / 1.96 s per request.
+
+**Takeaway:** on this voice agent, PR #50's tiny-grounder at 70778a22 gives the same Mac pass set but is about 0.9 s
+slower per Mac request, mostly in `open`. On Windows web it's one task better, roughly even on time, and Windows act
+latency is unchanged. That thread has been asked to fix Windows act latency; a later PR #50 head needs a rerun.
+
+### Disclosure
+
+- **Discarded runs:** the E4B server I started at 16:05 died (SIGKILL; its lock was left behind) between 16:53 and
+  17:05. The first 13 A/B Mac runs (17:05–17:40) had no splitter: `voice_split_error`, connection refused. They are
+  discarded and set aside locally, not counted. Since 17:42 the controller owns the server, checks its `/health`
+  before and after each run, and every counted record has 0 split errors.
+- The controller was restarted once more at 18:24, between runs, to apply the lighter load gate. Finished runs were
+  kept.
+- **Win transport:** ssh/scp to the Windows VM reset often: 8 (A) / 12 (B) deploy retries, and 2 (A) / 3 (B) task
+  attempts retried by the bench for transport errors. The bench counts only the attempt that ran clean.
+- **Shell:** as in v5/v6, the Windows skills use the resident PowerShell, and the Mac skills use the VM shell.
+  Haiku had no shell.
+- **Arm B root tests:** 4571 passed, 15 failed. After adding `runs/webarena/compare/`, 3 are left:
+  - a latency test that also fails in arm A under the load;
+  - `test_planner_conventions`: PR #50 changed the server instructions, and the plain planner arm's copy is still the
+    old text (the voice agent doesn't use it);
+  - `test_macapps_sessions::test_foreign_bench_processes`: a NameError, because `re` isn't imported in PR #50's
+    `demo/macapps/bench.py` (line 369). That's a PR #50 bug; it wasn't edited here.
+- **Arm A:** planner 923 passed, 1 skipped; root 3415 passed, 1 failed (the same latency test, p95 7.9 s against
+  7.0 s under load). Arm B planner: 923 passed, 1 skipped.
+- **VM state after the round:** Mac light mode, volume 100, unmuted; Windows light theme. The resident shell and the
+  E4B server are stopped, and no `/tmp/tg-*.lock` remains.
+
 ## Known gaps
+
+- **voice-v7:** on PR #50's tiny-grounder (70778a22): Mac 21/30 in both arms, but about 0.9 s slower per request
+  (`open` takes twice as long). Win web 7/23 against 6/23, no cascade in either arm, and Windows act latency
+  unchanged (~1.1 s per act). Win web is still half of Haiku's 14/23, and the keep-browser dev sequence is 6/8. See
+  the voice-v7 section.
 
 - **voice-v6:** Mac desktop 21/30 (1 claimed-but-failed, fixed after the run, not re-measured), median done 5.2 s,
   well short of the 80% speed target. Win web was stopped after 9 tasks for safety (2/9): the cross-task
