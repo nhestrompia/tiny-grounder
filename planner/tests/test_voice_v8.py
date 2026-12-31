@@ -596,3 +596,35 @@ def test_v8_a_search_title_check_matches_words_not_letters() -> None:
     words = [w for w in _re.findall(r"[\w']+", "price of ethereum in us dollars") if w not in vs.STOPWORDS][:2]
     shown = set(_re.findall(r"[\w']+", vs.clean_title(title).casefold()))
     assert words == ["price", "ethereum"] and not any(w in shown for w in words)
+
+
+def test_v8_more_ways_to_ask_for_a_play() -> None:
+    from grounder_planner.assistant.split import WATCH
+    for r in ("start a rain sounds video on youtube so I can sleep", "i want to watch a video about how volcanoes work",
+              "throw on some piano covers on youtube"):
+        assert WATCH.search(r) and vs.PLAY_ASK.search(r), r
+    for r in ("start the timer", "start a new document", "begin the meeting notes"):
+        assert not WATCH.search(r) and not vs.PLAY_ASK.search(r), r
+
+
+def test_v8_found_results_skip_chapters_and_channels_for_a_play() -> None:
+    nav = lambda ref, text: {"type": "navigation", "text": text, "ref": ref}
+    ms = [nav("a1", "0:00 Introduction to volcanoes"), nav("a2", "Acoustic Guitar Music - Topic"),
+          nav("a3", "Acoustic Guitar Music - Topic"), nav("a4", "Subscribe to Acoustic Guitar Music - Topic."),
+          nav("a5", "How Volcanoes Work: the science of eruptions")]
+    got = vs.found_results(ms, "how volcanoes work", "how volcanoes work - YouTube", play=True)
+    assert [e["ref"] for e in got] == ["a5"]
+    assert vs.addr_key("https://www.youtube.com/results?search_query=x/") == vs.addr_key("youtube.com/results?search_query=x")
+
+
+def test_v8_tips_convert_cooking_and_spelled_counts() -> None:
+    from grounder_planner.assistant.steps import spoken_number, web_intent
+    assert web_intent("what's a twenty percent tip on 64 dollars").address == "bing.com/search?q=20%25+of+64"
+    assert web_intent("how much do I tip on a 45 dollar bill at 15 percent").address == "bing.com/search?q=15%25+of+45"
+    assert spoken_number("twenty five") == 25 and spoken_number("seven") == 7 and spoken_number("lots") is None
+    assert web_intent("show me how to cook shakshuka").address == "bing.com/search?q=shakshuka+recipe"
+    assert web_intent("how to make a folder on the desktop") is None or "recipe" not in web_intent("how to make a folder on the desktop").address
+    assert not vs.answer_problem("how many hearts does an octopus have", "three", "an octopus has three hearts", "")
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    assert [i.kind for i in s._goal_intents("convert 200 mexican pesos into us dollars")] == []

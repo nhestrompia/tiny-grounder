@@ -415,6 +415,12 @@ def is_search_results(address: str) -> bool:
     return bool(re.match(r"(?:search\b|html\b|\?|(?:images|videos|news|shop)/search\b|$)", path))
 
 
+def addr_key(address: str) -> str:
+    """v8: an address compared as a page: no scheme, no "www.", no trailing slash, casefolded."""
+    a = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(address or "").casefold().strip())
+    return re.sub(r"^www\.", "", a).rstrip("/")
+
+
 def is_address(value: str) -> bool:
     v = str(value or "").strip()
     return bool(v) and " " not in v and ("." in host_of(v) or v.startswith(("about:", "edge:", "file:")))
@@ -687,8 +693,19 @@ def found_results(matches: list[dict[str, Any]], query: str, title: str, play: b
             continue
         seen.add(ref)
         out.append(m)
+    if play:
+        # v8: a video site's results also link chapter marks ("0:00 Introduction") and channels ("X - Topic", one
+        # channel's name under several results): never the video itself
+        counts: dict[str, int] = {}
+        for e in out:
+            counts[norm_label(elem_label(e))] = counts.get(norm_label(elem_label(e)), 0) + 1
+        out = [e for e in out if not NOT_A_VIDEO.search(" ".join(elem_label(e).split()))
+               and counts[norm_label(elem_label(e))] < 2]
     videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
     return (videos[:1] + [e for e in out if e not in videos[:1]]) if play else ([e for e in out if e not in videos] or out)
+
+
+NOT_A_VIDEO = re.compile(r"(?i)^\d{1,2}:\d{2}(?::\d{2})?\b|^subscribe\b|\s-\stopic\.?$|^view full playlist\b|^(?:shorts|channel)$")
 
 
 def main_text(receipt: Receipt | None) -> str:
@@ -746,6 +763,10 @@ MAC_VIEWERS = ((r"(?i)\.(?:aiff?|wav|mp3|m4a|aac|mov|mp4|m4v)$", "QuickTime Play
                (r"(?i)\.(?:pdf|png|jpe?g|gif|heic|tiff?)$", "Preview"))
 
 
+# v8: a count the page spells out ("three hearts") is a number too
+NUMBER_WORD = re.compile(r"(?i)\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+                         r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+                         r"ninety|hundred|thousand|million|billion|dozen)\b")
 DEFINE_ASK = re.compile(r"(?i)\b(?:meaning|define|definitions?)\b|\bmeans?\s*[?.!]*\s*$|\bdoes\b.*\bmean\b")
 USAGE_NOTE = re.compile(r"(?i)^(?:it\s+|this\s+)?(?:suggests|implies|stresses|emphasizes|applies to|may apply|is applied|"
                         r"connotes|carries the idea)\b")
@@ -803,7 +824,7 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
             # v6: a dictionary's synonym discussion ("... suggests a quick vanishing") compares words; it is not the
             # word's own definition
             return f"{v[:60]!r} is a usage note, not the meaning"
-    if NUMBER_ASK.search(request) and not re.search(r"\d", v):
+    if NUMBER_ASK.search(request) and not re.search(r"\d", v) and not NUMBER_WORD.search(v):
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
         return f"the question asks for a time or date and {v!r} has none"
@@ -862,7 +883,10 @@ ASK_WORDS = {"how", "far", "tall", "high", "deep", "long", "heavy", "fast", "old
 UNRESOLVABLE = re.compile("\\.\\.\\.|\u2026|[\U00010000-\U0010FFFF]")
 # a request to start something playing (not just to find it): the player's state is checked
 PLAY_ASK = re.compile(r"(?i)^\s*(?:(?:please|can you|could you|would you)\s+)?(?:play|put on|start playing|stream|listen to|watch|blast|throw on)\b|\b(?:and|then)\s+(?:play|watch|listen to|put on)\b"
-                      r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b")
+                      r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b"
+                      # v8: "start a rain sounds video", "stick on some jazz", "i want to watch a video about ..."
+                      r"|^\s*(?:start|begin|stick on|throw on|pop on|queue up)\b.{0,60}\b(?:videos?|songs?|music|tracks?|playlist|sounds?|mix|album)\b"
+                      r"|\bi(?: want|'d like| would like) to watch\b")
 
 
 SITE_ASK = re.compile(r"(?i)^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\b.*\b(?:website|web site|site|homepage|home page)$")
@@ -1371,9 +1395,15 @@ class VoiceSession(SkillsSession):
             return scored[0][1]
         return None
 
+    VALUE_CONVERT = re.compile(r"(?i)^\s*(?:please\s+)?(?:can you\s+|could you\s+)?convert\s+(?:a\s+|an\s+)?[\d.,]+\s*[a-z$\u20ac\u00a3]")
+
     def _goal_intents(self, core: str) -> list[Any]:  # type: ignore[override]
-        """The goal-derived postcondition with the spoken shapes (quit an app, open or read a named item)."""
-        return goal_intents(core, web=self.platform_key() == "web", spoken=True)
+        """The goal-derived postcondition with the spoken shapes (quit an app, open or read a named item). v8: "convert
+        200 pesos into dollars" asks for a value, not a file edit."""
+        got = goal_intents(core, web=self.platform_key() == "web", spoken=True)
+        if self.VALUE_CONVERT.match(clean(core)):
+            got = [i for i in got if i.kind != "edit"]
+        return got
 
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:  # type: ignore[override]
         if args.get("status") == "answered":
@@ -2550,7 +2580,7 @@ class VoiceSession(SkillsSession):
         matches: list[dict[str, Any]] = []
         for w in words:
             try:
-                got = await self.call("find", {"text": w, "k": 8}, skill="voice")
+                got = await self.call("find", {"text": w, "k": 16 if play else 8}, skill="voice")
             except MacroStop:
                 got = None
             if got is not None and got.ok:
@@ -2627,10 +2657,11 @@ class VoiceSession(SkillsSession):
         engine. One retry with the next result (after going back) when the click stays on the search engine."""
         rep.path = "rule"
         tried: set[str] = set()
+        results_page = ""
         for attempt in range(2):
             if attempt:
                 here = await self.read_address()
-                if here and not is_search_results(here):
+                if here and not is_search_results(here) and not (results_page and addr_key(here) == addr_key(results_page)):
                     # the next result only from a results page: never a link on whatever page opened
                     self.trace.write("voice_first_result_off_results", address=here[:120])
                     return
@@ -2646,6 +2677,12 @@ class VoiceSession(SkillsSession):
             moved = bool(where and where != start and not is_search_results(where))
             if not moved and (not title or PLACEHOLDER_TITLE.match(title)):
                 rep.error = "clicking the first result changed nothing"
+                continue
+            if where and start and addr_key(where) == addr_key(start):
+                # v8: the address is still the results page (a link inside a result, like a chapter mark)
+                rep.error = f"clicking {elem_label(target)[:60]!r} stayed on the results page"
+                self.trace.write("voice_first_result_same_page", label=elem_label(target)[:80])
+                results_page = start
                 continue
             where = where or await self.read_address()
             if where and is_search_results(where):

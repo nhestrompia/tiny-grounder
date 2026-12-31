@@ -229,6 +229,31 @@ def _site_in(text: str) -> tuple[str, str]:
     return best
 
 
+UNITS_SPOKEN = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+                                             "fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+TENS_SPOKEN = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
+_NUMW = (r"(?:\d+(?:\.\d+)?|(?:" + "|".join(TENS_SPOKEN) + r")(?:[\s-](?:" + "|".join(list(UNITS_SPOKEN)[1:10]) + r"))?|"
+         + "|".join(sorted(UNITS_SPOKEN, key=len, reverse=True)) + r"|a hundred|one hundred)")
+TIP = re.compile(rf"\b(?P<p>{_NUMW})\s*(?:%|percent|per cent)\s+tip\s+(?:on|for)\s+(?:a\s+|the\s+)?\$?(?P<a>{_NUMW})\b"
+                 rf"|\btip\s+(?:on|for)\s+(?:a\s+|the\s+)?\$?(?P<a2>{_NUMW})\s*(?:dollars?|bucks|euros?|pounds?)?"
+                 rf"(?:\s+(?:bill|check|meal|tab|dinner|lunch))?\s+(?:at|with|of)\s+(?P<p2>{_NUMW})\s*(?:%|percent|per cent)")
+
+
+def spoken_number(text: str | None) -> float | None:
+    """v8: "64", "twenty", "twenty five", "a hundred" as a number (None when it isn't one)."""
+    t = " ".join(str(text or "").casefold().replace("-", " ").split())
+    if re.fullmatch(r"\d+(?:\.\d+)?", t):
+        return float(t)
+    if t in ("a hundred", "one hundred"):
+        return 100.0
+    parts = t.split()
+    if len(parts) == 1 and parts[0] in UNITS_SPOKEN:
+        return float(UNITS_SPOKEN[parts[0]])
+    if parts and parts[0] in TENS_SPOKEN and (len(parts) == 1 or (len(parts) == 2 and 0 < UNITS_SPOKEN.get(parts[1], 0) < 10)):
+        return float(TENS_SPOKEN[parts[0]] + (UNITS_SPOKEN[parts[1]] if len(parts) == 2 else 0))
+    return None
+
+
 def web_intent(text: str) -> WebIntent | None:
     """A request that a well-known web page answers or shows, as a one-step plan. None when it is not one."""
     t = norm(text)
@@ -246,6 +271,23 @@ def web_intent(text: str) -> WebIntent | None:
         return WebIntent("weather", f"bing.com/search?q={url_q(q)}", q, expect=("weather",) + ((place.split()[0],) if place else ()),
                          answer=("temperature" if re.search(r"\b(?:temperature|how (?:hot|cold|warm)|degrees)\b", t)
                                  else "question" if re.search(r"^(?:what|how|is|will|does|tell|should)\b", t) else ""))
+
+    # v8: a tip ("a twenty percent tip on 64 dollars", "tip on a 45 dollar bill at 15 percent"): the search engine's
+    # calculator for "<p>% of <amount>"
+    m = TIP.search(t)
+    if m:
+        pct, amount = spoken_number(m.group("p") or m.group("p2")), spoken_number(m.group("a") or m.group("a2"))
+        if pct is not None and amount is not None:
+            q = f"{pct:g}% of {amount:g}"
+            return WebIntent("convert", f"bing.com/search?q={url_q(q)}", q, answer="amount")
+
+    # v8: "how to cook X" is X's recipe, not its encyclopedia article
+    m = re.match(r"^(?:show me |tell me |teach me |find (?:me )?|i want to know |i'd like to know )?how (?:do (?:i|you|we) |to |can i |should i )"
+                 r"(?:cook|bake|grill|roast|fry|brew)\s+(?:a |an |some |the |my |homemade )?(?P<x>[\w' -]{2,60}?)"
+                 r"(?:\s+(?:at home|from scratch|for dinner|for lunch|for breakfast|tonight))?$", t)
+    if m and not site:
+        q = f"{m.group('x').strip()} recipe"
+        return WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(m.group("x").split()[0],))
 
     # currency conversion
     cur = "|".join(sorted((re.escape(c) for c in CURRENCIES), key=len, reverse=True))

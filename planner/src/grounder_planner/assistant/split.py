@@ -588,9 +588,12 @@ QUESTION = re.compile(r"^\s*(?:(?:roughly|approximately|about|so|and|ok|okay|hey
                       r"do you know|any idea|remind me)[,\s]+)*(?:what|what's|whats|which|who|whom|whose|where|when|how|"
                       r"tell me|find out|is|are|was|were|(?:do|does|did|should|will|would|can|could) (?:i|we|it|they|you know)|am i)\b|\?\s*$", re.I)
 # a request to play or watch something (not to search for it): the first result is opened
-WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to)\b"
+WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to|throw on|stick on|pop on|blast)\b"
                    # v6: a play asked another way ("get a ... video going", "i want to hear ...")
-                   r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b", re.I)
+                   r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b"
+                   # v8: "start a rain sounds video", "stick on some jazz", "i want to watch a video about ..."
+                   r"|^\s*(?:start|begin|stick on|throw on|pop on|queue up)\b.{0,60}\b(?:videos?|songs?|music|tracks?|playlist|sounds?|mix|album)\b"
+                   r"|\bi(?: want|'d like| would like) to watch\b", re.I)
 # a click a model writes for "play it" on a video or music results page: the first result
 PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
 
