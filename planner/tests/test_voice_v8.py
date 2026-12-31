@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -151,3 +152,136 @@ def test_v8_ocr_then_ocr_with_the_tree_text_and_still_grounded(monkeypatch) -> N
     rep = vs.StepReport({})
     asyncio.run(s.do_read(vs.Step("read", {"question": "translation"}), rep))
     assert not rep.verified and rep.soft and s.answer == ""
+
+
+# ------------------------------------------------------------------ 3. macOS video results by find
+
+def test_v8_result_words_drop_the_site_and_media_fillers() -> None:
+    assert vs.result_words({"site_query": "chill lofi youtube music", "site": "youtube"}) == ["lofi"]
+    assert vs.result_words({"query": "rain sounds youtube", "site": "youtube"}) == ["rain"]
+    assert vs.result_words({"site_query": "acoustic guitar music"}) == ["acoustic", "guitar"]
+
+
+def test_v8_found_results_keep_links_and_put_a_video_first() -> None:
+    title = "chill lofi youtube music - YouTube"
+    matches = [
+        {"type": "control", "text": "chill lofi youtube music", "role": "combobox", "ref": "ax-safari:r5:ax33"},  # the field
+        {"type": "navigation", "text": "chill lofi youtube music - YouTube", "ref": "ax-safari:r5:ax2"},  # the tab
+        {"type": "navigation", "text": "Sign in", "ref": "ax-safari:r5:ax41"},
+        {"type": "control", "text": "lofi", "role": "link", "ref": "ax-safari:r5:ax90"},  # too short to be a result
+        {"type": "navigation", "text": "Lofi Girl channel page", "ref": "ax-safari:r5:ax70"},
+        {"type": "control", "text": "lofi hip hop radio beats to relax 2 hours", "role": "link", "ref": "ax-safari:r5:ax71"},
+        {"type": "control", "text": "lofi hip hop radio beats to relax 2 hours", "role": "link", "ref": "ax-safari:r5:ax71"},
+        {"type": "control", "text": "Lofi study notes", "role": "text", "ref": "ax-safari:r5:ax72"},
+    ]
+    got = vs.found_results(matches, "chill lofi youtube music", title, play=True)
+    assert [m["ref"] for m in got] == ["ax-safari:r5:ax71", "ax-safari:r5:ax70"]
+    assert [m["ref"] for m in vs.found_results(matches, "chill lofi youtube music", title, play=False)] == ["ax-safari:r5:ax70"]
+
+
+def test_v8_mac_result_links_fall_back_to_find_when_the_walk_has_none(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    s.last_intent, s.last_expect = "music", ["youtube"]
+    s.last_nav_args = {"site_query": "chill lofi youtube music", "site": "youtube"}
+    empty = SimpleNamespace(ok=True, data={"navigation": [], "other_controls": [{"ref": "x:1", "role": "other", "label": ""}]},
+                            payload={"data": {"other_controls": [{"ref": "x:1", "role": "other", "label": ""}]}}, text="")
+    found = {"matches": [{"type": "navigation", "text": "Settle | lofi hip hop mix 1 hour", "ref": "ax-safari:r5:ax60"}]}
+    finds: list[str] = []
+
+    async def refresh(budget=None):
+        return empty
+
+    async def same(r):
+        return r
+
+    async def call(name, args, skill=None):
+        assert name == "find"
+        finds.append(args["text"])
+        return SimpleNamespace(ok=True, data=found, payload={"data": found}, text="")
+    monkeypatch.setattr(s, "refresh", refresh)
+    monkeypatch.setattr(s, "dismiss_consent", same)
+    monkeypatch.setattr(s, "call", call)
+    monkeypatch.setattr(s, "front_title", lambda: "chill lofi youtube music - YouTube")
+    links, title = asyncio.run(s.result_links(set()))
+    assert finds == ["lofi"] and [e["ref"] for e in links] == ["ax-safari:r5:ax60"]
+    # Windows keeps its walk: no find there
+    s.platform_key = lambda: "windows"
+    finds.clear()
+
+    async def fast(_):
+        return None
+    monkeypatch.setattr(s, "nap", fast)
+    monkeypatch.setattr(s, "rewalk", refresh)
+    import itertools
+    clock = itertools.count(0, 5)
+    monkeypatch.setattr(vs.time, "monotonic", lambda: next(clock))
+    links, _ = asyncio.run(s.result_links(set()))
+    assert links == [] and finds == []
+
+
+# ------------------------------------------------------------------ 4. Windows: a popup that holds the foreground
+
+FLYOUT = ('{"surface":"uia-918458","revision":1,"kind":"snapshot","data":{"surface":{"id":"uia-918458","adapter":"uia",'
+          '"kind":"desktop.window","title":"Translate page from Russian?"},"navigation":"text_block","other_controls":"text_block",'
+          '"windows":[{"surface":"uia-1115058","title":"Example Domain - Profile 1 - Microsoft\\u200b Edge"},'
+          '{"surface":"uia-918458","title":"Translate page from Russian?"}]}}\nnavigation:\nu01:000 button "More"\n\n'
+          'other_controls:\nu01:001 button "Close"\nu01:002 combobox "Translate to"\nu01:003 button "Translate"')
+REFUSED = ('{"surface":"uia-1115058","revision":2,"kind":"act","data":{"steps":[{"op":"focus"},{"op":null,"status":"failed",'
+           '"error":{"code":"unavailable","detail":"the target window did not receive foreground focus; text input is refused"}}],'
+           '"stopped_at":1}}\nresult: not applied')
+
+
+def test_v8_dismiss_label_policy() -> None:
+    for ok in ("Close", "Not now", "No thanks", "No, thanks", "Dismiss", "Maybe later", "Never translate Russian"):
+        assert vs.dismiss_label(ok) is not None, ok
+    for never in ("OK", "Yes", "Allow", "Accept", "Accept all", "Delete", "Save", "Don't save", "Translate", "Sign in",
+                  "Continue", "Close and delete", "Yes, close", "Remove", ""):
+        assert vs.dismiss_label(never) is None, never
+    assert vs.dismiss_label("Close") < vs.dismiss_label("Never translate Russian")  # Close before a lasting choice
+
+
+def test_v8_a_small_popup_in_front_is_dismissed_by_its_close_button() -> None:
+    from grounder_planner.client import parse_receipt
+    front = parse_receipt("snapshot", FLYOUT)
+    assert vs.popup_dismiss_ref(front, "uia-1115058") == "u01:001"
+    assert vs.popup_dismiss_ref(front, "uia-918458") is None  # the target itself is in front: nothing to dismiss
+    for title in ("Microsoft Teams", "Windows PowerShell", "notes.txt - Notepad", "Inbox - Outlook",
+                  "Example Domain - Profile 1 - Microsoft​ Edge"):
+        other = parse_receipt("snapshot", FLYOUT.replace("Translate page from Russian?", title))
+        assert vs.popup_dismiss_ref(other, "uia-1115058") is None, title
+    big = FLYOUT + "".join(f'\nu01:1{i:02d} button "Item {i}"' for i in range(20))  # a whole window, not a popup
+    assert vs.popup_dismiss_ref(parse_receipt("snapshot", big), "uia-1115058") is None
+    only_ok = FLYOUT.replace('button "Close"', 'button "OK"')
+    assert vs.popup_dismiss_ref(parse_receipt("snapshot", only_ok), "uia-1115058") is None
+
+
+def test_v8_refused_after_focus_only() -> None:
+    from grounder_planner.client import parse_receipt
+    r = parse_receipt("act", REFUSED)
+    acts = [{"op": "focus", "ref": "u02:00c"}, {"op": "type", "ref": "u02:00c", "text": "x", "submit": True}]
+    assert vs.refused_after_focus(r, acts)
+    assert not vs.refused_after_focus(r, [{"op": "click", "ref": "u02:001"}, acts[1]])  # a click already ran
+
+
+def test_v8_the_act_is_retried_once_after_the_popup_is_closed(monkeypatch) -> None:
+    from grounder_planner.client import parse_receipt
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.browsing = True
+    sent: list[tuple[str, Any]] = []
+    ok_act = parse_receipt("act", '{"surface":"uia-1115058","revision":3,"kind":"act","data":{"steps":[{"op":"focus"},{"op":"type","status":"settled"}]}}')
+    replies = {"act": [parse_receipt("act", REFUSED), parse_receipt("act", '{"surface":"uia-918458","kind":"act","data":{"steps":[{"op":"click","status":"settled"}]}}'), ok_act],
+               "snapshot": [parse_receipt("snapshot", FLYOUT)],
+               "open": [parse_receipt("open", '{"surface":"uia-1115058","revision":3,"kind":"open","data":{"status":"arrived"}}')]}
+
+    async def base_call(self, tool, args, skill=""):
+        sent.append((tool, args))
+        return replies[tool].pop(0)
+    monkeypatch.setattr(vs.VoiceSession.__mro__[1], "call", base_call)
+    acts = [{"op": "focus", "ref": "u02:00c"}, {"op": "type", "ref": "u02:00c", "text": "example.org", "submit": True}]
+    got = asyncio.run(s.call("act", {"actions": acts}))
+    assert got is ok_act
+    assert [t for t, _ in sent] == ["act", "snapshot", "act", "open", "act"]
+    assert sent[2][1] == {"actions": [{"op": "click", "ref": "u01:001"}]}  # by ref, never a keyless key
+    assert sent[3][1] == {"destination": "uia-1115058"} and sent[4][1]["actions"] == acts

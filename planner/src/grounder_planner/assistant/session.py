@@ -338,6 +338,54 @@ UNSAFE_KEY_WINDOW = re.compile(r"(?i)\b(?:microsoft teams|teams|slack|discord|ou
                                r"|powershell|command prompt|\bcmd(?:\.exe)?\b|terminal|windows terminal|bash|\bssh\b")
 
 
+# v8: an Edge popup or flyout in front of the browser (a translate offer, a restore bubble) is closed by its own
+# dismiss button, by ref; a button that agrees to, saves, deletes or allows something is never pressed
+DISMISS_LABELS = (re.compile(r"(?i)^close$"), re.compile(r"(?i)^not now$"), re.compile(r"(?i)^no,? thanks$"),
+                  re.compile(r"(?i)^dismiss$"), re.compile(r"(?i)^maybe later$"), re.compile(r"(?i)^never translate\b.{0,40}$"))
+NEVER_PRESS = re.compile(r"(?i)\b(?:ok|okay|yes|allow|accept|agree|delete|remove|save|send|install|sign in|buy|pay)\b")
+POPUP_MAX_CONTROLS = 12
+
+
+def dismiss_label(label: str) -> int | None:
+    """The rank of a dismiss button's label (lower is preferred: Close first), None when it is not one."""
+    lab = " ".join((label or "").split())
+    if not lab or NEVER_PRESS.search(lab):
+        return None
+    return next((i for i, pat in enumerate(DISMISS_LABELS) if pat.match(lab)), None)
+
+
+def popup_dismiss_ref(front: Receipt | None, target: str) -> str | None:
+    """The dismiss button of a small popup surface that holds the foreground in place of ``target`` (the window the
+    input was for): another surface, not a terminal, a chat app, a browser window or an app's document window
+    ("notes.txt - Notepad"), with at most POPUP_MAX_CONTROLS controls. None when it isn't one."""
+    if front is None or not getattr(front, "ok", False) or not front.surface or front.surface == target:
+        return None
+    data = front.data if isinstance(front.data, dict) else {}
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    title = clean_title(str(surf.get("title") or active_title(front) or ""))
+    if not title or UNSAFE_KEY_WINDOW.search(title) or SHELL_WINDOW.search(title) or is_browser_title(title) \
+            or re.search(r"\s[-\u2013\u2014]\s", title):
+        return None
+    controls = {str(e["ref"]): e for e in elements_of(front) if e.get("ref")}
+    if not controls or len(controls) > POPUP_MAX_CONTROLS:
+        return None
+    ranked = sorted(((dismiss_label(elem_label(e)), ref) for ref, e in controls.items()
+                     if "button" in str(e.get("role") or "button").casefold()), key=lambda x: (x[0] is None, x[0] or 0))
+    return ranked[0][1] if ranked and ranked[0][0] is not None else None
+
+
+def refused_after_focus(receipt: Receipt | None, actions: list[Any]) -> bool:
+    """An act whose input was refused for foreground focus with only focus steps before it: nothing was typed or
+    pressed, so the act can run again."""
+    if not input_refused(receipt):
+        return False
+    steps = (receipt.data or {}).get("steps") if isinstance(getattr(receipt, "data", None), dict) else None
+    if not isinstance(steps, list):
+        return False
+    failed = next((i for i, st in enumerate(steps) if isinstance(st, dict) and st.get("status") == "failed"), None)
+    return failed is not None and all(isinstance(a, dict) and a.get("op") == "focus" for a in actions[:failed])
+
+
 def is_search_results(address: str) -> bool:
     """A search engine's results page (Bing, Google, DuckDuckGo, Yahoo): never the page of another site that was asked
     for, even when the query names that site ("bing.com/search?q=ebay" is not eBay). A map or another service of the
@@ -584,6 +632,47 @@ def organic_links(receipt: Receipt | None, play: bool = False) -> list[dict[str,
     if play:
         return videos[:1] + [e for e in out if e not in videos[:1]]
     return [e for e in out if e not in videos] or out
+
+
+RESULT_FILLER = frozenset("youtube music video videos song songs playlist mix sounds sound watch play listen "
+                          "chill relaxing best new latest".split())
+
+
+def result_words(args: dict[str, Any]) -> list[str]:
+    """A results page's query words that a result's own label names ("lofi" for "chill lofi youtube music"): the
+    navigation's query without the site's name and generic media words, longest first, at most two."""
+    site = set(re.findall(r"[a-z0-9]+", str(args.get("site") or "").casefold()))
+    words = [w for w in query_words(str(args.get("site_query") or args.get("query") or ""))
+             if len(w) > 2 and w not in site and w not in RESULT_FILLER]
+    return sorted(dict.fromkeys(words), key=len, reverse=True)[:2]
+
+
+def found_results(matches: list[dict[str, Any]], query: str, title: str, play: bool) -> list[dict[str, Any]]:
+    """Result links among find matches (macOS: a video site's results sit in the tree's navigation, where a walk at
+    the reading budget never reaches them): links only (a navigation match carries no role), never the search
+    field's echo of the query, the tab's own title, the site's chrome or a short control. The organic filters, and
+    with ``play`` the first video first."""
+    q, t = " ".join(query.casefold().split()), " ".join(clean_title(title).casefold().split())
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in matches:
+        ref, role, lab = str(m.get("ref") or ""), str(m.get("role") or ""), " ".join(elem_label(m).split())
+        if not ref or ref in seen or len(lab) < 12:
+            continue
+        if role and "link" not in role.casefold():
+            continue
+        if not role and str(m.get("type") or "") != "navigation":
+            continue
+        low = lab.casefold()
+        if low == q or (t and low in t) or low.endswith(" - youtube"):
+            continue
+        if BROWSER_CHROME.search(lab) or RESULT_SKIP.search(lab) or RESULT_CONTROL.match(lab) or SECTION_SKIP.match(lab) \
+                or lab.endswith("?"):
+            continue
+        seen.add(ref)
+        out.append(m)
+    videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
+    return (videos[:1] + [e for e in out if e not in videos[:1]]) if play else ([e for e in out if e not in videos] or out)
 
 
 def main_text(receipt: Receipt | None) -> str:
@@ -1426,6 +1515,10 @@ class VoiceSession(SkillsSession):
                 raise MacroStop("keyless_refused")
             args = {**args, "actions": pinned}
         receipt = await super().call(tool, args, skill)
+        if tool == "act" and self.platform_key() == "windows" and self.browsing \
+                and refused_after_focus(receipt, list(args.get("actions") or [])) and await self.clear_popup(receipt.surface):
+            receipt = await super().call(tool, args, skill)
+            self.trace.write("voice_popup_retry", ok=receipt.ok, refused=input_refused(receipt))
         if not receipt.ok and tool in ("act", "snapshot", "find") and await self.recover_window(receipt) \
                 and (tool != "act" or receipt.error_code == "ambiguous_surface"):
             # once, the browser in front again: a read, or an act the server refused before running any of it (an
@@ -1443,6 +1536,29 @@ class VoiceSession(SkillsSession):
                 if e.get("ref"):
                     self.ref_labels[str(e["ref"])] = elem_label(e)
         return receipt
+
+    async def clear_popup(self, target: str) -> bool:
+        """v8, Windows: an input refused because another surface holds the foreground. When the front surface is a
+        small popup (a browser's flyout: "Translate page from Russian?"), its dismiss button is clicked by ref and
+        ``target`` opened again; True then (the caller retries once). Once per request; never a keyless key."""
+        if getattr(self, "_popup_cleared", 0) >= 1 or not target:
+            return False
+        self._popup_cleared = getattr(self, "_popup_cleared", 0) + 1
+        try:
+            front = await super().call("snapshot", {}, "voice")
+        except MacroStop:
+            return False
+        ref = popup_dismiss_ref(front, target)
+        self.trace.write("voice_popup", front=front.surface if front is not None else "", title=active_title(front)[:80],
+                         dismiss=label_of(front, ref) if ref else "", target=target)
+        if ref is None:
+            return False
+        try:
+            clicked = await super().call("act", {"actions": [{"op": "click", "ref": ref}]}, "voice")
+            opened = await super().call("open", {"destination": target}, "voice") if clicked.ok else None
+        except MacroStop:
+            return False
+        return bool(opened is not None and opened.ok)
 
     RECOVER_CODES = ("ambiguous_surface", "server_error")
 
@@ -2399,12 +2515,34 @@ class VoiceSession(SkillsSession):
             title = self.front_title()
             on_results = not expect or any(e in title.casefold() for e in expect)
             links = [e for e in organic_links(r, play) if norm_label(elem_label(e)) not in skip] if (r is not None and on_results) else []
+            if not links and r is not None and on_results and self.platform_key() == "macos":
+                # v8, macOS: Safari's walk of a video site's results page at the reading budget is filled by empty
+                # containers (the result links are past it, in the navigation section): grep for the query's words
+                links = [e for e in await self.find_result_links(play) if norm_label(elem_label(e)) not in skip]
             # a label with an ellipsis or an emoji never resolves by ref (the live name differs from the walked
             # one: stale_ref): those links go last
             links.sort(key=lambda e: bool(UNRESOLVABLE.search(elem_label(e))))
             if links or time.monotonic() >= deadline:
                 return links, title
             await self.nap(POLL_SECONDS * 2)
+
+    async def find_result_links(self, play: bool) -> list[dict[str, Any]]:
+        """v8, macOS: result links found by the query's own words (tiny-grounder's find, k=8 per word), filtered as
+        organic results; [] when the query names nothing a result would."""
+        nav = getattr(self, "last_nav_args", None) or {}
+        words = result_words(nav)
+        matches: list[dict[str, Any]] = []
+        for w in words:
+            try:
+                got = await self.call("find", {"text": w, "k": 8}, skill="voice")
+            except MacroStop:
+                got = None
+            if got is not None and got.ok:
+                matches.extend(elements_of(got))
+        hits = found_results(matches, str(nav.get("site_query") or nav.get("query") or ""), self.front_title(), play)
+        self.trace.write("voice_result_links_by_find", words=words, matches=len(matches), links=len(hits),
+                         first=elem_label(hits[0])[:80] if hits else "")
+        return hits
 
     async def follow(self, target: dict[str, Any], before: str) -> str:
         """Click a result link and wait for the new page: the server-side wait in the click's act, then the address
