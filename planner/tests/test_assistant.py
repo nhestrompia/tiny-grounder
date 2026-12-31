@@ -2836,13 +2836,17 @@ def _recovery_session(monkeypatch, os_key, first_code):
 
 def test_v6_window_recovery_refocuses_the_browser_and_retries_a_refused_act_once(monkeypatch) -> None:
     s, sent = _recovery_session(monkeypatch, "windows", "ambiguous_surface")
+    s.browser_surface = "uia-edge-1"
     got = asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+L"}]}))
     assert got.ok
     assert [t for t, _ in sent] == ["act", "open", "act", "act"]
-    assert sent[1][1] == {"destination": "uia-edge-1"} and sent[2][1]["actions"] == [{"op": "key", "chord": "ESCAPE"}]
+    # every keyless key is pinned to the verified browser surface (never "whatever window is active")
+    assert sent[0][1]["actions"] == [{"op": "key", "chord": "CTRL+L", "surface": "uia-edge-1"}]
+    assert sent[1][1] == {"destination": "uia-edge-1"} and sent[2][1]["actions"] == [{"op": "key", "chord": "ESCAPE", "surface": "uia-edge-1"}]
     # an act that failed in the server part-way is not run twice (the browser is still brought back)
     s, sent = _recovery_session(monkeypatch, "windows", "server_error")
-    got = asyncio.run(s.call("act", {"actions": [{"op": "type", "text": "x"}]}))
+    s.browser_surface = "uia-edge-1"
+    got = asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "RETURN"}]}))
     assert not got.ok and [t for t, _ in sent] == ["act", "open", "act"]
     # a read is retried after a server error
     s, sent = _recovery_session(monkeypatch, "windows", "server_error")
@@ -2984,6 +2988,9 @@ def test_v6_a_plan_whose_steps_all_verified_is_the_change_unless_a_landing_was_r
     soft = session("throw the old invoice into the archive folder")
     soft.reports.append(vs.StepReport({"type": "open", "args": {}}, ok=True, verified=False, soft=True))
     assert soft._unmet([], {})
+    text = session("make a text file that says hi")
+    text.reports = [vs.StepReport({"type": "new_text_file", "args": {}}, ok=True, verified=True, evidence="hi.txt exists")]
+    assert text._unmet([], {})  # a step that writes content leaves the judgement to the goal check
 
 
 def test_v6_rewalk_after_a_find_uses_the_landed_walks_address_field(monkeypatch) -> None:
@@ -3010,3 +3017,53 @@ def test_v6_a_dictionarys_usage_note_is_not_the_definition() -> None:
     req = "give me a quick definition for wistful please"
     assert "usage note" in vs.answer_problem(req, note, body, "Wistful - Dictionary")
     assert not vs.answer_problem(req, meaning, body, "Wistful - Dictionary")
+
+
+def test_v6_keyless_keys_are_pinned_to_the_verified_surface_and_text_goes_only_into_a_ref(monkeypatch) -> None:
+    s, sent = _recovery_session(monkeypatch, "windows", "")
+    sent.append(("prime", {}))  # every call succeeds
+    s.browser_surface = ""
+    # browsing: keyless text is never sent, even with a verified browser
+    s.browser_surface = "uia-edge-1"
+    with pytest.raises(vs.MacroStop):
+        asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+L"}, {"op": "type", "text": "hi"},
+                                               {"op": "key", "chord": "RETURN"}]}))
+    assert len(sent) == 1
+    # a batch anchored by a ref keeps its keys on that ref's surface (no pin needed)
+    asyncio.run(s.call("act", {"actions": [{"op": "focus", "ref": "u02:00a"}, {"op": "type", "ref": "u02:00a", "text": "x"},
+                                           {"op": "key", "chord": "RETURN"}]}))
+    assert sent[-1][1]["actions"][2] == {"op": "key", "chord": "RETURN"}
+    # no verified surface: refused
+    s.browsing, s.browser_surface, s.verified_surface = False, "", ""
+    with pytest.raises(vs.MacroStop):
+        asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+W"}]}))
+    # a verified surface whose window is a chat or a terminal: refused
+    s.verified_surface = "uia-chat"
+    s._last_receipt = SimpleNamespace(ok=True, data={"windows": [{"surface": "uia-chat", "title": "Chat | Microsoft Teams", "active": True}]},
+                                      payload={"windows": [{"surface": "uia-chat", "title": "Chat | Microsoft Teams", "active": True}]}, text="")
+    with pytest.raises(vs.MacroStop):
+        asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "RETURN"}]}))
+    # the app this request opened: pinned there
+    s.verified_surface = "uia-notepad"
+    s._last_receipt = None
+    asyncio.run(s.call("act", {"actions": [{"op": "key", "chord": "CTRL+S"}]}))
+    assert sent[-1][1]["actions"] == [{"op": "key", "chord": "CTRL+S", "surface": "uia-notepad"}]
+
+
+def test_v6_navigate_never_types_the_address_without_the_fields_ref(monkeypatch) -> None:
+    s = _mac("windows")
+    s.browsing = True
+    acts: list = []
+
+    async def act(*a):
+        acts.append(a)
+        return None
+
+    async def no_ref():
+        return None
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "address_bar_ref", lambda: None)
+    monkeypatch.setattr(s, "find_address_ref", no_ref)
+    monkeypatch.setattr(s, "front_title", lambda: "Start - Microsoft Edge")
+    s._last_receipt = None
+    assert asyncio.run(s.navigate("bing.com/search?q=x")) == "Start - Microsoft Edge" and acts == []

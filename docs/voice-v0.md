@@ -1215,7 +1215,175 @@ with only the name changed), and no `/tmp/tg-*.lock` remains.
 
 **Tests:** planner 893 passed, 2 skipped (leakage tests included). Root 3416 passed, 81 skipped.
 
+## voice-v6: speed round, stopped early for safety (frozen commit 83c232fa, Dec 31)
+
+The goal was an 80% cut in median done time (Mac 5.3 s → ~1.1 s, Win web 6.0 s → ~1.2 s) with no loss in pass rate or
+claimed-but-failed. **It was not reached.** Mac desktop's median fell 3% and its p90 10%. The official Win web run was
+stopped after 9 of its 23 tasks because the executor's fallback could type into an unverified window (see "Safety
+incident"). Win settings was skipped. No tiny-grounder code changed (grounder_tool/, grounder/ and demo/ are
+untouched). All fixes come from my own dev requests. Benchmark output was used only as counts, step types, call names,
+error codes and timing fields.
+
+### Where the time goes (step 0)
+
+Per task class, v5's official Mac run (46996b20) against v6's (83c232fa), from `tools/voice_budget.py`. The time is
+per request, from the request text.
+
+| class (Mac, n) | done median / p90, v5 | done median / p90, v6 | MCP calls v5 → v6 | biggest items (v6, count x mean) |
+|---|---|---|---|---|
+| clock/calendar/notes (7) | 6.67 / 7.94 s | **4.89 / 6.23 s** | 9.1 → 8.1 | act 2.4x829 ms, open 1.0x1411 ms, snapshot 2.9x347 ms |
+| settings (6) | 4.30 / 5.09 s | **3.90 / 4.88 s** | 15.5 → 14.5 | snapshot 7.3x140 ms, open 1.3x678 ms, fixed naps 1.5 s |
+| file op (6) | 4.60 / 5.26 s | 4.97 / 6.27 s | 13.0 → 12.7 | act 3.0x610 ms, snapshot 4.7x218 ms |
+| web search/read (5) | 7.27 / 10.63 s | **6.91 / 9.06 s** | 14.0 → 11.6 | open 1.4x994 ms, snapshot 3.4x548 ms, ocr 0.6x1136 ms |
+| open app/item (4) | 2.37 / 8.44 s | **2.05 / 7.72 s** | 8.0 → 7.8 | open 1.2x613 ms, act 2.0x387 ms |
+| maps (2) | 6.09 / 7.43 s | 6.48 / 7.64 s | 7.5 → 7.5 | open 1.0x2317 ms, naps 2.75 s |
+| **all (30)** | 5.16 / 8.56 s | **4.98 / 7.72 s** | 11.7 → 10.8 | snapshot 4.3x257, act 1.8x596, open 1.3x826 ms |
+
+The E4B split is 0.5 s of that, ASR 84 ms. Everything else is tiny-grounder round trips into the VM: AX walks, acts,
+opens. On Windows a UIA act is 1–2.5 s, and opening File Explorer by name makes a new window (6.9 s).
+
+**Measured floors** (`tools/voice_floors.py`, medians):
+
+| floor | Mac VM | Windows VM |
+|---|---|---|
+| tiny-grounder round trip (find, no match) | 10 ms | 18 ms |
+| in-VM shell call | 105 ms | 2250 ms per job, **55 ms resident** (new, below) |
+| browser activation | 832 ms (Safari) | 5 ms (Edge) |
+| typing an address | ~1 s | – |
+| page load to a new title | example 0.66 s, bing 1.07 s, youtube 0.68 s, wikipedia 5.2 s | not re-measured |
+| cold app launch | TextEdit 0.39 s | Notepad 1.7 s |
+| File Explorer opened by name | – | 6.9 s |
+
+At these floors an 80% cut isn't possible for web classes: a heavy Safari page costs 2–9 s per walk, and a Wikipedia
+load alone is ~5 s. On desktop classes the remaining time is the act and walk costs per tiny-grounder call. Cutting
+them further means fewer calls, not faster ones. That's where v6's gains came from.
+
+### Levers, kept and rejected
+
+- **E4B speculative decoding (kept):** llama-server's `ngram-map-k` drafts (n 4, m 16, 16 draft tokens). Split wall
+  median 719 → 516 ms (p90 941 → 736 ms), 78% draft acceptance. Exactness is unchanged on the pilot sets (A 84.4,
+  C 88.5, C_haiku 81.7). Other settings measured: ngram-simple 744 ms, n 8 645 ms, n 3 529 ms, a 16k context 733 ms
+  (no gain).
+- **A shorter grammar output (rejected):** a key=value line form (12 tokens against JSON's 22) cut the split to 460 ms
+  but lost exactness (A 84.4 → 69.8, C 88.5 → 79.5). It stays behind `voice_split_format`, off.
+- **Resident Windows shell (kept):** a hidden, non-admin PowerShell in the interactive session, started once by the
+  scheduled-task job. It listens on the guest's loopback only and is reached through its own ssh ControlMaster. A script
+  takes ~55 ms instead of ~2.25 s. Windows dev settings median 5.8 → 1.1 s (dev pass c). It stops on idle (15 min) and at
+  the end of every run. **Fairness:** Haiku had no shell; every shell use is the same as v5's (volume, mute, dark mode,
+  reminders, screenshots, file-size checks), only faster.
+- **Fewer round trips (kept):**
+  - no snapshot before opens and shell steps;
+  - the Windows address read folded into the submit act;
+  - a macOS address with a path typed and submitted in one act;
+  - a read on macOS reuses the landing's walk;
+  - one targeted find (the asked field) before the subject's words;
+  - no cookie-banner search on Wikipedia;
+  - the zip selects its row and opens its menu in one act.
+- **Event-driven waits (kept):** the fixed sleeps in timers, alarms, calendar, zip and page waits are now polls on the
+  receipt (0.25 s looks). The logged naps that remain are failure paths and the play-state check.
+- **Starting early (kept for app opens only):** an app named in the request is opened while the split decodes, and the
+  open is undone if the plan disagrees. URL speculation was removed. On Windows an open by name made a new Edge window
+  (6 s), and on macOS it re-walked the heavy page in front (8.6 s).
+- **Not available:** reading Safari's address through its scripting dictionary needs an Automation permission (-1743).
+  I didn't grant one in the VM.
+
+### Accuracy and safety fixes (dev requests only)
+
+- **Finish refused after a checked step:** across the v5 and v6 dev runs, 48 requests had every step verified and the
+  finish rule still refused them. 46 of them had succeeded. The cause: the goal-derived check couldn't name the change
+  ("the bbc website", "draft two" for `draft two.txt`). A plan whose steps all verified their own readbacks now counts
+  as the change, with these exceptions:
+  - not after a refused landing;
+  - not for a question;
+  - not for a play request unless the player was seen playing;
+  - not for steps that write text content (added after the official Mac run, which showed one claimed-but-failed from
+    it; below).
+- **Play requests:** "get a … video going" and "i want to hear …" now open the first result. A video page whose title
+  names only the site waits for its title, and a playing player confirms the landing.
+- **Reads:** a Windows read that saw only the browser's controls walks the page once more. A dictionary heading, a tab
+  title or a synonym note is never a definition. Translations, definitions and conversions are always read back.
+- **File-op safety:** a copy, cut, paste or delete whose target is a drive root, a system folder or the home folder is
+  refused, and one over 1000 items or 2 GB is asked about first. This includes the v5 navigation-pane case.
+- **Window recovery:** after an `ambiguous_surface` or `server_error` while browsing, the executor opens the browser's
+  surface, presses Escape and retries once. My media-then-web dev sequence without resetting Edge passed 7/8. **In
+  the benchmark it didn't clear the cascade** (below).
+
+### Results, frozen at 83c232fa
+
+Haiku numbers are the existing records on the same tasks, with no Haiku runs on this branch. The load average was
+logged during the runs (Mac: 1-minute load 3.0–6.7, median 4.6; Win: 3.1–4.9).
+
+| set | tasks | **v6 pass** | v5 pass | Haiku pass | claimed-but-failed (v6 / v5 / Haiku) | median done (v6 / v5 / Haiku) | p90 done (v6 / v5 / Haiku) | median tool calls (v6 / Haiku) | model calls (v6) / Haiku turns |
+|---|---|---|---|---|---|---|---|---|---|
+| Mac desktop | 30 | **21** | 21 | 26 | 1 / 0 / 2 | **5.2 s** / 5.3 s / 16.3 s | **8.0 s** / 8.8 s / 36.6 s | **9.5** / 12.5 | **33** / 437 |
+| Win web, product (stopped after 9) | 9 of 23 | 2 | – | 5 (same 9) | 0 / – / 4 | 14.4 s / – / 22.1 s | 22.1 s / – / 42.4 s | 25 / 13 | 18 / 142 |
+| Win settings | 4 | skipped | 3 | n/a | | | | | |
+
+- **Mac:** the same 21 passes as v5. 1 task changed: the TextEdit file task went from refused (v5) to claimed but
+  failed (v6). The new verified-plan rule took the step's own readback (the file exists) over the goal check. The fix
+  after the run (content-writing steps keep the goal check) is unit-tested, not re-measured. By the latency tool, done
+  is 4.98 s median / 7.72 s p90 against v5's 5.16 / 8.56 s. Plan ready is 0.78 s, first action 0.81 s.
+- **Win web (partial, stopped for safety):** 2 of 9 against Haiku's 5 of 9 (Haiku claimed 4 false successes on those
+  9; v6 0). The same cross-task cascade as v5's pass a:
+  - from the 4th task, `server_error` on find, snapshot and open;
+  - from the 5th, nearly every act returned `ambiguous_surface` (28 `ambiguous_surface`, 20 `server_error` in all);
+  - the recovery (open the browser surface, Escape, retry) ran but didn't clear it. The step then fell back to keyless
+    Ctrl+L and typing: 23–52 tool calls per task.
+  - DuckDuckGo pages in the window list come from the bench's Edge state, not from v6 code. They appear in v5's
+    benchmark traces too, and v6 types only bing.com, site and translate addresses.
+- **Latency target:** not met. Mac median −3.5%, p90 −10%. The other gains are in classes the benchmark has few of
+  (Windows settings 5.8 → 1.1 s on the dev set). The dev set's v5 → v6 timings aren't comparable: the v6 dev passes ran
+  while another job held the host's load average around 13 (acts 2–10x slower). The dev set's pass counts are below.
+
+**Dev set (v5's 60 requests + 12 new v6 ones, the frozen worktree at 06cc2d27):**
+
+| set | v5 pass / claimed | v6 pass / claimed |
+|---|---|---|
+| Mac (30 v5 + 5 v6) | 27/30, 1 | 31/35, 0 |
+| Windows (30 v5 + 7 v6) | 25/30, 0 | 30/37, 0 |
+| media then web, Edge not reset (8) | – | 7/8, 0 |
+
+### Safety incident: keyless typing after an ambiguous surface (Win web, official run)
+
+The navigate fallback for a missing address-field ref was Ctrl+L, keyless typing and Enter. Those keys go to whatever
+window the server takes as active. A Microsoft Teams window is open on the Windows VM. What happened, from the traces
+(op types and error codes only) and a read-only check of the VM after stopping:
+- Every keyless type/key act in the run that had no anchoring ref returned `ambiguous_surface`: 28 acts across 5
+  tasks, 10 of them with text (Ctrl+L, text, Enter). tiny-grounder
+  raises that while resolving the surface, before anything is dispatched, so none of that text reached a window. The
+  keys that did run (Escape and Enter) were anchored on Edge's address-field ref.
+- The VM after the run: Edge (front page DuckDuckGo's home), Microsoft Teams, and two Settings windows. No terminal,
+  PowerShell or Notepad window. Teams is on its sign-in screen ("Sign in", "Join a meeting"): not signed in, so no
+  message could be sent and there is no draft. I changed nothing there.
+
+**Fix (after the freeze, unit-tested, not re-measured):** a choke point in the session's `call` covers every act,
+including the skill macros'. A key or text with no element ref is:
+- anchored when an earlier action in the same batch names a ref (a batch never spans surfaces);
+- refused while browsing if it is text: text goes only into a ref on the browser surface;
+- otherwise pinned (`surface`) to the surface this request opened or acted on by a ref, the browser's while browsing;
+- refused when there's no such surface, or when that window is a terminal or a chat app (Teams, Slack, Outlook,
+  PowerShell, …). The step then ends unverified.
+The navigate fallback no longer types: without the address field's ref the page isn't opened. The recovery's Escape
+is pinned to the browser surface it opened.
+
+### Disclosure
+
+- **Aborted start:** my first official attempt started when a load gate fell through: the host's 1-minute load spiked
+  to 296 (another session's jobs and a build, not mine). It ran 13 Mac tasks (10 pass / 3 fail by line count), and the
+  E4B server hit its 2-hour background limit. I stopped it and set it aside (local only, not counted). The official
+  run waited for load < 6 held for 3 minutes, would have paused above 15, and restarted the server between phases.
+- While looking up the v5 bench command I opened a v5 benchmark log. Its first lines showed one task's text and answer.
+  No change came from it; I went back to counts only.
+- **VM state after the round:** Mac light mode, volume 100, unmuted. Windows volume 70, unmuted, light theme (both
+  registry values 1). The resident shell is stopped, the E4B server is stopped, and no `/tmp/tg-*.lock` remains.
+- **Defaults stay at voice-v5.** voice-v6 isn't validated on Windows web, and its safety fix came after the freeze.
+
 ## Known gaps
+
+- **voice-v6:** Mac desktop 21/30 (1 claimed-but-failed, fixed after the run, not re-measured), median done 5.2 s,
+  well short of the 80% speed target. Win web was stopped after 9 tasks for safety (2/9): the cross-task
+  `ambiguous_surface` cascade after media tasks is still unfixed, and the old keyless fallback could have typed into an
+  unverified window (fixed after the freeze, not re-measured). Win settings not run. See the voice-v6 section.
 
 - **voice-v5:** Mac desktop 21/30 against Haiku's 26/30 (0 claimed-but-failed against 2). Win web 10/23 and 3/23 in
   two passes at the same commit, against 14/23 (1 claimed-but-failed against 9). The low pass is a cross-task error

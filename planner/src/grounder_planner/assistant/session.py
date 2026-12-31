@@ -333,6 +333,11 @@ def site_only_title(title: str) -> bool:
     return bool(bare) and len(bare.split()) <= 2 and not re.search(r"[-–—|:]", bare)
 
 
+# v6 safety: windows that never get a keyless key (a key or text there could send a message or run a command)
+UNSAFE_KEY_WINDOW = re.compile(r"(?i)\b(?:microsoft teams|teams|slack|discord|outlook|mail|messages|whatsapp|telegram|skype|zoom)\b"
+                               r"|powershell|command prompt|\bcmd(?:\.exe)?\b|terminal|windows terminal|bash|\bssh\b")
+
+
 def is_search_results(address: str) -> bool:
     """A search engine's results page (Bing, Google, DuckDuckGo, Yahoo): never the page of another site that was asked
     for, even when the query names that site ("bing.com/search?q=ebay" is not eBay). A map or another service of the
@@ -912,6 +917,7 @@ class VoiceSession(SkillsSession):
         self.plan_source = ""  # rules | e4b | rules-fallback | memory
         self.replans = 0
         self.nav_landed = ""  # a web navigation step landed on a page whose title shows the query's words
+        self.verified_surface = ""  # v6 safety: the surface this request opened or acted on by a ref (keyless keys go there)
         self.refused_landing = False  # v6: a landing was refused (a verified click can still land on the wrong page)
         self.title_lag = False  # v6: the followed page's title named only its site (a video page that fills it in later)
         self.change_done: list[str] = []  # verified timer/alarm/calendar_event/new_tab/bookmark steps
@@ -1091,8 +1097,14 @@ class VoiceSession(SkillsSession):
             return []
         return unmet
 
+    # v6: steps that write text content: their own readback (the file or note exists) doesn't show the content is
+    # what was asked, so the goal check stays the judge (a TextEdit file claimed but failed at 83c232fa)
+    CONTENT_STEPS = ("new_text_file", "append", "type", "add_note", "sticky", "add_reminder", "calendar_event")
+
     def verified_plan(self) -> bool:
         steps = [r for r in self.reports if r.step.get("type") not in ("stop", "planner")]
+        if any(r.step.get("type") in self.CONTENT_STEPS for r in steps):
+            return False
         return bool(steps) and all(r.ok and r.verified and not r.soft for r in steps) \
             and not getattr(self, "refused_landing", False) and not self.unverified and not self.answer \
             and not _is_question(self.request) and (not PLAY_ASK.search(self.request) or bool(self.nav_landed))
@@ -1338,6 +1350,37 @@ class VoiceSession(SkillsSession):
 
     FILE_STEPS = ("zip", "move", "copy", "duplicate", "rename", "trash", "delete")
 
+    def pin_keyless(self, actions: list[Any]) -> list[Any] | None:
+        """v6 safety: a key or text with no element ref goes to whatever window the server takes as active, and on a
+        VM with a chat or terminal window open that can send a message or run a command. So:
+        * a batch whose earlier action names a ref is anchored (a batch never spans surfaces): its keys ride on it;
+        * while browsing, text is typed only into a ref on the browser surface (never keyless);
+        * any other keyless key or text is pinned to the surface this request verified (opened, or acted on by a
+          ref): the browser's surface while browsing; with none, or when that window is a terminal or a chat app,
+          the act is refused (None) and the step ends unverified."""
+        out: list[Any] = []
+        anchored = False
+        for a in actions:
+            if not isinstance(a, dict):
+                out.append(a)
+                continue
+            if a.get("ref") or a.get("fields"):
+                anchored = True
+            op = str(a.get("op") or "")
+            if op in ("key", "type") and not a.get("ref") and not anchored and a.get("surface") in (None, "", "current", "active"):
+                target = (getattr(self, "browser_surface", "") if self.browsing else "") or getattr(self, "verified_surface", "")
+                title = next((str(w.get("title") or "") for w in window_list(self._last_receipt)
+                              if str(w.get("surface") or "") == target), "")
+                why = ("text in a browser goes only into an element ref" if op == "type" and self.browsing else
+                       "no verified surface to send it to" if not target else
+                       "the target window is a terminal or a chat app" if UNSAFE_KEY_WINDOW.search(clean_title(title)) else "")
+                if why:
+                    self.trace.write("voice_keyless_refused", op=op, why=why, surface=target)
+                    return None
+                a = {**a, "surface": target}
+            out.append(a)
+        return out
+
     async def call(self, tool: str, args: dict[str, Any], skill: str = "") -> Receipt:  # type: ignore[override]
         """Every tiny-grounder call (the voice steps' and the skill macros'): an act that copies, cuts, pastes or
         deletes files is refused when what it acts on is a drive, a system folder or the home folder (safety.py)."""
@@ -1355,6 +1398,11 @@ class VoiceSession(SkillsSession):
                     self.trace.write("voice_safety_large", why=big)
                     self.ask = self.ask or f"{big}. Should I really go ahead with all of it?"
                     raise MacroStop("too_large")
+        if tool == "act":
+            pinned = self.pin_keyless(list(args.get("actions") or []))
+            if pinned is None:
+                raise MacroStop("keyless_refused")
+            args = {**args, "actions": pinned}
         receipt = await super().call(tool, args, skill)
         if not receipt.ok and tool in ("act", "snapshot", "find") and await self.recover_window(receipt) \
                 and (tool != "act" or receipt.error_code == "ambiguous_surface"):
@@ -1365,6 +1413,10 @@ class VoiceSession(SkillsSession):
         if receipt.ok:
             if receipt.surface and self.browsing and is_browser_title(clean_title(active_title(receipt))):
                 self.browser_surface = receipt.surface
+            if receipt.surface and (tool == "open" or (tool == "act" and any(
+                    a.get("ref") for a in args.get("actions") or [] if isinstance(a, dict)))):
+                # a surface this request opened, or acted on by an element ref: where keyless keys may go
+                self.verified_surface = receipt.surface
             for e in elements_of(receipt):
                 if e.get("ref"):
                     self.ref_labels[str(e["ref"])] = elem_label(e)
@@ -1396,7 +1448,7 @@ class VoiceSession(SkillsSession):
                 opened = await super().call("open", {"destination": surface}, "voice")
                 if not opened.ok:
                     return False
-                await super().call("act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}, "voice")
+                await super().call("act", {"actions": [{"op": "key", "chord": "ESCAPE", "surface": surface}]}, "voice")
             except MacroStop:
                 return False
             return True
@@ -2078,9 +2130,10 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_refused_keys", reason="a terminal window has focus")
             return before
         if addr is None:
-            started = time.monotonic()
-            receipt = await self.act({"op": "key", "chord": "MOD+L".replace("MOD", "CTRL" if self.platform_key() == "windows" else "CMD")},
-                                     {"op": "type", "text": text}, {"op": "key", "chord": "RETURN"}, *wait)
+            # v6 safety: never Ctrl/Cmd+L and keyless typing (the text and its Enter would go to whatever window the
+            # server takes as active: a chat, a terminal); without the address field's ref the page is not opened
+            self.trace.write("voice_refused_keys", reason="no address field ref on the browser surface")
+            return before
         replaced = receipt is not None and "page_replaced" in receipt.text
         # while a typed address loads, the browser shows it as the title; a typed query's results page starts with it
         typed = text.casefold()[:40] if URLISH.fullmatch(text.strip()) else ""
