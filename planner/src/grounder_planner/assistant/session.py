@@ -1544,6 +1544,11 @@ class VoiceSession(SkillsSession):
         only after a dispatch, and focusing the address field and leaving it (Escape) changes nothing on the page."""
         addr = self.address_bar_ref()
         if addr is None:
+            # v6: after a find (no address field in its receipt) the field's ref from the last walk that listed it
+            addr = getattr(self, "addr_ref", None) or next(
+                (str(e["ref"]) for e in (elements_of(self.landed_receipt) if getattr(self, "landed_receipt", None) is not None else [])
+                 if e.get("ref") and self.ADDRESS.match(elem_label(e).strip())), None)
+        if addr is None:
             return None
         await self.act({"op": "focus", "ref": addr}, {"op": "key", "chord": "ESCAPE"})
         return await self.snap(**({"budget": budget} if budget else {}))
@@ -3576,8 +3581,9 @@ class VoiceSession(SkillsSession):
             # window's name only when the app's front window is another document (each miss waits out a timeout)
             stem = re.sub(r"\.\w{2,4}$", "", item)
             await self.nap(0.5)
-            await self.skill("open_app", {"app": app, "window": None})
-            if not await self.opened_item(item, tries=3):
+            raised = await self.skill("open_app", {"app": app, "window": None})
+            # v6: an app the grounder can't raise (each open waits out a 5 s timeout) is not tried again by window
+            if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3):
                 await self.skill("open_app", {"app": app, "window": stem})
         if await self.opened_item(item):
             rep.ok = rep.verified = True

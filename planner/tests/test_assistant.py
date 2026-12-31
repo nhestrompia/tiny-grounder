@@ -2984,3 +2984,21 @@ def test_v6_a_plan_whose_steps_all_verified_is_the_change_unless_a_landing_was_r
     soft = session("throw the old invoice into the archive folder")
     soft.reports.append(vs.StepReport({"type": "open", "args": {}}, ok=True, verified=False, soft=True))
     assert soft._unmet([], {})
+
+
+def test_v6_rewalk_after_a_find_uses_the_landed_walks_address_field(monkeypatch) -> None:
+    s = _mac("windows")
+    acts: list = []
+
+    async def act(*a):
+        acts.append(a)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def snap(**_k):
+        return "walk"
+    monkeypatch.setattr(s, "act", act)
+    monkeypatch.setattr(s, "snap", snap)
+    s._last_receipt = SimpleNamespace(ok=True, data={}, payload={"matches": []}, text="")  # a find's receipt
+    s.addr_ref = None
+    s.landed_receipt = SimpleNamespace(payload={"controls": [{"ref": "u02:00a", "label": "Address and search bar"}]})
+    assert asyncio.run(s.rewalk()) == "walk" and acts[0][0]["ref"] == "u02:00a"
