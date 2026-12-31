@@ -1,0 +1,266 @@
+//! Resident TinyASR for grounder-voice: loads one model once and serves sessions over stdin/stdout.
+//!
+//!   tinyasr-helper <model.tzf> <silero_vad.onnx> [--lang en] [--beam 4] [--threads 4] [--extra-pack other.tzf]
+//!
+//! Every session is a `tinyasr::Session` over the same loaded `Models` (shared weights). Two names are used by
+//! grounder-voice: `main` (the turn: on-screen names as context phrases) and `kw` (the always-on interrupt listener:
+//! the interrupt words as context phrases). Each session runs on its own worker thread, so the listener never delays
+//! the turn's final text.
+//!
+//! Input, one command per line, fields separated by TAB:
+//!   start  SID  SCORE  [KW]  PHRASES        new session SID (replaces an old one); PHRASES joined by U+001F; KW = 1
+//!                                            makes it a keyword session (hits are reported as "interrupt" events)
+//!   audio  SID|*  NBYTES                     then NBYTES of 16 kHz mono s16le; `*` feeds every open session
+//!   finish SID  PAD_MS                       append PAD_MS of silence, finish, report "final"; the session closes
+//!   close  SID                               drop a session without a final
+//!   sync   SID                               answer "synced" once everything sent to SID before it is processed
+//!   rss                                      report peak RSS
+//!   quit
+//! Output, one JSON object per line:
+//!   {"ev":"ready","load_s":..,"peak_rss":..,"langs":[..]}
+//!   {"ev":"partial","sid":..,"text":..,"audio_s":..}         committed + not-yet-final words, when the text changes
+//!   {"ev":"final","sid":..,"text":..,"audio_s":..,"finish_s":..}   finish_s: wall time of finish() alone
+//!   {"ev":"interrupt","sid":..,"word":..,"text":..,"stage":"partial|commit|final","audio_s":..}  first hit per word
+//!   {"ev":"rss","peak_rss":..}   {"ev":"error","sid":..,"msg":..}   {"ev":"closed","sid":..}
+//! Nothing is logged to disk and no audio is kept after a session closes.
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+#[cfg(unix)]
+fn peak_rss() -> i64 {
+    #[repr(C)]
+    struct Rusage { utime: [i64; 2], stime: [i64; 2], maxrss: i64, rest: [i64; 13] }
+    unsafe extern "C" { fn getrusage(who: i32, r: *mut Rusage) -> i32; }
+    let mut u: Rusage = unsafe { std::mem::zeroed() };
+    unsafe { getrusage(0, &mut u) };
+    // bytes on macOS, KiB on Linux
+    if cfg!(target_os = "macos") { u.maxrss } else { u.maxrss * 1024 }
+}
+#[cfg(not(unix))]
+fn peak_rss() -> i64 { 0 }
+
+type Out = Arc<Mutex<std::io::Stdout>>;
+fn emit(out: &Out, line: String) {
+    let mut o = out.lock().unwrap();
+    let _ = o.write_all(line.as_bytes());
+    let _ = o.write_all(b"\n");
+    let _ = o.flush();
+}
+
+fn text_of(words: &[tinyasr::Word]) -> String {
+    let mut t = String::new();
+    for w in words {
+        if !t.is_empty() && !w.join { t.push(' '); }
+        t.push_str(&w.text);
+    }
+    t
+}
+
+/// Lower-case letter/apostrophe tokens: what keyword matching compares.
+fn tokens(s: &str) -> Vec<String> {
+    s.to_lowercase().replace('’', "'")
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+enum Cmd {
+    Start { score: f32, kw: bool, phrases: Vec<String> },
+    Audio(Arc<Vec<f32>>),
+    Finish { pad: usize },
+    Close,
+    Sync,
+}
+
+struct Live<'m> {
+    s: tinyasr::Session<'m>,
+    kw: Option<Vec<Vec<String>>>, // keyword phrases as tokens
+    hit: Vec<bool>,
+    committed: Vec<tinyasr::Word>,
+    pending: Vec<tinyasr::Word>,
+    shown: String,
+    n: usize, // samples fed
+}
+
+impl<'m> Live<'m> {
+    fn apply(&mut self, sid: &str, out: &Out, ev: Vec<tinyasr::Event>, stage: &str) {
+        let mut changed = false;
+        let mut commit = false;
+        for e in ev {
+            match e {
+                tinyasr::Event::Commit(w) => { self.committed.extend(w); self.pending.clear(); changed = true; commit = true; }
+                tinyasr::Event::Replace(w) => { self.committed = w; self.pending.clear(); changed = true; commit = true; }
+                tinyasr::Event::Partial { open, tail } => { self.pending = open; self.pending.extend(tail); changed = true; }
+                _ => {}
+            }
+        }
+        if !changed && stage != "final" { return; }
+        let mut all = self.committed.clone();
+        all.extend(self.pending.iter().cloned());
+        let text = text_of(&all);
+        let audio_s = self.n as f64 / 16000.0;
+        if stage != "final" && text != self.shown {
+            emit(out, format!("{{\"ev\":\"partial\",\"sid\":\"{}\",\"text\":\"{}\",\"audio_s\":{:.3}}}", esc(sid), esc(&text), audio_s));
+            self.shown = text.clone();
+        }
+        if let Some(kws) = &self.kw {
+            let toks = tokens(&text);
+            let st = if stage == "final" { "final" } else if commit { "commit" } else { "partial" };
+            for (i, k) in kws.iter().enumerate() {
+                if self.hit[i] || k.is_empty() || toks.len() < k.len() { continue; }
+                if toks.windows(k.len()).any(|w| w == k.as_slice()) {
+                    self.hit[i] = true;
+                    emit(out, format!("{{\"ev\":\"interrupt\",\"sid\":\"{}\",\"word\":\"{}\",\"text\":\"{}\",\"stage\":\"{}\",\"audio_s\":{:.3}}}",
+                                      esc(sid), esc(&k.join(" ")), esc(&text), st, audio_s));
+                }
+            }
+        }
+    }
+}
+
+fn worker(m: &tinyasr::Models, lang: &str, beam: usize, sid: String, rx: std::sync::mpsc::Receiver<Cmd>, out: Out) {
+    let mut live: Option<Live> = None;
+    for cmd in rx {
+        match cmd {
+            Cmd::Start { score, kw, phrases } => {
+                match tinyasr::Session::new(m, lang, tinyasr::Options { beam, ..Default::default() }) {
+                    Ok(mut s) => {
+                        let p: Vec<&str> = phrases.iter().map(|x| x.as_str()).filter(|x| !x.trim().is_empty()).collect();
+                        if !p.is_empty() { s.set_context_phrases(&p, score); }
+                        let kws = kw.then(|| phrases.iter().map(|x| tokens(x)).collect::<Vec<_>>());
+                        let hit = vec![false; kws.as_ref().map_or(0, |k| k.len())];
+                        live = Some(Live { s, kw: kws, hit, committed: Vec::new(), pending: Vec::new(), shown: String::new(), n: 0 });
+                    }
+                    Err(e) => emit(&out, format!("{{\"ev\":\"error\",\"sid\":\"{}\",\"msg\":\"{}\"}}", esc(&sid), esc(&e))),
+                }
+            }
+            Cmd::Audio(pcm) => {
+                if let Some(l) = live.as_mut() {
+                    l.n += pcm.len();
+                    let ev = l.s.push(&pcm);
+                    l.apply(&sid, &out, ev, "push");
+                }
+            }
+            Cmd::Finish { pad } => {
+                if let Some(mut l) = live.take() {
+                    if pad > 0 { l.n += pad; let ev = l.s.push(&vec![0.0f32; pad]); l.apply(&sid, &out, ev, "push"); }
+                    let t = Instant::now();
+                    let ev = l.s.finish();
+                    let fin = t.elapsed().as_secs_f64();
+                    l.apply(&sid, &out, ev, "final");
+                    let text = text_of(&l.committed);
+                    emit(&out, format!("{{\"ev\":\"final\",\"sid\":\"{}\",\"text\":\"{}\",\"audio_s\":{:.3},\"finish_s\":{:.4}}}",
+                                       esc(&sid), esc(&text), l.n as f64 / 16000.0, fin));
+                } else {
+                    emit(&out, format!("{{\"ev\":\"final\",\"sid\":\"{}\",\"text\":\"\",\"audio_s\":0,\"finish_s\":0,\"no_session\":true}}", esc(&sid)));
+                }
+            }
+            Cmd::Sync => emit(&out, format!("{{\"ev\":\"synced\",\"sid\":\"{}\"}}", esc(&sid))),
+            Cmd::Close => {
+                live = None;
+                emit(&out, format!("{{\"ev\":\"closed\",\"sid\":\"{}\"}}", esc(&sid)));
+            }
+        }
+    }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    if a.len() < 3 {
+        eprintln!("usage: tinyasr-helper <model.tzf> <vad.onnx> [--lang en] [--beam 4] [--threads 4] [--extra-pack P]");
+        std::process::exit(2);
+    }
+    let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
+    let lang = opt("--lang").unwrap_or_else(|| "en".into());
+    let beam: usize = opt("--beam").and_then(|x| x.parse().ok()).unwrap_or(4);
+    let threads: usize = opt("--threads").and_then(|x| x.parse().ok()).unwrap_or(4);
+    let out: Out = Arc::new(Mutex::new(std::io::stdout()));
+    let t0 = Instant::now();
+    let mut m = match tinyasr::Models::load_file(&a[1], &a[2]) {
+        Ok(m) => m,
+        Err(e) => { emit(&out, format!("{{\"ev\":\"error\",\"sid\":\"\",\"msg\":\"load: {}\"}}", esc(e))); std::process::exit(1); }
+    };
+    m.set_threads(threads);
+    // first-run setup counts as load (as in the study runner)
+    { let mut s = tinyasr::Session::new(&m, &lang, tinyasr::Options { beam, ..Default::default() }).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+      s.push(&vec![0.0f32; 8000]); s.finish(); }
+    // measurement only: a second pack loaded and warmed in the same process (never used for recognition)
+    let extra = opt("--extra-pack").map(|p| {
+        let mut x = tinyasr::Models::load_file(&p, &a[2]).expect("extra pack");
+        x.set_threads(threads);
+        { let mut s = tinyasr::Session::new(&x, &lang, Default::default()).unwrap(); s.push(&vec![0.0f32; 16000]); s.finish(); }
+        x
+    });
+    let langs: Vec<String> = m.langs().iter().map(|l| format!("\"{}\"", esc(l))).collect();
+    emit(&out, format!("{{\"ev\":\"ready\",\"load_s\":{:.4},\"peak_rss\":{},\"langs\":[{}],\"beam\":{},\"threads\":{},\"extra_pack\":{}}}",
+                       t0.elapsed().as_secs_f64(), peak_rss(), langs.join(","), beam, threads, extra.is_some()));
+    let m = &m;
+    std::thread::scope(|scope| {
+        let mut workers: HashMap<String, Sender<Cmd>> = HashMap::new();
+        let get = |sid: &str, workers: &mut HashMap<String, Sender<Cmd>>| -> Sender<Cmd> {
+            workers.entry(sid.to_string()).or_insert_with(|| {
+                let (tx, rx) = channel();
+                let (o, l, s) = (out.clone(), lang.clone(), sid.to_string());
+                scope.spawn(move || worker(m, &l, beam, s, rx, o));
+                tx
+            }).clone()
+        };
+        let mut r = BufReader::new(std::io::stdin().lock());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if r.read_line(&mut line).unwrap_or(0) == 0 { break; }
+            let l = line.trim_end_matches(['\n', '\r']);
+            let f: Vec<&str> = l.split('\t').collect();
+            match f[0] {
+                "start" if f.len() >= 3 => {
+                    let score: f32 = f[2].parse().unwrap_or(tinyasr::DEFAULT_CONTEXT_SCORE);
+                    let (kw, rest) = if f.len() >= 5 { (f[3] == "1", f[4]) } else { (false, f.get(3).copied().unwrap_or("")) };
+                    let phrases = rest.split('\u{1f}').filter(|x| !x.is_empty()).map(String::from).collect();
+                    let _ = get(f[1], &mut workers).send(Cmd::Start { score, kw, phrases });
+                }
+                "audio" if f.len() >= 3 => {
+                    let n: usize = f[2].parse().unwrap_or(0);
+                    let mut buf = vec![0u8; n];
+                    if r.read_exact(&mut buf).is_err() { break; }
+                    let pcm: Arc<Vec<f32>> = Arc::new(buf.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect());
+                    if f[1] == "*" {
+                        for tx in workers.values() { let _ = tx.send(Cmd::Audio(pcm.clone())); }
+                    } else {
+                        let _ = get(f[1], &mut workers).send(Cmd::Audio(pcm));
+                    }
+                }
+                "finish" if f.len() >= 2 => {
+                    let pad_ms: usize = f.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let _ = get(f[1], &mut workers).send(Cmd::Finish { pad: pad_ms * 16 });
+                }
+                "sync" if f.len() >= 2 => { let _ = get(f[1], &mut workers).send(Cmd::Sync); }
+                "close" if f.len() >= 2 => { let _ = get(f[1], &mut workers).send(Cmd::Close); }
+                "rss" => emit(&out, format!("{{\"ev\":\"rss\",\"peak_rss\":{}}}", peak_rss())),
+                "quit" => break,
+                "" => {}
+                _ => emit(&out, format!("{{\"ev\":\"error\",\"sid\":\"\",\"msg\":\"bad command: {}\"}}", esc(&l.chars().take(80).collect::<String>()))),
+            }
+        }
+        drop(workers); // workers end when their channel closes
+    });
+    drop(extra);
+}
