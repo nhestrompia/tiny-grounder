@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- Windows checks the foreground window once per inventory. When Windows reports no foreground window, unrelated windows no longer all appear active.
 - Mac search keeps disabled controls visible without suggesting a click. After a full timeout, one identical retry within two seconds can skip another wait if a fresh check confirms the same disabled control and unchanged page. An explicit wait resets this behavior.
 - Linked row reads use completion spacing to recognize queued requests even when the first two timings are inconclusive. Failed or incomplete batches do not establish that pattern.
-
 - A misspelled action can no longer match an unlabeled button. Explicit refs still work for those controls.
 - On macOS, standalone waits, screenshots and OCR now use the desktop read path. A wait could previously click an unlabeled control.
 - Desktop clicks can target a unique visible control by exact label, including controls that appear midway through a batch. Ambiguous labels and known incomplete trees require a ref.

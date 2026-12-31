@@ -5496,21 +5496,15 @@ class UIAutomationAdapter(DesktopAdapter):
         out = []
         seen = set()
         infos = self._scan_surface_infos()
-        try:
-            import win32gui
-        except Exception:
-            win32gui = None
+        # One foreground sample keeps the inventory coherent across a focus
+        # change. A missing HWND must never match an absent frame pairing.
+        foreground = foreground_window_handle() if infos else None
         for surface_info in infos:
             handle = int(surface_info["handle"])
-            try:
-                foreground = int(win32gui.GetForegroundWindow()) if win32gui is not None else 0
-                active = bool(foreground == handle)
-                if active and int(surface_info.get("paired_core_handle") or 0):
-                    active = False
-                elif int(surface_info.get("paired_frame_handle") or 0) == foreground:
-                    active = True
-            except Exception:
-                active = False
+            active = bool(foreground) and (
+                (foreground == handle and not surface_info.get("paired_core_handle"))
+                or foreground == surface_info.get("paired_frame_handle")
+            )
             process = str(surface_info.get("pid") or "")
             sid = self._surface_id_for_handle(handle)
             seen.add(sid)
