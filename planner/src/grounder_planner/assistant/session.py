@@ -145,6 +145,9 @@ def unsafe_recovery(step: Step, request: str) -> str:
 # a consent page shown before the site itself ("Before you continue to ..."), in the languages a VM's region shows
 CONSENT_TITLE = re.compile(r"(?i)^(?:before you continue|πριν συνεχίσετε|bevor sie (?:zu \S+ )?weiter|avant d'accéder|"
                            r"antes de (?:continuar|ir)|prima di continuare|voordat je verdergaat)")
+# a bot check that clears itself after a few seconds ("Checking your browser..."): wait for the real page, never click
+BOT_CHECK_TITLE = re.compile(r"(?i)^(?:pardon our interruption|just a moment|checking your browser|attention required|"
+                             r"one more step|please wait|security check)\b")
 
 
 def shows_heading(receipt: Receipt | None, heading: str) -> bool:
@@ -207,6 +210,11 @@ def stale_tree(receipt: Receipt | None) -> bool:
 
 def clean_title(title: str) -> str:
     return title.replace("​", "")
+
+
+# a browser's own end of a window title: " - Profile 1 - Microsoft Edge", " - Google Chrome", " — Mozilla Firefox"
+BROWSER_SUFFIX = re.compile(r"(?i)(?:\s+[-–—]\s+(?:(?:personal|work|profile \d+)|microsoft edge|google chrome|"
+                            r"(?:mozilla )?firefox|safari))+\s*$")
 
 
 def is_browser_title(title: str) -> bool:
@@ -328,6 +336,14 @@ def landing_problem(title: str, text: str, address: str, args: dict[str, Any], f
     site_words = set(query_words(str(args.get("site") or ""))) | ({site} if site else set())
     words = [w for w in query_words(args.get("site_query") or args.get("query") or "")
              if w not in INTENT_WORDS and w not in site_words and site_stem(w) not in site_words]
+    hosts = [str(w).casefold() for w in args.get("site_host") or [] if w]
+    if hosts and followed:
+        # a site named with no known domain ("the nasa website"): the opened result's host must show its name
+        if not is_address(where):
+            return f"{ADDRESS_UNKNOWN} (title {title!r})"
+        if not any(w in host_of(where).replace("-", "") for w in hosts):
+            return f"the page is not the site named {' '.join(hosts)!r} (address {where[:80]!r})"
+        return ""
     if site:
         if not is_address(where):
             return f"{ADDRESS_UNKNOWN} (title {title!r})"
@@ -629,18 +645,36 @@ ASK_WORDS = {"how", "far", "tall", "high", "deep", "long", "heavy", "fast", "old
 
 
 UNRESOLVABLE = re.compile("\\.\\.\\.|\u2026|[\U00010000-\U0010FFFF]")
+# a request to start something playing (not just to find it): the player's state is checked
+PLAY_ASK = re.compile(r"(?i)^\s*(?:(?:please|can you|could you|would you)\s+)?(?:play|put on|start playing|stream|listen to|watch|blast|throw on)\b|\b(?:and|then)\s+(?:play|watch|listen to|put on)\b")
 
 
 SITE_ASK = re.compile(r"(?i)^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\b.*\b(?:website|web site|site|homepage|home page)$")
+SITE_PLAN_STEPS = ("open", "search", "go_to", "read", "click", "type")
 
 
 def site_by_search(request: str, steps: list[Any]) -> list[Any]:
-    """A website asked by its name whose address isn't known ("go to the python documentation website") compiles to
-    a search: the site is then the search's first result, opened, and never the results page itself."""
+    """A request that names a site opens that site. A website asked by its name whose address isn't known ("go to the
+    python documentation website") compiles to a search: the site is then the search's first result, opened, and
+    never the results page itself. A plan with no web open at all for a request that names a known site (a model's
+    in-app search, a browser and a typed query) becomes the site's own page or search."""
+    from .steps import named_site, site_intent
+
     if len(steps) == 1 and steps[0].type == "open" and steps[0].args.get("intent") == "search" \
-            and SITE_ASK.search(request.strip().rstrip(".!")):
+            and SITE_ASK.search(request.strip().rstrip(".!")) and not steps[0].args.get("site_host"):
         return [steps[0], Step("click", {"target": "first result", "first_result": True}, steps[0].source)]
-    return steps
+    site = named_site(request)
+    if site is None or not site.domain or any(s.type == "open" and "intent" in s.args for s in steps):
+        return steps
+    browsers = ("Safari", "Microsoft Edge", "Google Chrome", "Firefox")
+    if not steps or any(s.type not in SITE_PLAN_STEPS for s in steps) \
+            or any(s.type == "open" and s.args.get("app") not in browsers for s in steps) \
+            or not any(s.type in ("search", "go_to", "type") for s in steps):
+        return steps
+    out = site_intent(site).steps()
+    if any(s.type == "read" for s in steps) or _is_question(request):
+        out.append(Step("read", {"question": "question", "intent": "search"}, "site"))
+    return out
 
 
 def step_failed(receipt: Receipt | None, code: str) -> bool:
@@ -664,7 +698,12 @@ READ_FILLER = {"word", "words", "mean", "means", "meaning", "define", "definitio
 def table_text(rows: list[Any]) -> list[str]:
     """A table's rows as lines of their cells. An infobox read one cell per row puts a label ("Max. depth") and its
     value ("1,642 m") on rows of their own: a short label row is joined with the value row after it."""
-    cells = [" ".join(str(c) for c in row if c not in (None, "")).strip() for row in rows if isinstance(row, list)]
+    def cell(c: Any) -> str:
+        if isinstance(c, dict) and "value" in c:  # a typed cell: {"value": 46, "unit": "m"} reads "46 m"
+            return f"{c['value']} {c.get('unit') or ''}".strip()
+        return str(c)
+
+    cells = [" ".join(cell(c) for c in row if c not in (None, "")).strip() for row in rows if isinstance(row, list)]
     cells = [c for c in cells if c]
     out: list[str] = []
     for i, c in enumerate(cells):
@@ -685,8 +724,15 @@ def ask_pattern(request: str) -> tuple[re.Pattern[str] | None, re.Pattern[str] |
     if TEMP_ASK.search(request):
         return TEMP, TEMP_ASK
     for ask, attr, units in UNIT_FAMILIES:
+        if ask.search(request) and units.startswith("people"):
+            # a head count is a bare number as often as not ("Population 394,324"): a grouped number, or one with a
+            # unit or "million"
+            big = r"(?<![\w.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])"
+            return re.compile(rf"(?i){big}(?:\s?(?:{units}))?|{NUM}\s?(?:{units})(?![\w/²])"), attr
         if ask.search(request):
-            return re.compile(rf"(?i){NUM}\s?(?:{units})(?![\w/²])"), attr
+            # feet and inches are one value: "151 ft 1 in", "5 feet 7 inches"
+            inches = r"(?:\s\d{1,2}\s?(?:in|inches|inch)\b\.?)?" if units is LENGTH_UNITS else ""
+            return re.compile(rf"(?i){NUM}\s?(?:{units})(?![\w/²]){inches}"), attr
     return None, None
 
 
@@ -707,8 +753,11 @@ def extract_typed(request: str, text: str) -> str:
     if pat is MONEY_ANY:
         near += [ln for ln in lines if any(w in ln.casefold() for w in words)]  # a currency sign names a price itself
     if pat is TEMP:
-        near += lines
+        # a weather card shows its temperature on a line of its own; any other temperature is on a line that names
+        # what it is the temperature of ("Venus ... surface temperature of 464 °C"), never a stray "25°" elsewhere
+        weather = re.search(r"(?i)\b(?:weather|outside|forecast|right now|today|tonight|tomorrow|this (?:morning|afternoon|evening))\b", request)
         unit = "F" if re.search(r"(?i)fahrenheit|°\s?f\b", request) else "C" if re.search(r"(?i)celsius|centigrade|°\s?c\b", request) else ""
+        near += lines if weather or unit else [ln for ln in lines if any(w in ln.casefold() for w in words)]
         if unit:  # the scale asked for: "in fahrenheit" is never the page's °C line
             for ln in near:
                 for m in TEMP.finditer(ln):
@@ -1224,6 +1273,32 @@ class VoiceSession(SkillsSession):
             for e in elements_of(found):
                 if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
                     return await self.decline(e, via="find")
+            # the dialog's own subtree: its buttons are past what find realized ("Before you continue to YouTube")
+            box = next((e for e in elements_of(receipt) if e.get("ref") and CONSENT_TITLE.search(elem_label(e).strip())), None)
+            if box is not None:
+                try:
+                    inner = await self.call("snapshot", {"root": box["ref"], "budget": 3000}, skill="voice")
+                except MacroStop:
+                    return receipt
+                for e in elements_of(inner) if inner is not None and inner.ok else []:
+                    if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                        return await self.decline(e, via="root")
+                # the dialog's buttons are not in the tree at all (Safari): walk its controls with the keyboard (Safari's
+                # Tab skips buttons, Option-Tab reaches them) to the decline button, then press it
+                chord = "TAB" if self.platform_key() == "windows" else "OPTION+TAB"
+                for _ in range(12):
+                    got = await self.act({"op": "key", "chord": chord})
+                    focus = ((getattr(got, "data", None) or {}).get("focus") or {}) if got is not None else {}
+                    label = str(focus.get("label") or "").strip()
+                    if "button" in str(focus.get("role") or "") and self.CONSENT.match(label):
+                        self.trace.write("voice_consent", label=label, via="keys")
+                        await self.act({"op": "key", "chord": "SPACE"})
+                        for _ in range(8):
+                            await asyncio.sleep(POLL_SECONDS * 2)
+                            r = await self.refresh(self.page_budget())
+                            if r is None or not any(CONSENT_TITLE.search(elem_label(e).strip()) for e in elements_of(r)):
+                                return r
+                        return r
         return receipt
 
     async def decline(self, button: dict[str, Any], via: str = "snapshot") -> Receipt | None:
@@ -1735,12 +1810,26 @@ class VoiceSession(SkillsSession):
             if landing:
                 self.last_address = await self.read_address()
                 await self.snap()
+        if title and URLISH.fullmatch(BROWSER_SUFFIX.sub("", clean_title(title)).strip()):
+            # a title that is still the address: the page has not loaded its own title yet
+            before = title
+            title = await self.until_title(before, "", time.monotonic() + NAV_SECONDS)
+            self.trace.write("voice_title_was_address", title=before[:120], after=title[:120])
+        if BOT_CHECK_TITLE.search(title):
+            before = title
+            title = await self.until_title(before, "", time.monotonic() + 10.0)
+            self.trace.write("voice_bot_check", title=before, after=title)
+            if landing:
+                self.last_address = await self.read_address()
+                await self.snap()
         low = title.casefold()
         where = str(getattr(self, "last_address", "") or "")
         hit = [e for e in expect if e and e in low]
         problem = ""
         if title and step.args.get("intent") in self.NAV_INTENTS:
-            problem = landing_problem(title, page_words(self._last_receipt), where, step.args)
+            # a site whose own search box takes the query: the open lands on the site (its host); the search is checked after
+            check = {**step.args, "site_query": "", "query": ""} if step.args.get("site_search") else step.args
+            problem = landing_problem(title, page_words(self._last_receipt), where, check)
             self.last_nav_args = dict(step.args)
         if problem.startswith(ADDRESS_UNKNOWN) and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title) \
                 and not landing_problem(title, page_words(self._last_receipt), "", {**step.args, "address": ""}):
@@ -1763,9 +1852,54 @@ class VoiceSession(SkillsSession):
             self.last_intent = str(step.args.get("intent") or "")
             if step.args.get("intent") in self.NAV_INTENTS and step.args.get("intent") not in self.PLAY_INTENTS:
                 self.nav_landed = rep.evidence
+            if step.args.get("site_search") and step.args.get("site_query"):
+                await self.site_search(step, rep, title)
         else:
             rep.ok = bool(title)
             rep.error = f"the page title {title!r} does not show {expect}"
+
+    SITE_SEARCH = re.compile(r"(?i)^(?:search|find|what are you looking for|search\b.*|.*\bsearch$|.*\bsearch (?:for|the)\b.*|q)$")
+
+    async def site_search(self, step: Step, rep: StepReport, title: str) -> None:
+        """The query typed into the open site's own search box (a site with no search address); verified by a page
+        on the same site that shows the query's words. No search box: the site is open, the search is not (unverified)."""
+        query = str(step.args["site_query"])
+        self.nav_landed = ""
+        r = await self.rewalk(self.page_budget()) or await self.refresh(self.page_budget())
+        boxes = [e for e in elements_of(r) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
+                 and self.SITE_SEARCH.match(norm_label(elem_label(e)) or "q")
+                 and not ADDRESS_LABEL.match(elem_label(e))] if r is not None else []
+        if not boxes:
+            # a search button that opens the box ("Search", a magnifier)
+            button = next((e for e in elements_of(r) if e.get("ref") and "button" in str(e.get("role") or "")
+                           and re.match(r"(?i)^(?:open )?search\b", elem_label(e))), None) if r is not None else None
+            if button is not None:
+                await self.act({"op": "click", "ref": button["ref"]})
+                await asyncio.sleep(POLL_SECONDS * 2)
+                r = await self.refresh(self.page_budget())
+                boxes = [e for e in elements_of(r) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
+                         and not ADDRESS_LABEL.match(elem_label(e))] if r is not None else []
+        if not boxes:
+            rep.ok, rep.verified, rep.soft = True, False, True
+            rep.evidence = f"opened {title!r}, but found no search box there for {query!r}"
+            self.unverified.append(rep.evidence)
+            return
+        start = str(getattr(self, "last_address", "") or "")
+        await self.act({"op": "type", "ref": boxes[0]["ref"], "text": query, "replace": True, "submit": True})
+        new = await self.until_title(title, query, time.monotonic() + NAV_SECONDS)
+        where = await self.read_address()
+        self.last_address = where
+        problem = landing_problem(new, page_words(self._last_receipt), where, {**step.args, "site_search": False}) \
+            if new else "the page did not change after the search"
+        if problem or not where or where == start:
+            rep.ok, rep.verified = True, False
+            rep.error = problem or "the search did not open a new page"
+            self.trace.write("voice_site_search_refused", why=rep.error, title=new)
+            return
+        rep.evidence = f"searched {query!r} on the site; title {new!r}; address {where[:100]!r}"
+        self.mark_verified("open_page", {"url": where}, rep.evidence)
+        if not _is_question(self.request):
+            self.nav_landed = rep.evidence
 
     # -- web follow-ups
 
@@ -1791,7 +1925,7 @@ class VoiceSession(SkillsSession):
         play = getattr(self, "last_intent", "") in self.PLAY_INTENTS
         links: list[dict[str, Any]] = []
         title = ""
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + (8.0 if play else 4.0)  # a video site fills its results in late
         looks = 0
         while True:
             # the first look takes the cached tree; later ones walk the page again (the server re-walks a window only
@@ -1904,18 +2038,59 @@ class VoiceSession(SkillsSession):
                     await self.press("ALT+LEFT" if self.platform_key() == "windows" else "CMD+[")
                     await self.until_title(title, "", time.monotonic() + NAV_SECONDS / 2)
                 continue
+            nav = getattr(self, "last_nav_args", None)
+            hosts = [str(w).casefold() for w in (nav or {}).get("site_host") or [] if w]
+            if hosts and where and not any(w in host_of(where).replace("-", "") for w in hosts):
+                # the named site is not this result's host: back to the results and the next one
+                rep.error = f"the result {elem_label(target)[:60]!r} is not the site named {' '.join(hosts)!r} ({host_of(where)})"
+                self.trace.write("voice_first_result_wrong_site", label=elem_label(target)[:80], host=host_of(where))
+                if attempt == 0:
+                    await self.press("ALT+LEFT" if self.platform_key() == "windows" else "CMD+[")
+                    await self.until_title(title, "", time.monotonic() + NAV_SECONDS / 2)
+                    self.last_address = await self.read_address()
+                continue
             rep.ok = rep.verified = True
             rep.error = ""
             rep.evidence = f"opened {elem_label(target)[:80]!r}; title {title!r}" + (f"; address {where[:100]!r}" if where else "")
             self.mark_verified("click", {"target": elem_label(target)}, rep.evidence)
-            nav = getattr(self, "last_nav_args", None)
             problem = landing_problem(title, page_words(self._last_receipt), where, {**nav, "address": ""}, followed=True) if nav else ""
             if problem:
                 # the followed result is the step's change, not proof the request is shown: no landing for the finish
                 self.trace.write("voice_landing_refused", why=problem, title=title)
             elif not _is_question(self.request):
                 self.nav_landed = rep.evidence
+            if getattr(self, "last_intent", "") in self.PLAY_INTENTS and PLAY_ASK.search(self.request):
+                await self.play_state(rep)
             return
+
+    async def play_state(self, rep: StepReport) -> None:
+        """A played item is playing when its player shows a Pause button; a Play button is pressed once. A player
+        whose state can't be read leaves the request done-unverified (the page is open, playing is not shown)."""
+        for attempt in range(4):
+            await asyncio.sleep(POLL_SECONDS * (4 if attempt == 0 else 2))
+            try:
+                got = await self.call("find", {"text": "Pause", "k": 10}, skill="voice")
+            except MacroStop:
+                got = None
+            es = elements_of(got) if got is not None and got.ok else []
+            if any(re.match(r"(?i)^pause\b", elem_label(e)) and "button" in str(e.get("role") or "") for e in es):
+                rep.evidence += "; the player shows Pause (playing)"
+                self.trace.write("voice_play_state", playing=True, looks=attempt + 1)
+                return
+            if attempt == 1:
+                try:
+                    got = await self.call("find", {"text": "Play", "k": 10}, skill="voice")
+                except MacroStop:
+                    got = None
+                play = next((e for e in (elements_of(got) if got is not None and got.ok else [])
+                             if e.get("ref") and "button" in str(e.get("role") or "")
+                             and re.match(r"(?i)^play(?:\s*\(k\))?$", elem_label(e))), None)
+                if play is not None:
+                    await self.act({"op": "click", "ref": play["ref"]})
+        self.trace.write("voice_play_state", playing=None)
+        self.nav_landed = ""
+        note = f"opened {self.front_title()!r}; couldn't see that it is playing"
+        self.unverified.append(note)
 
     async def do_read(self, step: Step, rep: StepReport) -> None:
         """An answer from the page's main text (not the window or tab title, not the browser's controls), of the value
@@ -2068,13 +2243,30 @@ class VoiceSession(SkillsSession):
             await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
         else:
             await self.press(chord)
-        for _ in range(3):
+        closes = 0
+        for _ in range(3 + 4):
             await asyncio.sleep(1.2)
             try:
                 after = await self.call("snapshot", {"surface": surface}, skill="voice")
             except MacroStop:
                 after = None
             gone = after is None or not after.ok or (after.surface and after.surface != surface)
+            if gone and self.platform_key() == "windows" and closes < 4:
+                # a Windows app quits per window: another window of the same app ("x.txt - Notepad") is closed too
+                # (only windows the receipts list as open: never a launch)
+                other = next((t for t, sid in self.window_targets.items()
+                              if isinstance(sid, str) and sid != surface
+                              and re.search(rf"(?i)(?:^|\s[-–—]\s){re.escape(app)}$", clean_title(t))), None)
+                if other is not None:
+                    try:
+                        r2 = await self.call("open", {"destination": self.window_targets[other]}, skill="voice")
+                    except MacroStop:
+                        r2 = None
+                    if r2 is not None and r2.ok and r2.surface:
+                        surface, closes = r2.surface, closes + 1
+                        ref = next((str(e["ref"]) for e in elements_of(r2) if e.get("ref")), None)
+                        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
+                        continue
             if gone:
                 rep.ok = rep.verified = True
                 rep.evidence = f"{app} quit: its window {surface} is gone"
@@ -2186,6 +2378,21 @@ class VoiceSession(SkillsSession):
 
     async def appearance(self, step: Step, rep: StepReport) -> None:
         mode = step.args.get("appearance") or ("Dark" if step.args.get("on", True) else "Light")
+        if self.target_shell() is not None:
+            # the OS's own appearance setting through the shell (System Events on macOS, the per-user theme values on
+            # Windows), read back: macOS 26's Appearance buttons are not in the accessibility tree, and an unactivated
+            # Windows disables the Personalization page
+            from .shell import mac_dark, win_dark
+
+            on = mode == "Dark"
+            got = await self.shell_readback(win_dark(on) if self.platform_key() == "windows" else mac_dark(on), "appearance")
+            rep.path = "shell"
+            if got is not None and got.get("DARK") is on:
+                self.done_change(rep, "toggle", {"setting": "dark mode", "on": str(on)}, f"the system reads back dark mode = {on}")
+                return
+            if got is not None:
+                rep.error = f"dark mode reads back {got.get('DARK')} after setting it to {on}"
+                return
         if self.platform_key() == "windows":
             place = SETTINGS["appearance"]["windows"]
             if not await self.settings_page(place["uri"], place["heading"], rep):
@@ -2203,9 +2410,52 @@ class VoiceSession(SkillsSession):
                         res = await self.skill("click", {"target": choice})
         self.settle(rep, res, "skill")
 
+    MUTE_ASK = re.compile(r"(?i)\b(?:mute|silence|no\s+sound)\b|\b(?:turn|shut|switch|cut|kill)\s+(?:the\s+)?(?:sound|volume|audio)\s+off\b"
+                          r"|\b(?:kill|cut)\s+the\s+(?:sound|audio)\b")
+    UNMUTE_ASK = re.compile(r"(?i)\b(?:unmute|un-mute)\b|\bturn\s+(?:the\s+)?(?:sound|volume|audio)\s+(?:back\s+)?on\b|\bsound\s+back\b")
+
+    async def shell_volume(self, step: Step, rep: StepReport) -> bool:
+        """Volume set, changed or muted through the shell, verified by the value read back (False: no shell)."""
+        from .shell import mac_volume, win_volume
+
+        if self.target_shell() is None:
+            return False
+        value, delta, mute = step.args.get("value"), step.args.get("delta"), step.args.get("mute")
+        if mute is None and self.UNMUTE_ASK.search(self.request):
+            mute, value = False, None
+        elif mute is None and (value in (0, 0.0, "0")) and self.MUTE_ASK.search(self.request):
+            mute, value = True, None
+        if mute is not None:
+            value = None  # mute keeps the level, so an unmute brings the same sound back
+        build = win_volume if self.platform_key() == "windows" else mac_volume
+        before = await self.shell_readback(build(), "volume before") if delta is not None else None
+        got = await self.shell_readback(build(value=value, delta=delta, mute=mute), "volume")
+        rep.path = "shell"
+        if got is None or "VOL" not in got:
+            rep.error = "the volume could not be read back"
+            return True
+        vol, muted = int(got["VOL"]), bool(got.get("MUTED"))
+        if mute is not None:
+            ok = muted is mute
+            what = f"output muted = {muted} (volume {vol})"
+        elif value is not None:
+            ok = abs(vol - int(round(float(value)))) <= 1 and not muted
+            what = f"output volume {vol}"
+        else:
+            b = int((before or {}).get("VOL", vol))
+            ok = (vol > b or vol == 100) if float(delta) > 0 else (vol < b or vol == 0)
+            what = f"output volume {b} -> {vol}"
+        if ok:
+            self.done_change(rep, "toggle", {"setting": "volume", "value": str(vol), "muted": str(muted)}, f"the system reads back {what}")
+        else:
+            rep.error = f"the system reads back {what}, not what was asked"
+        return True
+
     async def do_set_value(self, step: Step, rep: StepReport) -> None:
         control = step.args["control"]
         value = step.args.get("value")
+        if control in ("volume", "sound", "output volume", "audio") and await self.shell_volume(step, rep):
+            return
         if control in ("volume", "sound", "output volume") and value is not None:
             if self.platform_key() == "windows":
                 if not await self.settings_page("ms-settings:sound", "Sound", rep):
@@ -2569,7 +2819,22 @@ class VoiceSession(SkillsSession):
     async def do_rename(self, step: Step, rep: StepReport) -> None:
         if step.args.get("from") and not await self.open_from(step, rep):
             return
-        await self._skill_step(rep, "rename", {"item": step.args["item"], "new_name": step.args["new_name"]})
+        new_name = str(step.args["new_name"])
+        if not re.search(r"\.[A-Za-z0-9]{1,5}$", new_name):
+            # the file browser shows extensions ("draft.txt"): a new name said without one keeps the file's own, so the
+            # rename never changes the file's type (and Explorer's "change the extension?" prompt never comes up)
+            try:
+                got = await self.call("find", {"text": str(step.args["item"]), "k": 20}, skill="voice")
+            except MacroStop:
+                got = None
+            listed = [str(x.get("text") or "") for x in (got.data.get("matches") or [] if got is not None and got.ok
+                                                          and isinstance(got.data, dict) else []) if isinstance(x, dict)]
+            exts = {m.group(0) for t in listed if same_file(t, str(step.args["item"]))
+                    for m in [re.search(r"\.[A-Za-z0-9]{1,5}$", t.strip())] if m and norm_label(t) != norm_label(str(step.args["item"]))}
+            if len(exts) == 1:
+                new_name += exts.pop()
+                self.trace.write("voice_rename_keeps_extension", new_name=new_name)
+        await self._skill_step(rep, "rename", {"item": step.args["item"], "new_name": new_name})
         m = re.match(r"'(.+)' is listed but '(.+)' is still there", rep.evidence or "")
         if rep.ok and not rep.verified and m:
             # Finder's file list can keep the old row in its cached collection right after an inline rename: a
@@ -2587,7 +2852,7 @@ class VoiceSession(SkillsSession):
             if not old_left:
                 rep.verified = True
                 rep.evidence = f"a fresh tree lists no {m.group(2)!r} after the rename to {m.group(1)!r}"
-                self.mark_verified("rename", {"item": step.args["item"], "new_name": step.args["new_name"]}, rep.evidence)
+                self.mark_verified("rename", {"item": step.args["item"], "new_name": new_name}, rep.evidence)
 
     async def do_replace(self, step: Step, rep: StepReport) -> None:
         await self._skill_step(rep, "replace_text", {"text": step.args["text"], "find": step.args["find"], "every": None,
@@ -2659,8 +2924,15 @@ class VoiceSession(SkillsSession):
         return "File Explorer" if self.platform_key() == "windows" else "Finder"
 
     async def front_file_browser(self) -> SkillResult:
-        """The file browser's window in front (the one the user is looking at, if any)."""
-        return await self.skill("open_app", {"app": self.file_browser_app(), "window": None})
+        """The file browser's window in front (the one the user is looking at, if any). On Windows, opening File
+        Explorer by name makes a new window on Home: the Explorer window already in front is raised by its title."""
+        app = self.file_browser_app()
+        front = clean_title(self.front_title() or "")
+        if app == "File Explorer" and front.endswith(" - File Explorer") and not front.startswith("Home - "):
+            res = await self.skill("open_app", {"app": app, "window": front})
+            if res.ok:
+                return res
+        return await self.skill("open_app", {"app": app, "window": None})
 
     async def press(self, chord: str, row: str | None = None) -> bool:
         """A key on the front surface. With ``row``, the row is selected in the same batch first (the way the skills
@@ -3039,6 +3311,347 @@ class VoiceSession(SkillsSession):
         self.settle(rep, res, "skill")
         if rep.verified:
             self.mark_verified("create_new", {"name": step.args["name"], "kind": "file"}, f"saved as {path}")
+
+    # ------------------------------------------------------------------ v5 step types
+
+    def target_shell(self) -> Any:
+        """The shell on the target computer (assistant/shell.py; GROUNDER_VOICE_SHELL), or None."""
+        if not hasattr(self, "_shell"):
+            from .shell import shell_from_env
+
+            self._shell = shell_from_env("windows" if self.platform_key() == "windows" else "macos")
+        return self._shell
+
+    async def shell_readback(self, script: str, what: str) -> dict[str, Any] | None:
+        """Run a shell builder's script on the target and parse what it printed; None when there is no shell or it
+        failed (the step then says it couldn't verify)."""
+        from .shell import readback
+
+        sh = self.target_shell()
+        if sh is None:
+            return None
+        started = time.monotonic()
+        rc, out = await sh.run(script)
+        got = readback(out)
+        self.trace.write("voice_shell", what=what, rc=rc, readback=got, ms=round((time.monotonic() - started) * 1000))
+        return got if rc == 0 and got else None
+
+    async def do_zip(self, step: Step, rep: StepReport) -> None:
+        """A file or folder compressed into a .zip with the file browser's own command (Finder: Compress "X";
+        File Explorer: Compress to > ZIP File); verified by the .zip listed next to it (and on disk, when a shell
+        reads it)."""
+        rep.path = "rule"
+        if step.args.get("from") and not await self.open_from(step, rep):
+            return
+        item = str(step.args["item"])
+        res = await self.front_file_browser()
+        if res.ok:
+            res = await self.skill("find_and_select", {"item": item, "search": None})
+        if not (res.ok and res.verified):
+            self.settle(rep, res, "skill")
+            rep.path = "rule"
+            if not step.args.get("from"):
+                self.ask = f"I couldn't find {item!r} in the folder that's open. Which folder is it in?"
+            return
+        # the item's name as listed (with its extension; a row's label can be another column's text) and its own ref:
+        # the selected element can be the navigation pane's current folder (Explorer), never the item to zip
+        try:
+            got = await self.call("find", {"text": item, "k": 20}, skill="voice")
+        except MacroStop:
+            got = None
+        hits = [e for e in (elements_of(got) if got is not None and got.ok else []) if same_file(elem_label(e), item)]
+        listed = [elem_label(e) for e in hits]
+        name = min(listed, key=len) if listed else item
+        row = next((str(e["ref"]) for e in hits if e.get("ref") and str(e.get("type") or "") != "navigation"
+                    and "tree" not in str(e.get("role") or "")), None) or self.selected_ref()
+        if not row:
+            rep.error = f"{item!r} is not selected"
+            return
+        await self.act({"op": "select", "ref": row}, {"op": "context_menu", "ref": row})
+        windows = self.platform_key() == "windows"
+        snap = await self.snap(budget=6000 if windows else 3000)
+        menu = [e for e in elements_of(snap) if e.get("ref") and "menu" in str(e.get("role") or "")] if snap is not None else []
+        if windows:
+            sub = next((e for e in menu if re.match(r"(?i)^compress to\b", elem_label(e))), None)
+            if sub is None:
+                rep.error = "the item's menu has no Compress to"
+                await self.press("ESCAPE")
+                return
+            await self.act({"op": "click", "ref": sub["ref"]})
+            snap = await self.snap(budget=6000)
+            pick = next((e for e in elements_of(snap) if e.get("ref") and re.match(r"(?i)^zip file$", elem_label(e))), None) \
+                if snap is not None else None
+        else:
+            pick = next((e for e in menu if re.match(r"(?i)^compress\b", elem_label(e))), None)
+            if pick is None:
+                # the context menu's items are not always in the first tree: look them up by name
+                try:
+                    got = await self.call("find", {"text": "Compress", "k": 5}, skill="voice")
+                except MacroStop:
+                    got = None
+                pick = next((e for e in elements_of(got) if e.get("ref") and re.match(r"(?i)^compress\b", elem_label(e))), None) \
+                    if got is not None and got.ok else None
+        if pick is None:
+            rep.error = "the item's menu has no zip command"
+            await self.press("ESCAPE")
+            return
+        await self.act({"op": "click", "ref": pick["ref"]})
+        if windows:
+            await asyncio.sleep(POLL_SECONDS * 4)
+            await self.press("RETURN")  # File Explorer names the new .zip in an inline editor: keep its name
+        zipped = re.sub(r"(?i)\.zip$", "", name) + ".zip"
+        stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name) if not windows and "." in name else name
+        wanted = {zipped.casefold(), (stem + ".zip").casefold()}
+        for look in range(8):
+            await asyncio.sleep(POLL_SECONDS * (2 if look else 3))
+            try:
+                got = await self.call("find", {"text": re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name), "k": 20}, skill="voice")
+            except MacroStop:
+                got = None
+            labels = [elem_label(e) for e in (elements_of(got) if got is not None and got.ok else [])]
+            hit = next((lab for lab in labels if lab.casefold() in wanted), "")
+            if hit:
+                self.done_change(rep, "zip", {"item": name}, f"{hit!r} is listed next to {name!r}")
+                return
+        rep.error = f"no {zipped!r} appeared after the zip command"
+
+    async def do_screenshot(self, step: Step, rep: StepReport) -> None:
+        """A screenshot of the whole screen saved where the system saves them, verified by the new image file. The
+        shell takes it when there is one (Windows refuses Win+PrintScreen to tiny-grounder); otherwise macOS takes it
+        with Cmd-Shift-3 and the step is unverified (no way to see the file)."""
+        from .shell import mac_screenshot, win_screenshot
+
+        rep.path = "shell"
+        windows = self.platform_key() == "windows"
+        got = await self.shell_readback(win_screenshot() if windows else mac_screenshot(), "screenshot")
+        if got is not None:
+            if got.get("SHOT") and int(got.get("SIZE") or 0) > 1000:
+                self.done_change(rep, "screenshot", {}, f"saved {got['SHOT']!r} ({got['SIZE']} bytes)")
+                return
+            rep.error = "the screenshot file was not written"
+            return
+        if windows:
+            rep.error = "no way to capture the screen here (Win+PrintScreen is refused)"
+            self.ask = "I can't take screenshots on this PC from here. Should I open the Snipping Tool for you?"
+            return
+        rep.path = "rule"
+        ok = await self.press("CMD+SHIFT+3")
+        rep.ok, rep.soft = ok, ok
+        rep.evidence = "pressed Cmd-Shift-3; couldn't check that the image was saved"
+        if ok:
+            self.unverified.append(rep.evidence)
+
+    async def do_reminder_done(self, step: Step, rep: StepReport) -> None:
+        """An existing reminder marked completed: its row's completion button in Reminders, read back from the row
+        ("Completed, X") and, when a shell is there, from Reminders' own store."""
+        from .shell import mac_reminder_state
+
+        rep.path = "rule"
+        text = str(step.args["text"])
+        if self.platform_key() == "windows":
+            rep.error = "no Reminders app on Windows"
+            self.ask = "There's no reminders app on this PC. Where is that to-do kept?"
+            return
+        res = await self.skill("open_app", {"app": "Reminders", "window": None})
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return
+        snap = await self.snap(budget=3000)
+        words = [w for w in query_words(text) if len(w) > 2]
+
+        def stem(w: str) -> str:
+            return w[:max(4, len(w) - 3)] if len(w) > 4 else w
+
+        async def look() -> list[dict[str, Any]]:
+            found: dict[str, dict[str, Any]] = {}
+            for q in [text, *sorted(words, key=len, reverse=True)[:3]]:
+                try:
+                    got = await self.call("find", {"text": q, "k": 20}, skill="voice")
+                except MacroStop:
+                    got = None
+                for e in elements_of(got) if got is not None and got.ok else []:
+                    if e.get("ref") and "button" in str(e.get("role") or "") \
+                            and re.match(r"(?i)^(?:incomplete|completed),\s", elem_label(e)):
+                        found[elem_label(e)] = e
+                if found:
+                    break
+            return list(found.values())
+
+        buttons = await look()
+        if not buttons:
+            # a reminder in another list: the "All" smart list shows every list's reminders
+            every = next((e for e in elements_of(snap) if e.get("ref") and re.match(r"(?i)^all\b", elem_label(e))), None) \
+                if snap is not None else None
+            if every is not None:
+                await self.act({"op": "select", "ref": every["ref"]})
+                await asyncio.sleep(POLL_SECONDS * 2)
+                await self.snap(budget=3000)
+                buttons = await look()
+        want = {stem(w) for w in words}
+        scored = sorted(((len(want & {stem(w) for w in query_words(elem_label(b).split(",", 1)[1])}), b) for b in buttons),
+                        key=lambda x: -x[0])
+        best = [b for n, b in scored if n and n == scored[0][0]] if scored else []
+        names = sorted({elem_label(b).split(",", 1)[1].strip() for b in best})
+        if not best and self.target_shell() is not None:
+            # this Reminders build shows some rows without their completion button: Reminders' own store instead
+            await self.reminder_done_by_shell(text, [stem(w) for w in words], rep)
+            return
+        if not best or len(names) > 1:
+            rep.error = "no reminder matches" if not best else f"several reminders match: {names}"
+            self.ask = (f"I couldn't find a reminder called {text!r}." if not best else
+                        "Which one: " + " or ".join(repr(n) for n in names[:3]) + "?")
+            return
+        b = best[0]
+        name = elem_label(b).split(",", 1)[1].strip()
+        if elem_label(b).casefold().startswith("completed"):
+            self.done_change(rep, "reminder_done", {"text": name}, f"{name!r} was already completed")
+            return
+        await self.act({"op": "click", "ref": b["ref"]})
+        for _ in range(4):
+            await asyncio.sleep(POLL_SECONDS * 2)
+            try:
+                got = await self.call("find", {"text": name, "k": 20}, skill="voice")
+            except MacroStop:
+                got = None
+            done = any(re.match(rf"(?i)^completed,\s*{re.escape(name)}$", elem_label(e))
+                       for e in (elements_of(got) if got is not None and got.ok else []))
+            if done:
+                shell = await self.shell_readback(mac_reminder_state(name), "reminder state")
+                if shell is not None and "true" not in str(shell.get("DONE", "")).casefold():
+                    rep.error = f"Reminders' row says completed, but its store does not ({shell.get('DONE')!r})"
+                    return
+                self.done_change(rep, "reminder_done", {"text": name}, f"the row now reads 'Completed, {name}'")
+                return
+        rep.error = f"{name!r} did not show as completed"
+
+    async def reminder_done_by_shell(self, text: str, stems: list[str], rep: StepReport) -> None:
+        """Mark the one open reminder whose name holds every stem completed through Reminders' scripting, verified by
+        reading its completed flag back; several matches ask which, none asks."""
+        from .shell import mac_reminder_complete, mac_reminder_find
+
+        rep.path = "shell"
+        got = await self.shell_readback(mac_reminder_find(stems or [text]), "reminder find")
+        names = sorted({n.strip() for n in str((got or {}).get("NAMES", "")).split("|") if n.strip()})
+        if len(names) != 1:
+            rep.error = "no reminder matches" if not names else f"several reminders match: {names}"
+            self.ask = (f"I couldn't find a reminder called {text!r}." if not names else
+                        "Which one: " + " or ".join(repr(n) for n in names[:3]) + "?")
+            return
+        name = names[0]
+        done = await self.shell_readback(mac_reminder_complete(name), "reminder complete")
+        flags = [f for f in str((done or {}).get("DONE", "")).casefold().split(",") if f]
+        if flags and all(f == "true" for f in flags):
+            self.done_change(rep, "reminder_done", {"text": name}, f"Reminders reads {name!r} as completed")
+            return
+        rep.error = f"{name!r} did not read back as completed ({(done or {}).get('DONE')!r})"
+
+    async def do_sticky(self, step: Step, rep: StepReport) -> None:
+        """A new sticky note with the said words (macOS Stickies; Windows Sticky Notes when installed), verified by a
+        note whose text reads them back."""
+        text = str(step.args["text"])
+        rep.path = "rule"
+        windows = self.platform_key() == "windows"
+        app = "Sticky Notes" if windows else "Stickies"
+        res = await self.skill("open_app", {"app": app, "window": None})
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            rep.error = f"{app} is not available: {res.error[:120]}"
+            self.ask = f"I couldn't open {app} here, so I can't make a sticky note. Should I put it in a note instead?"
+            return
+        front = await self.snap(budget=3000)
+        where = f"{self.front_title()} {getattr(front, 'surface', '') or ''}".casefold()
+        if not any(k in where for k in ("sticky notes", "stickies")):
+            # an open by name can land on another window whose title shares a word ("... note - File Explorer"):
+            # never type a note into it
+            rep.error = f"{app} did not open (the front window is {self.front_title()!r})"
+            self.ask = f"I couldn't open {app} here, so I can't make a sticky note. Should I put it in a note instead?"
+            return
+        self.current_app = app
+        await self.press("CTRL+N" if windows else "CMD+N")
+        await asyncio.sleep(POLL_SECONDS * 2)
+        for attempt in range(3):
+            snap = await self.snap(budget=3000)
+            boxes = [e for e in elements_of(snap) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))
+                     and not norm_label(elem_label(e)).startswith("search")] if snap is not None else []
+            empty = [e for e in boxes if not str(e.get("value") or elem_label(e)).strip()]
+            box = (empty or boxes or [None])[0]
+            if box is not None:
+                break
+            await asyncio.sleep(POLL_SECONDS * 2)
+        if box is None:
+            rep.error = f"no new note's text area in {app}"
+            return
+        got = await self.act({"op": "type", "ref": box["ref"], "text": text})
+        data = got.data if got is not None and isinstance(got.data, dict) else {}
+        seen = " ".join(str(v) for v in ((data.get("focus") or {}).get("value"), (data.get("readback") or {}).get("value")) if v)
+        if not seen:
+            await asyncio.sleep(POLL_SECONDS)
+            snap = await self.snap(budget=3000)
+            seen = " ".join(str(e.get("value") or elem_label(e)) for e in elements_of(snap)) if snap is not None else ""
+            seen += " " + self.front_title()
+        if norm_label(text) and norm_label(text) in norm_label(seen):
+            self.done_change(rep, "sticky", {"text": text}, f"a {app} note reads {text!r}")
+            return
+        rep.error = f"the new note does not read {text!r}"
+
+    async def do_maps(self, step: Step, rep: StepReport) -> None:
+        """A place or a route in the Maps app (macOS): opened by a maps:// address through the shell, else typed into
+        Maps' search; verified by the place card or the route planner showing the asked words."""
+        from .shell import mac_maps
+
+        rep.path = "rule"
+        place, origin, dest = (str(step.args.get(k) or "") for k in ("place", "origin", "destination"))
+        want = place or dest
+        opened = await self.shell_readback(mac_maps(place=place, origin=origin, destination=dest), "maps") if want else None
+        res = await self.skill("open_app", {"app": "Maps", "window": None})
+        if not res.ok:
+            self.settle(rep, res, "rule")
+            return
+        self.current_app = "Maps"
+        if opened is None:
+            snap = await self.snap(budget=3000)
+            box = next((e for e in elements_of(snap) if e.get("ref") and FIELD_ROLE.search(str(e.get("role") or ""))), None) \
+                if snap is not None else None
+            if box is None:
+                rep.error = "no search field in Maps"
+                return
+            await self.act({"op": "type", "ref": box["ref"], "text": want if not dest else f"{dest}", "replace": True, "submit": True})
+        words = [w for w in query_words(want) if len(w) > 2]
+        picked: list[str] = []
+        took = ""
+        for look in range(8):
+            await asyncio.sleep(POLL_SECONDS * (4 if look == 0 else 2))
+            snap = await self.snap(budget=3000)
+            shown = " ".join([self.front_title(), *(elem_label(e) for e in elements_of(snap))]).casefold() if snap is not None else ""
+            # an end Maps can't place on its own ("Oakland") shows a list of suggestions: take its first one
+            for end in (origin, dest):
+                if not end or end in picked or snap is None:
+                    continue
+                lead = end.casefold().split(",")[0].strip()
+                hints = [e for e in elements_of(snap) if e.get("ref") and "button" in str(e.get("role") or "")
+                         and elem_label(e).casefold().startswith(lead + ",") and "search nearby" not in elem_label(e).casefold()]
+                if hints and any(FIELD_ROLE.search(str(e.get("role") or "")) and elem_label(e).casefold() == lead
+                                 for e in elements_of(snap)):
+                    picked.append(end)
+                    took = f"Maps suggested several places for {end!r}; took the first, {elem_label(hints[0])!r}"
+                    await self.act({"op": "click", "ref": hints[0]["ref"]})
+                    break
+            stems = [w[:5] for w in words]
+            fields = [elem_label(e).casefold() for e in elements_of(snap) if FIELD_ROLE.search(str(e.get("role") or ""))] \
+                if snap is not None else []
+            ends = [w for w in (origin, dest) if w]
+            route_form = bool(dest) and all(any(e.casefold().split(",")[0].strip()[:5] in f for f in fields) for e in ends) \
+                and re.search(r"\b(?:add stop|reorder|avoid)\b", shown)
+            if dest and (("route planner" in shown and ("routes" in shown or "directions" in shown)) or route_form):
+                self.done_change(rep, "maps", {"destination": dest}, f"Maps shows a route ({self.front_title()!r})"
+                                 + (f"; {took}" if took else ""))
+                return
+            if place and stems and any(st in shown for st in stems) and re.search(r"\b(?:directions|share|call|website)\b", shown):
+                self.done_change(rep, "maps", {"place": place}, f"Maps shows {place!r} ({self.front_title()!r})")
+                return
+        rep.ok, rep.soft = True, True
+        rep.evidence = f"Maps is open, but its card doesn't show {want!r}"
+        self.unverified.append(rep.evidence)
 
     async def do_menu(self, step: Step, rep: StepReport) -> None:
         await self._skill_step(rep, "menu_path", {"path": step.args["path"]})

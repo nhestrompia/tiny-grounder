@@ -22,7 +22,8 @@ from typing import Any
 STEP_TYPES = ("setting", "quit", "open", "go_to", "search", "click", "type", "toggle", "select", "set_value", "read", "key", "confirm",
               "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab",
               "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file",
-              "timer", "alarm", "calendar_event", "new_tab", "bookmark")
+              "timer", "alarm", "calendar_event", "new_tab", "bookmark",
+              "zip", "screenshot", "reminder_done", "sticky", "maps")
 
 # the user folders a spoken request names ("my documents", "the desktop"), by their listed name
 USER_FOLDERS = {"desktop": "Desktop", "documents": "Documents", "my documents": "Documents", "downloads": "Downloads",
@@ -60,7 +61,7 @@ APP_ALIASES = {
     "explorer": (None, "File Explorer"), "files": ("Finder", "File Explorer"), "my files": ("Finder", "File Explorer"),
     "textedit": ("TextEdit", None), "text edit": ("TextEdit", None), "notepad": (None, "Notepad"),
     "a text editor": ("TextEdit", "Notepad"), "text editor": ("TextEdit", "Notepad"),
-    "stickies": ("Stickies", None), "sticky notes": ("Stickies", None), "clock": ("Clock", None),
+    "stickies": ("Stickies", "Sticky Notes"), "sticky notes": ("Stickies", "Sticky Notes"), "clock": ("Clock", None),
     "maps": ("Maps", None), "weather app": ("Weather", None), "the weather app": ("Weather", None),
     "stocks": ("Stocks", None), "dictionary": ("Dictionary", None), "music": ("Music", None),
     "quicktime": ("QuickTime Player", None), "quick time": ("QuickTime Player", None), "preview": ("Preview", None),
@@ -90,6 +91,21 @@ SITES = {
     "walmart": "walmart.com", "target": "target.com", "best buy": "bestbuy.com", "craigslist": "craigslist.org",
     "google translate": "translate.google.com", "translate": "translate.google.com",
     "dictionary.com": "dictionary.com", "merriam webster": "merriam-webster.com", "espn": "espn.com",
+    # more sites people name (v5): travel, places, homes, reference, shopping, video, news, tech
+    "rei": "rei.com", "newegg": "newegg.com", "sephora": "sephora.com", "chewy": "chewy.com", "macys": "macys.com",
+    "kayak": "kayak.com", "expedia": "expedia.com", "booking.com": "booking.com", "booking": "booking.com",
+    "tripadvisor": "tripadvisor.com", "trip advisor": "tripadvisor.com", "airbnb": "airbnb.com", "yelp": "yelp.com",
+    "zillow": "zillow.com", "redfin": "redfin.com", "quora": "quora.com", "medium": "medium.com", "wikihow": "wikihow.com",
+    "nasa": "nasa.gov", "the weather channel": "weather.com", "accuweather": "accuweather.com", "vimeo": "vimeo.com",
+    "tiktok": "tiktok.com", "tik tok": "tiktok.com", "ikea": "ikea.com", "home depot": "homedepot.com",
+    "the home depot": "homedepot.com", "costco": "costco.com", "aliexpress": "aliexpress.com", "wayfair": "wayfair.com",
+    "the verge": "theverge.com", "verge": "theverge.com",
+    "wired": "wired.com", "npr": "npr.org", "reuters": "reuters.com", "bloomberg": "bloomberg.com",
+    "allrecipes": "allrecipes.com", "all recipes": "allrecipes.com", "goodreads": "goodreads.com",
+    "rotten tomatoes": "rottentomatoes.com", "duolingo": "duolingo.com", "khan academy": "khanacademy.org",
+    "openstreetmap": "openstreetmap.org", "open street map": "openstreetmap.org", "bing maps": "bing.com/maps",
+    "apple music": "music.apple.com", "bandcamp": "bandcamp.com", "archive.org": "archive.org",
+    "internet archive": "archive.org", "python.org": "python.org", "mdn": "developer.mozilla.org",
 }
 SEARCH_TEMPLATES = {
     # domain -> search URL template ({q} is the url-encoded query)
@@ -101,6 +117,25 @@ SEARCH_TEMPLATES = {
     "etsy.com": "etsy.com/search?q={q}", "walmart.com": "walmart.com/search?q={q}",
     "stackoverflow.com": "stackoverflow.com/search?q={q}", "soundcloud.com": "soundcloud.com/search?q={q}",
     "open.spotify.com": "open.spotify.com/search/{q}", "x.com": "x.com/search?q={q}",
+    "kayak.com": "kayak.com/topics/{q}", "tripadvisor.com": "tripadvisor.com/Search?q={q}",
+    "yelp.com": "yelp.com/search?find_desc={q}", "quora.com": "quora.com/search?q={q}",
+    "wikihow.com": "wikihow.com/wikiHowTo?search={q}", "vimeo.com": "vimeo.com/search?q={q}",
+    "ikea.com": "ikea.com/us/en/search/?q={q}", "homedepot.com": "homedepot.com/s/{q}",
+    "costco.com": "costco.com/CatalogSearch?keyword={q}", "aliexpress.com": "aliexpress.com/wholesale?SearchText={q}",
+    "wayfair.com": "wayfair.com/keyword.php?keyword={q}", "bestbuy.com": "bestbuy.com/site/searchpage.jsp?st={q}",
+    "target.com": "target.com/s?searchTerm={q}", "pinterest.com": "pinterest.com/search/pins/?q={q}",
+    "allrecipes.com": "allrecipes.com/search?q={q}", "goodreads.com": "goodreads.com/search?q={q}",
+    "rottentomatoes.com": "rottentomatoes.com/search?search={q}", "medium.com": "medium.com/search?q={q}",
+    "npr.org": "npr.org/search/?query={q}", "reuters.com": "reuters.com/site-search/?query={q}",
+    "theguardian.com": "theguardian.com/search?q={q}", "bbc.com": "bbc.com/search?q={q}",
+    "archive.org": "archive.org/search?query={q}", "craigslist.org": "craigslist.org/search/sss?query={q}",
+    "twitch.tv": "twitch.tv/search?term={q}", "nasa.gov": "nasa.gov/?search={q}",
+    "developer.mozilla.org": "developer.mozilla.org/en-US/search?q={q}", "python.org": "python.org/search/?q={q}",
+    "apple.com": "apple.com/us/search/{q}", "music.apple.com": "music.apple.com/us/search?term={q}",
+    "bandcamp.com": "bandcamp.com/search?q={q}", "zillow.com": "zillow.com/homes/{q}_rb/",
+    "accuweather.com": "accuweather.com/en/search-locations?query={q}", "booking.com": "booking.com/searchresults.html?ss={q}",
+    "airbnb.com": "airbnb.com/s/{q}/homes", "expedia.com": "expedia.com/Hotel-Search?destination={q}",
+    "bing.com/maps": "bing.com/maps?q={q}", "openstreetmap.org": "openstreetmap.org/search?query={q}",
 }
 CRYPTO = {
     "bitcoin": "BTC", "btc": "BTC", "ethereum": "ETH", "ether": "ETH", "eth": "ETH", "dogecoin": "DOGE", "doge": "DOGE",
@@ -160,11 +195,20 @@ class WebIntent:
     expect: tuple[str, ...] = ()  # words the page title or address should show once loaded
     answer: str = ""  # what to read back for a question (temperature, amount, price, translation, definition)
     play: bool = False  # click the first result (a video or a track)
+    site_host: tuple[str, ...] = ()  # a named site with no known domain: words its host must show
+    first: bool = False  # open the search's first result (the named site)
+    site_search: bool = False  # type site_query into the site's own search box once it is open
 
     def steps(self, strict: bool = False) -> list[Step]:
         args = {"address": self.address, "query": self.query, "site": self.site, "site_query": self.site_query,
                 "expect": list(self.expect), "intent": self.kind, "strict": strict}
+        if self.site_host:
+            args["site_host"] = list(self.site_host)
+        if self.site_search:
+            args["site_search"] = True
         out = [Step("open", {"url": self.address, **args}, source=self.kind)]
+        if self.first:
+            out.append(Step("click", {"target": "first result", "first_result": True}, source="site"))
         if self.play:
             out.append(Step("click", {"target": "first result", "first_result": True}, source="play"))
         if self.answer:
@@ -236,6 +280,7 @@ def web_intent(text: str) -> WebIntent | None:
     m = re.search(r"\b(?:directions|route|how (?:do i|to|can i) get|navigate|take me)\s+(?:from\s+(?P<a>.+?)\s+)?to\s+(?P<b>.+?)(?:\s+from\s+(?P<a2>.+?))?$", t)
     if m and not re.search(r"\b(?:tab|folder|page|settings|section)\b", m.group("b")):
         a, b = (m.group("a") or m.group("a2") or "").strip(), strip_article(m.group("b"))
+        b = re.sub(r"\s+(?:on|in|using|with)\s+(?:the\s+)?(?:google maps|maps|the map|a map|bing maps)$", "", b).strip()
         addr = f"google.com/maps/dir/{url_q(a)}/{url_q(b)}" if a else f"google.com/maps/dir//{url_q(b)}"
         return WebIntent("directions", addr, f"directions to {b}" + (f" from {a}" if a else ""), site="google maps",
                          site_query=b, expect=("maps",))
@@ -325,11 +370,12 @@ def web_intent(text: str) -> WebIntent | None:
         dom = SITES[m.group("s")]
         return WebIntent("search", SEARCH_TEMPLATES[dom].format(q=url_q(m.group("x"))), f"{m.group('x')} {m.group('s')}",
                          site=m.group("s"), site_query=m.group("x"), expect=(m.group("x").split()[0],))
-    m = re.search(r"^(?:search for|search|look up|find|look for)\s+(?P<x>.+?)\s+(?:on|at)\s+(?P<s>[\w .]+)$", t)
+    m = re.search(r"^(?:search (?:the web |the internet |online )?for|search|look up|find|look for)\s+(?P<x>.+?)\s+(?:on|at)\s+(?P<s>[\w .]+)$", t)
     if m and m.group("s") in SITES and SITES[m.group("s")] in SEARCH_TEMPLATES:
         dom = SITES[m.group("s")]
-        return WebIntent("search", SEARCH_TEMPLATES[dom].format(q=url_q(m.group("x"))), f"{m.group('x')} {m.group('s')}",
-                         site=m.group("s"), site_query=m.group("x"), expect=(m.group("x").split()[0],))
+        x = _strip_verbs(m.group("x")) or m.group("x")
+        return WebIntent("search", SEARCH_TEMPLATES[dom].format(q=url_q(x)), f"{x} {m.group('s')}",
+                         site=m.group("s"), site_query=x, expect=(x.split()[0],))
     m = re.search(r"^(?:google|bing)\s+(?P<x>.+)$", t) or re.search(r"^(?:search the web|search online|web search)\s+for\s+(?P<x>.+)$", t)
     if m:
         eng = "google.com" if t.startswith("google") else "bing.com"
@@ -345,6 +391,151 @@ def web_intent(text: str) -> WebIntent | None:
         if re.fullmatch(r"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|edu|gov|co|uk|de|fr|tv|ai|dev|app)(?:/\S*)?", s):
             return WebIntent("site", s, s, expect=(s.split(".")[0].replace("www", "") or s,))
     return None
+
+
+# --------------------------------------------------------------------------- a named site (v5)
+
+TLDS = r"(?:com|org|net|io|edu|gov|co|uk|de|fr|tv|ai|dev|app|me|info|us|ca)"
+SITE_PREP = r"(?:on|at|from|via|using|over at|off|through)"
+SITE_SUFFIX = r"(?:\s+(?:website|web site|site|homepage|home page|dot com|app))?"
+SITE_VERBS = r"(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:go|head|hop|jump) (?:on|over|onto)?\s*to|go on|take me to|navigate to|open(?: up)?|visit|pull up|bring up|load|check(?: out)?|look at|search(?: on)?|look up|look for|find|browse|show me|get me|i want|i need|let's see)?\s*"
+NOT_SITE_NAME = frozenset({"x", "target", "translate", "maps", "google maps", "the guardian", "guardian"})
+
+
+@dataclass
+class NamedSite:
+    spoken: str  # the words that named it ("ebay", "nasa", "craigslist")
+    domain: str  # the domain to open ("" = not known: the site is the search's first result whose host shows a word)
+    query: str  # what to find there ("" = just the site)
+    how: str = "prep"  # prep ("X on <site>") | verb ("open <site> ...") | lead ("<site> X") | named ("<name> website")
+
+
+def _site_names() -> str:
+    return "|".join(sorted((re.escape(k) for k in SITES), key=len, reverse=True))
+
+
+def _strip_verbs(q: str) -> str:
+    q = re.sub(r"^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:(?:go|head|hop|jump)(?: on| over| onto)?\s*to\s+|"
+               r"(?:search|look|check|browse|shop)\s+(?:(?:the\s+)?(?:web|internet|online)\s+)?(?:for\s+|up\s+|around\s+for\s+)?|look up\s+|find(?: me)?\s+|show me\s+|"
+               r"get me\s+|pull up\s+|bring up\s+|open(?: up)?\s+|i (?:want|need)(?: to (?:see|find|buy|get|look at))?\s+|"
+               r"let's see\s+|see\s+|buy\s+|shop for\s+|order\s+|take me to\s+|navigate to\s+|"
+               r"what(?:'s| is| are)\s+(?:the\s+)?(?:price|cost)s?\s+(?:of|for)\s+|how much (?:is|are|does|do)\s+|"
+               r"what(?:'s| is| are)\s+)+", "", q.strip())
+    q = re.sub(r"\s+(?:cost|costs|go for|sell for)$", "", q).strip()
+    q = re.sub(r"^(?:(?:and|some|a|an|the|me|for)\s+)+", "", q).strip()
+    q = re.sub(r"\s+(?:please|for me|real quick|quickly|now)$", "", q).strip()
+    if re.fullmatch(r"(?:the\s+)?(?:(?:top|latest|main|front|home|today's|todays|current)\s+)*(?:stories|headlines|news|articles|page|front page|homepage)", q):
+        return ""  # a site's front page is its top stories
+    return q
+
+
+def named_site(text: str) -> NamedSite | None:
+    """The site a request names, said in any of the shapes people use: "X on <site>", "<site> X", "search <site> for X",
+    "go to <site>", with or without "website" / ".com" ("headphones on ebay", "ebay wireless headphones", "go to
+    craigslist dot com", "look up the moon landing on nasa.gov", "go to the nasa website"). None when no site is named.
+    A known name maps to its domain; "<word>.com" is that domain; "<name> website" with no known domain has domain ""."""
+    t = norm(text)
+    t = re.sub(r"\b(?:um+|uh+|like|you know|kind of|sort of|i guess|actually)\b", " ", t)
+    t = " ".join(t.split())
+    names = _site_names()
+    dom = rf"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.{TLDS}"
+    m = re.search(rf"\b{SITE_PREP}\s+(?:the\s+)?(?P<s>{names}|{dom})(?:\.com)?{SITE_SUFFIX}(?:\s+(?:please|for me|now))?$", t) \
+        or re.search(rf"\b{SITE_PREP}\s+(?:the\s+)?(?P<s>{dom}){SITE_SUFFIX}\b", t)
+    if m and m.group("s") not in NOT_SITE_NAME:
+        q = _strip_verbs(t[:m.start()])
+        return _named(m.group("s"), q)
+    m = re.match(rf"^(?P<v>{SITE_VERBS})(?:the\s+)?(?P<s>{names}|{dom})(?:\.com)?{SITE_SUFFIX}(?:\s+(?:for|and (?:search|look) for|and find))?(?:\s+(?P<q>.+))?$", t)
+    if m and m.group("s") not in NOT_SITE_NAME and not app_name(t[len(m.group("v")):], "macos") \
+            and not app_name(t[len(m.group("v")):], "windows"):
+        got = _named(m.group("s"), _strip_verbs(m.group("q") or ""))
+        got.how = "verb" if m.group("v").strip() else "lead"
+        return got
+    m = re.search(r"\b(?:website|web site|homepage|home page|site)\s+(?:for|of)\s+(?:the\s+)?(?P<s>[a-z0-9][a-z0-9 '&-]{1,40}?)$", t)
+    if m:
+        got = _named(strip_article(m.group("s")), "")
+        got.how = "named"
+        return got
+    m = re.search(rf"\b(?P<s>[a-z0-9][a-z0-9 '-]{{1,30}}?)\s+(?:website|web site|homepage|home page|dot com)\b", t)
+    if m:
+        raw, before = m.group("s"), ""
+        cut = list(re.finditer(rf"\s{SITE_PREP}\s+", raw))
+        if cut:  # "knitting patterns on ravelry website": the site is the words after the last "on"
+            before, raw = raw[:cut[-1].start()], raw[cut[-1].end():]
+        s = strip_article(_strip_verbs(raw))
+        s = re.sub(r"^(?:official|main)\s+", "", s)
+        rest = (t[:m.start()] + " " + before + " " + t[m.end():]).strip()
+        rest = re.sub(rf"^{SITE_VERBS}", "", rest).strip()
+        rest = re.sub(rf"^(?:on|at|from|of|in)\s+(?:the\s+)?|\s+(?:on|at|from|of|in)\s+(?:the\s+)?$", "", rest).strip()
+        if s and s not in ("a", "the", "this", "that", "your", "my", "some", "any", "which", "what"):
+            got = _named(s.replace(" ", "") + ".com" if "dot com" in m.group(0) else s, _strip_verbs(rest))
+            got.how = "named"
+            return got
+    return None
+
+
+def _named(spoken: str, query: str) -> NamedSite:
+    spoken = spoken.strip()
+    query = re.sub(r"\s+(?:on|at|from|in)$", "", query).strip()
+    if spoken in SITES:
+        return NamedSite(spoken, SITES[spoken], query)
+    if re.fullmatch(rf"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.{TLDS}", spoken):
+        return NamedSite(spoken, spoken.removeprefix("www."), query)
+    squash = spoken.replace(" ", "")
+    hit = next((k for k in SITES if k.replace(" ", "") == squash), "")
+    if hit:
+        return NamedSite(hit, SITES[hit], query)
+    return NamedSite(spoken, "", query)
+
+
+def same_site(address: str, domain: str) -> bool:
+    """``address`` is on ``domain`` (its host ends with the domain's host; a path in the domain must start the path)."""
+    a = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(address or "").casefold()).removeprefix("www.")
+    d = domain.casefold().removeprefix("www.")
+    host, _, path = a.partition("/")
+    dhost, _, dpath = d.partition("/")
+    return (host == dhost or host.endswith("." + dhost)) and (not dpath or path.startswith(dpath))
+
+
+def site_intent(site: NamedSite, base: WebIntent | None = None) -> WebIntent:
+    """The web intent that opens the named site: its own search for the query when the site has a search address,
+    else the site itself (with ``site_query`` typed into the site's own search box). A site with no known domain is
+    the web search's first result for its name, which must land on a host that shows the name."""
+    answer = base.answer if base is not None else ""
+    q = site.query
+    if not site.domain:
+        words = [w for w in re.findall(r"[a-z0-9]+", site.spoken) if w not in ("the", "of", "and", "official")]
+        query = f"{site.spoken} {q}".strip() if q else site.spoken
+        return WebIntent("search", f"bing.com/search?q={url_q(query + ' official site' if not q else query)}", query,
+                         site="", site_query=q, expect=(), answer=answer, play=False, site_host=tuple(words), first=True)
+    if q and site.domain in SEARCH_TEMPLATES:
+        return WebIntent("search", SEARCH_TEMPLATES[site.domain].format(q=url_q(q)), f"{q} {site.spoken}", site=site.spoken,
+                         site_query=q, expect=(), answer=answer, play=base.play if base is not None else False)
+    return WebIntent("site", site.domain, site.spoken, site=site.spoken, site_query=q, expect=(), answer=answer,
+                     site_search=bool(q))
+
+
+def site_override(text: str, wi: WebIntent | None) -> WebIntent | None:
+    """A web intent for a request that names a site, opened on that site: an intent the templates already put on it
+    stays; a plain search engine query (or no web intent at all) becomes that site's own page or search."""
+    site = named_site(text)
+    if site is None:
+        return wi
+    if wi is not None and site.domain and same_site(wi.address, site.domain):
+        return wi
+    if wi is not None and site.how == "lead" and wi.kind != "search":
+        return wi  # "<site> X" with no verb inside another intent ("tesla stock price", "nasa news"): the intent stays
+    if wi is not None and not site.domain and wi.kind != "search":
+        return wi  # "<name> website" inside another intent's request ("the weather website for paris"): left as is
+    if wi is not None and wi.kind in ("directions", "place") and site.spoken in ("google", "google maps"):
+        return wi
+    if wi is None and not site.domain and not re.search(r"\b(?:website|web site|homepage|home page)\b", norm(text)):
+        return None
+    if site.domain and re.match(r"^(?:and\s+)?(?:play|put on|listen to|watch|stream)\b", site.query):
+        # "open youtube and watch a cat video": the player site's search, then its first item
+        played = web_intent(f"{re.sub(r'^and\s+', '', site.query)} on {site.spoken}")
+        if played is not None and same_site(played.address, site.domain):
+            return played
+    return site_intent(site, wi)
 
 
 # --------------------------------------------------------------------------- clause grammar
@@ -462,10 +653,31 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
 
 
+    # mute / unmute (before the app rules: "bring the sound back" is no app)
+    sound_thing = r"(?:\s+the)?(?:\s+(?:sound|volume|audio|computer|speakers?|mac|pc))?$"
+    if re.match(r"^(?:mute|silence)" + sound_thing, t):
+        return [Step("set_value", {"control": "volume", "value": 0, "unit": "percent", "mute": True}, c)]
+    if re.match(r"^(?:unmute|un-mute)" + sound_thing, t) \
+            or re.match(r"^(?:turn|bring|put|get|switch)\s+(?:the\s+)?(?:sound|audio|volume)\s+back(?:\s+on)?(?:\s+(?:please|now))?$", t):
+        return [Step("set_value", {"control": "volume", "mute": False, "unit": "percent"}, c)]
+
+    # a place in the Maps app: "pull up the harbour bridge in maps", "find a bakery on apple maps"
+    m = re.match(r"^(?:open|show(?: me)?|pull up|bring up|find|look up|search(?: for)?|locate|where is|where's)\s+(?P<p>.+?)\s+"
+                 r"(?:in|on|with|using)\s+(?:the\s+)?(?:apple\s+)?maps(?:\s+app)?$", t)
+    if m and platform != "windows":
+        return [Step("maps", {"place": strip_article(_orig(c, m.group("p")))}, c)]
+
     # ---- files, folders, notes and reminders (Finder / File Explorer, Notes, Reminders, Notepad)
     files = _file_clause(c, t, platform)
     if files is not None:
         return files
+
+    # a screenshot of the whole screen (take/grab/snap one, or screenshot the screen)
+    if re.match(r"^(?:take|grab|get|make|snap|save)\s+(?:me\s+)?(?:a\s+|another\s+)?(?:quick\s+)?(?:full\s+)?(?:screen\s?shot|screen capture|screen grab|picture of (?:the|my) (?:whole\s+)?screen)"
+                r"(?:\s+of\s+(?:the|my|this)\s+(?:whole\s+|entire\s+)?(?:screen|desktop|display))?(?:\s+(?:please|for me|now))?$", t) \
+            or re.match(r"^(?:screenshot|capture|screen ?shot)\s+(?:the|my|this)\s+(?:whole\s+|entire\s+)?(?:screen|desktop|display)(?:\s+(?:please|now))?$", t) \
+            or re.match(r"^screen ?shot(?:\s+(?:please|now))?$", t):
+        return [Step("screenshot", {}, c)]
 
     # quit an app: "quit the calculator" (a tab or a window is not an app)
     m = re.match(r"^(?:close|quit|exit|shut down)\s+(?P<x>.+?)$", t)
@@ -559,8 +771,6 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
         if re.fullmatch(r"dark mode|dark theme|night mode", x):
             return [Step("toggle", {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}, c)]
         return [Step("toggle", {"setting": x, "on": on}, c)]
-    if re.match(r"^(?:mute|silence)(?: the)?(?: sound| volume| audio| computer)?$", t):
-        return [Step("set_value", {"control": "volume", "value": 0, "unit": "percent"}, c)]
 
     # numeric settings: "set the volume to 20 percent", "turn the brightness down to 30%"
     m = re.match(rf"^(?:set|turn|change|put|make|bring|move)\s+(?:the\s+|my\s+)?(?P<x>[\w ]+?)\s+(?:up\s+|down\s+)?(?:to|at)\s+(?:about\s+|around\s+)?{NUM}\s*(?P<u>%|percent|per cent|points?)?$", t) \
@@ -618,9 +828,21 @@ def user_folder(spoken: str) -> str | None:
     return USER_FOLDERS.get(x) or USER_FOLDERS.get("my " + x)
 
 
+HERE = re.compile(r"\s+(?:(?:that|which)(?:'s| is| i've got| i have| you see)?\s+)?(?:in here|right here|here|over here|"
+                  r"in (?:this|the|that) (?:folder|window)(?: (?:i've got|i have|that's|that is) (?:open|up))?|"
+                  r"in the (?:open|current) (?:folder|window))$")
+
+
+def strip_here(x: str) -> str:
+    """An item said with "here" for where it is ("the receipts folder that's in here", "the list in the folder i've got
+    open"): the folder in front is where it is, so the words go."""
+    return HERE.sub("", x.strip()).strip()
+
+
 def _item(c: str, x: str) -> str:
-    """An item's name as said, without "the"/"my" and a trailing "file"/"folder" ("the projects folder" -> projects)."""
-    x = re.sub(r"^(?:the|my|a|an)\s+", "", x.strip())
+    """An item's name as said, without "the"/"my", where it is said as "here", and a trailing "file"/"folder"
+    ("the projects folder" -> projects)."""
+    x = strip_here(re.sub(r"^(?:the|my|a|an|that|this)\s+", "", x.strip()))
     x = re.sub(r"\s+(?:file|document|doc|folder)$", "", x)
     return _orig(c, x)
 
@@ -636,13 +858,40 @@ def split_location(x: str) -> tuple[str, str | None]:
 
 
 def _with_location(c: str, x: str) -> dict[str, Any]:
-    item, where = split_location(x)
+    item, where = split_location(strip_here(x))
     return {"item": _item(c, item), **({"from": where} if where else {})}
 
 
 def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
     browser_word = r"(?:finder|file explorer|explorer|files)"
     place = rf"(?:on|in|inside|into|to|under)\s+(?:the\s+|my\s+)?(?P<p>{FOLDER_WORDS}|here|this folder)(?:\s+folder)?"
+
+    # zip a file or folder (a verb of compressing, then the item, maybe where it is)
+    m = re.match(r"^(?:zip(?: up)?|compress|archive)\s+(?P<x>.+?)(?:\s+(?:into|to|as)\s+(?:a\s+)?(?:zip|archive)(?: file)?)?$", t) \
+        or re.match(r"^(?:make|create)\s+(?:me\s+)?(?:a\s+)?(?:zip|zip file|zipped copy|archive|compressed copy)\s+(?:of|from|out of)\s+(?P<x>.+)$", t) \
+        or re.match(r"^(?:put|turn)\s+(?P<x>.+?)\s+(?:in|into)\s+(?:a\s+)?(?:zip|zip file|archive)$", t)
+    if m and not re.fullmatch(r"(?:it|this|that|them|everything|all)", m.group("x").strip()):
+        return [Step("zip", _with_location(c, m.group("x")), c)]
+
+    # an existing reminder marked done (mark ... done, check/tick/cross ... off, finished the ... reminder)
+    m = re.match(r"^(?:mark|set)\s+(?:the\s+)?(?:reminder\s+)?(?P<x>.+?)\s+(?:as\s+)?(?:done|complete|completed|finished)"
+                 r"(?:\s+in\s+(?:my\s+)?reminders)?$", t) \
+        or re.match(r"^(?:check|tick|cross)\s+off\s+(?:the\s+)?(?:reminder\s+)?(?P<x>.+?)(?:\s+(?:from|on|in)\s+(?:my\s+)?(?:reminders|list|to-?do list|to do list))?$", t) \
+        or re.match(r"^(?:check|tick|cross)\s+(?:the\s+)?(?:reminder\s+)?(?P<x>.+?)\s+off(?:\s+(?:my\s+)?(?:reminders|list|to-?do list))?$", t) \
+        or re.match(r"^(?:complete|finish)\s+the\s+reminders?\s+(?:to\s+|called\s+|about\s+)?(?P<x>.+)$", t) \
+        or re.match(r"^i(?:'ve| have)?\s+(?:finished|done|completed)\s+(?:the\s+)?(?P<x>.+?)\s+reminder$", t)
+    if m and platform != "windows":
+        x = re.sub(r"^(?:the|my)\s+", "", m.group("x").strip())
+        x = re.sub(r"\s+reminder$", "", x)
+        if x and x not in ("it", "this", "that", "everything", "all"):
+            return [Step("reminder_done", {"text": _orig(c, x)}, c)]
+
+    # a sticky note with the said words (a sticky / post-it / a note stuck on the screen)
+    m = re.match(r"^(?:make|create|add|put|stick|leave|write|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?(?:sticky(?: note)?|stickies note|post-?it(?: note)?)"
+                 r"(?:\s+(?:on|to)\s+(?:the\s+|my\s+)?(?:desktop|screen))?\s*(?:that says|saying|that reads|reading|with|:|-|to say|that)?\s+(?P<x>.+)$", t) \
+        or re.match(r"^(?:stick|put|leave)\s+(?:a\s+)?note\s+(?:on|to)\s+(?:the\s+|my\s+)?(?:desktop|screen)\s+(?:that says|saying|that reads|reading|with|:|-|to say|that)?\s*(?P<x>.+)$", t)
+    if m:
+        return [Step("sticky", {"text": _orig(c, m.group("x"))}, c)]
 
     # open a user folder: "take me to my downloads", "pull up downloads in finder", "show me the desktop folder"
     m = re.match(rf"^(?:open|show(?: me)?|pull up|bring up|take me to|go to|get me|jump to|navigate to)\s+(?:the\s+|my\s+)?"
@@ -651,7 +900,7 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
         return [Step("open_folder", {"folder": USER_FOLDERS[m.group("f")]}, c)]
 
     # a new folder: "make a new folder called receipts on the desktop", "set up a receipts folder on my desktop"
-    m = re.match(rf"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?folder\s+(?:called|named|for)\s+"
+    m = re.match(rf"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?folder\s+(?:(?:in\s+)?here\s+)?(?:called|named|for)\s+"
                  rf"(?P<n>.+?)(?:\s+{place})?$", t) \
         or re.match(rf"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?P<n>[\w '&.-]+?)\s+folder"
                     rf"(?:\s+{place})?$", t) \
@@ -694,11 +943,16 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
         return [Step("find_file", {"name": _orig(c, name), **({"from": where} if where else {})}, c)]
 
     # open a file: "open the file called poem", "open budget.txt in textedit", "open my report in notepad"
-    m = re.match(rf"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?{FILE_NOUN}\s+(?:called|named)\s+(?P<n>.+?)"
+    if HERE.search(t) and re.match(r"^(?:open|show me|bring up|pull up)\s", t):
+        # "open that packing list in the folder i've got open": the item in the folder in front
+        x = re.sub(r"^(?:open|show me|bring up|pull up)\s+", "", strip_here(t))
+        if x and not app_name(x, platform) and not user_folder(x):
+            return [Step("open_item", {"item": _item(c, x), "app": None}, c)]
+    m = re.match(rf"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+|that\s+|this\s+)?{FILE_NOUN}\s+(?:called|named)\s+(?P<n>.+?)"
                  r"(?:\s+(?:in|with)\s+(?P<a>[\w ]+))?$", t) \
-        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})"
+        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+|that\s+|this\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})"
                     r"(?:\s+(?:in|with)\s+(?P<a>[\w ]+))?$", t) \
-        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?(?P<n>[\w '&.-]+?)\s+(?:in|with)\s+(?P<a>[\w ]+)$", t)
+        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+|that\s+|this\s+)?(?P<n>[\w '&.-]+?)\s+(?:in|with)\s+(?P<a>[\w ]+)$", t)
     if m:
         app = app_name(m.group("a"), platform) if m.group("a") else None
         if m.group("a") and not app:
@@ -733,7 +987,7 @@ def _file_clause(c: str, t: str, platform: str) -> list[Step] | None:
         return [Step("duplicate", _with_location(c, m.group("x")), c)]
 
     # move / copy: "move invoice to the desktop", "put the photo list in the archive folder"
-    m = re.match(r"^(?P<v>copy|move|put|drop|stick)\s+(?P<x>.+?)\s+(?:to|into|in|onto|on)\s+(?P<y>.+)$", t)
+    m = re.match(r"^(?P<v>copy|move|put|drop|stick|throw|toss|chuck|shove)\s+(?P<x>.+?)\s+(?:to|into|in|onto|on)\s+(?P<y>.+)$", t)
     if m:
         y = m.group("y")
         dest = user_folder(y)
@@ -764,9 +1018,35 @@ QUESTION = re.compile(r"^(?:what|what's|whats|how|how's|who|who's|when|where|whi
                       r"should|tell me|give me|find out)\b", re.I)
 
 
+MAPS_WEB = re.compile(r"(?i)\b(?:google maps|bing maps|openstreetmap|open street map|in (?:the |my )?browser|on the web|online|website)\b")
+
+
+def maps_steps(steps: list[Step], text: str, platform: str) -> list[Step]:
+    """On a Mac, a place or a route opens in the Maps app, unless the request names a web map or the browser. Windows
+    keeps the web map."""
+    if platform == "windows" or MAPS_WEB.search(text or ""):
+        return steps
+    out: list[Step] = []
+    for st in steps:
+        intent = st.args.get("intent") if st.type == "open" else None
+        if intent == "place":
+            out.append(Step("maps", {"place": st.args.get("site_query") or st.args.get("query") or ""}, st.source))
+        elif intent == "directions":
+            dest = st.args.get("site_query") or ""
+            m = re.search(r"\bfrom\s+(?P<a>.+)$", str(st.args.get("query") or ""))
+            out.append(Step("maps", {"destination": dest, "origin": m.group("a").strip() if m else ""}, st.source))
+        elif st.type == "read" and out and out[-1].type == "maps" and st.args.get("question") in ("question",):
+            continue  # the map shows the answer ("where is X"): the place card is the result
+        else:
+            out.append(st)
+    return out
+
+
 def compile_request(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
     got = _compile(text, platform, strict)
-    if got is not None and QUESTION.match(text.strip()) and not any(s.type in ("read", "find_file") for s in got[0]):
+    if got is not None:
+        got = (maps_steps(got[0], text, platform), got[1])
+    if got is not None and QUESTION.match(text.strip()) and not any(s.type in ("read", "find_file", "maps") for s in got[0]):
         got[0].append(Step("read", {"question": "question"}, source="question"))  # a question ends with its answer
     return got
 
@@ -776,9 +1056,22 @@ def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step]
     intent, "grammar" for clause steps. ``platform`` is "macos" or "windows" (the desktop the agent acts on)."""
     clauses = split_clauses(text)
     if len(clauses) == 1:
-        wi = web_intent(clauses[0])
+        wi = site_override(clauses[0], web_intent(clauses[0]))
         if wi is not None:
             return wi.steps(strict), "url"
+    site = named_site(text)
+    if site is not None and site.domain and len(clauses) > 1 and len(clauses) == 2 \
+            and re.match(r"^(?:and\s+)?(?:play|put on|listen to|watch|stream)\b", norm(clauses[1])):
+        # "open spotify and play some jazz": the player site's own search, then its first item
+        wi = web_intent(f"{norm(clauses[1])} on {site.spoken}")
+        if wi is not None:
+            return wi.steps(strict), "url"
+    if site is not None and site.domain and len(clauses) > 1 and all(
+            re.match(r"^(?:and\s+)?(?:search|look|find|check|browse|show)\b", norm(c)) for c in clauses[1:]):
+        # "go to etsy and look for candles": one open of the site's own search
+        q = _strip_verbs(" ".join(norm(c) for c in clauses[1:]))
+        if q:
+            return site_intent(NamedSite(site.spoken, site.domain, q)).steps(strict), "url"
     steps: list[Step] = []
     for i, clause in enumerate(clauses):
         wi = web_intent(clause) if i == 0 or steps and steps[-1].type == "open" and steps[-1].args.get("app") in BROWSERS else None
@@ -806,4 +1099,4 @@ def _fold(steps: list[Step]) -> list[Step]:
     return out
 
 
-__all__ = ["Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]
+__all__ = ["NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]

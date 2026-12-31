@@ -20,7 +20,7 @@ import json
 import re
 from typing import Any
 
-from .steps import LANGUAGES, split_location, SETTINGS, Step, app_name, strip_article, url_q, web_intent, WebIntent
+from .steps import LANGUAGES, split_location, SETTINGS, Step, app_name, site_override, strip_article, url_q, web_intent, WebIntent
 
 WEB_INTENTS = ["weather", "convert", "translate", "define", "directions", "place", "music", "video", "news", "chart",
                "price", "wiki", "search", "site"]
@@ -70,6 +70,10 @@ ARGS: dict[str, dict[str, Any]] = {
     "calendar_event": {"title": S, "when": S},
     "new_tab": {},
     "bookmark": {},
+    "zip": {"item": S, "location": NS},
+    "screenshot": {},
+    "reminder_done": {"text": S},
+    "sticky": {"text": S},
 }
 MAX_STEPS = 6
 
@@ -146,6 +150,11 @@ Step types and args:
 - timer {hours, minutes, seconds, label}: start a countdown; numbers as said ("an hour and a half" -> hours 1, minutes 30), unused ones null; label only when named.
 - alarm {time, label}: time as 24-hour "HH:MM" ("7 tomorrow morning" -> "07:00", "half past nine at night" -> "21:30").
 - calendar_event {title, when}: title is the event's name as said; when is the day and time words as said ("friday at 3pm").
+- zip {item, location}: compress a file or folder into a .zip (item and location as for rename).
+- screenshot {}: capture the whole screen as an image file.
+- reminder_done {text}: mark an existing reminder as done/completed; text is the reminder as said.
+- sticky {text}: a sticky note (Stickies / Sticky Notes) with the said words.
+- A place or a route on a map is open {intent: place} or {intent: directions} (query "<destination>" or "<destination> from <origin>").
 - new_tab {}: open a new browser tab. bookmark {}: bookmark (add to favorites) the page in front. close_tab {tab}: close a tab (tab names it, else null for the front one).
 - type {text, field}: type the said words into the front app (field null unless named). search {query}: search in the current app.
 - go_to {place, tab}, click {target}, select {control, option}, key {keys}, read {}, confirm {}, save {}, save_as {path}, replace {find, text}, append {text}, menu {path}, close_tab {tab}.
@@ -168,6 +177,10 @@ FEW_SHOT: list[tuple[str, str, list[dict[str, Any]]]] = [
     ("macos", "put lunch with priya on my calendar next tuesday at noon",
      [{"type": "calendar_event", "args": {"title": "lunch with priya", "when": "next tuesday at noon"}}]),
     ("windows", "give me a fresh browser tab", [{"type": "new_tab", "args": {}}]),
+    ("macos", "squash the band flyers folder into a zip", [{"type": "zip", "args": {"item": "band flyers", "location": None}}]),
+    ("windows", "snap a picture of what's on my screen", [{"type": "screenshot", "args": {}}]),
+    ("macos", "i already picked up the dry cleaning so tick that off", [{"type": "reminder_done", "args": {"text": "picked up the dry cleaning"}}]),
+    ("macos", "leave a yellow note on the screen reading feed the fish", [{"type": "sticky", "args": {"text": "feed the fish"}}]),
     ("windows", "save this page to my favorites", [{"type": "bookmark", "args": {}}]),
     ("windows", "rename the budget file to budget old", [{"type": "rename", "args": {"item": "budget", "new_name": "budget old", "location": None}}]),
     ("macos", "open the cover letter that's in my downloads",
@@ -266,10 +279,20 @@ def _language_in(request: str) -> str:
     return max(hits, key=len) if hits else ""
 
 
+WIKI_ATTRIBUTE = re.compile(r"(?i)\b(?:population|temperatures?|height|elevation|depth|length|weight|age|size|"
+                            r"area|surface temperature|how (?:tall|high|deep|long|big|old|hot|cold|far))\b")
+
+
 def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]:
     """A web ``open {intent, query}`` as the compiler's own steps: the canonical phrase of the intent goes through the
     URL templates (``web_intent``); a phrase the templates don't take becomes a web search for the query."""
     q = strip_article(query.strip())
+    if intent == "wiki":
+        # an article is named by its subject: "iceland population" is the "Iceland" article, whose infobox has it
+        bare = WIKI_ATTRIBUTE.sub(" ", q)
+        bare = " ".join(re.sub(r"^(?:of|the|in|on)\s+|\s+(?:of|in|on)$", "", " ".join(bare.split())).split())
+        # a relation between two things ("distance from the sun to earth") is no single subject: keep the words
+        q = bare if bare and not re.match(r"(?i)(?:from|to|between|and|vs)\b", bare) else q
     phrase = {
         "weather": f"weather in {q}" if q else "weather",
         "convert": f"convert {q}",
@@ -291,6 +314,8 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
         if not q:
             raise SplitRefused(f"web {intent} with no query")
         wi = WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(q.split()[0],))
+    # a request that names a site opens that site, never a plain search engine query for it
+    wi = site_override(request, wi) or wi
     return wi.steps(strict)
 
 
@@ -308,7 +333,7 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         if kind == "read" and prev_web:
             if not any(s.type == "read" for s in out):
                 intent = next(s.args["intent"] for s in out if s.type == "open" and "intent" in s.args)
-                out.append(Step("read", {"question": READ_KIND.get(intent, "question"), "intent": intent}, source="split"))
+                out.append(Step("read", {"question": read_kind(intent, request), "intent": intent}, source="split"))
             continue  # the template already reads the answer back
         if kind == "click" and (_words(a.get("target") or "") == "first result"
                                 or (_last_web_intent(out) in ("video", "music") and PLAY_TARGET.search(a.get("target") or ""))):
@@ -390,22 +415,46 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
                 if not _own_words(a.get(key) or "", request):
                     raise SplitRefused(f"calendar {key} {a.get(key)!r} is not the request's own words")
             out.append(Step("calendar_event", {"title": a["title"], "when": a["when"]}, source="split"))
-        elif kind in ("new_tab", "bookmark"):
+        elif kind in ("new_tab", "bookmark", "screenshot"):
             out.append(Step(kind, {}, source="split"))
+        elif kind == "zip":
+            item, where = split_location(a["item"])
+            args = {"item": strip_article(item)}
+            where = location_of(a.get("location")) or where
+            if where:
+                args["from"] = where
+            out.append(Step("zip", args, source="split"))
+        elif kind in ("reminder_done", "sticky"):
+            if not _own_words(a.get("text") or "", request):
+                raise SplitRefused(f"{kind} text {a.get('text')!r} is not the request's own words")
+            out.append(Step(kind, {"text": a["text"]}, source="split"))
         elif kind == "close_tab":
             out.append(Step("close_tab", {"tab": a.get("tab") or ""}, source="split"))
         elif kind in ("new_folder", "new_text_file", "type"):
             out.append(Step(kind, dict(a), source="split"))  # null place/app/field is meaningful (the compiler's form)
         else:
             out.append(Step(kind, {k: v for k, v in a.items() if v is not None}, source="split"))
-    return complete_web(out, request)
+    from .steps import maps_steps
+
+    return maps_steps(complete_web(out, request), request, platform)
 
 
 # the answer kind a read after a web open of the intent copies (the extractors' kinds); else a free question
+def read_kind(intent: str, request: str) -> str:
+    """What a web plan's read asks: the intent's value, but a weather question about rain, snow or what to wear asks
+    that (the model reads it off the forecast), not just the temperature."""
+    if intent == "weather" and WEAR_OR_SKY.search(request or ""):
+        return "question"
+    return READ_KIND.get(intent, "question")
+
+
+WEAR_OR_SKY = re.compile(r"(?i)\b(?:umbrella|rain\w*|snow\w*|storm\w*|wind\w*|jacket|coat|sunscreen|sunny|cloudy|wear)\b")
 READ_KIND = {"weather": "temperature", "convert": "amount", "price": "price", "define": "definition",
              "translate": "translation"}
 # a request that asks something: its answer is read back, a landing alone never finishes it
-QUESTION = re.compile(r"^\s*(?:what|what's|whats|which|who|whom|whose|where|when|how|tell me|find out)\b|\?\s*$", re.I)
+QUESTION = re.compile(r"^\s*(?:(?:roughly|approximately|about|so|and|ok|okay|hey|quick question|i wonder|i'm wondering|"
+                      r"do you know|any idea|remind me)[,\s]+)*(?:what|what's|whats|which|who|whom|whose|where|when|how|"
+                      r"tell me|find out|is|are|was|were|(?:do|does|did|should|will|would|can|could) (?:i|we|it|they|you know)|am i)\b|\?\s*$", re.I)
 # a request to play or watch something (not to search for it): the first result is opened
 WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to)\b", re.I)
 # a click a model writes for "play it" on a video or music results page: the first result
@@ -432,7 +481,7 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
         at = max(i for i, s in enumerate(out) if s.type == "open" and "intent" in s.args) + 1
         out.insert(at, Step("click", {"target": "first result", "first_result": True}, source="split"))
     if intent not in ("video", "music") and is_question(request) and not any(s.type == "read" for s in out):
-        out.append(Step("read", {"question": READ_KIND.get(intent, "question"), "intent": intent}, source="split"))
+        out.append(Step("read", {"question": read_kind(intent, request), "intent": intent}, source="split"))
     return out
 
 
@@ -441,11 +490,20 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
 # Rule parse shapes kept ahead of the model: >= 98% exact (and at least 3 parses) on the step-split pilot's eval
 # sets A, C and C_haiku, measured with tools/voice_rule_shapes.py. Every other request goes to the model first.
 FAST_SHAPES = frozenset({"open:convert+read", "add_note", "open_item", "add_reminder", "open+go_to", "find_file",
-                         "open:site", "open_folder", "open:directions+read"})
+                         "open:site", "open_folder", "open:directions+read",
+                         # v5: narrow verb-anchored rules for the new step types (no pilot data has them; measured on
+                         # the dev sets only)
+                         "zip", "screenshot", "reminder_done", "sticky", "maps", "mute"})
 
 
 def shape(steps: list[Step]) -> str:
-    return "+".join(f"open:{s.args['intent']}" if s.type == "open" and "intent" in s.args else s.type for s in steps)
+    def one(s: Step) -> str:
+        if s.type == "open" and "intent" in s.args:
+            return f"open:{s.args['intent']}"
+        if s.type == "set_value" and "mute" in s.args:
+            return "mute"  # the verb-anchored mute/unmute rules (v5)
+        return s.type
+    return "+".join(one(s) for s in steps)
 
 
 # --------------------------------------------------------------------------- recovery (a step did not settle)

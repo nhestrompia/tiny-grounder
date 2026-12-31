@@ -35,6 +35,14 @@ SAMPLE_RATE = 16000
 STATE_DIR = Path(os.environ.get("GROUNDER_VOICE_HOME", Path.home() / ".grounder-voice"))
 
 
+def vm_shell_command(kind: str) -> str:
+    """GROUNDER_VOICE_SHELL for a benchmark VM: tools/vm_shell.py with the script as its last argument."""
+    py = REPO / ".venv" / "bin" / "python"
+    py_cmd = str(py) if py.exists() else "python3"
+    inner = f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(py_cmd)} -m tools.vm_shell {kind} \"$1\""
+    return shlex.join(["sh", "-c", inner, "vm_shell"])
+
+
 def target_command(target: str, session: bool = False) -> tuple[str, str]:
     """(server command, planner platform) for a named target. ``session``: one relay for the whole voice session
     (multi-turn proxy, the VM lock held until exit; tools/vm_mcp.py --session)."""
@@ -44,6 +52,9 @@ def target_command(target: str, session: bool = False) -> tuple[str, str]:
     if kind:
         inner = (f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(py_cmd)} -m tools.vm_mcp {kind} --label 't3/voice-v0 voice'"
                  + (" --session" if session else ""))
+        # what tiny-grounder can't set or read in the VM (volume, appearance, screenshots) goes through the VM's own
+        # shell, inside the session that holds the VM lock (assistant/shell.py)
+        os.environ.setdefault("GROUNDER_VOICE_SHELL", vm_shell_command(kind))
         return shlex.join(["sh", "-c", inner]), ("windows" if kind == "win" else "desktop")
     raise SystemExit(f"unknown target {target!r}")
 

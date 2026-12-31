@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shlex
 import signal
@@ -101,6 +102,11 @@ def mac_setup(vm, t: dict) -> None:
 
 
 def mac_check(vm, t: dict) -> bool:
+    if t.get("app_text_check"):
+        app, pattern = t["app_text_check"]
+        seen = mac_app_text(app)
+        t["_seen"] = seen[:200]
+        return bool(re.search(pattern, seen, re.I))
     if t.get("title_check"):
         seen = mac_front_title(t["title_app"])
         t["_seen"] = seen
@@ -126,11 +132,44 @@ def mac_front_title(app: str) -> str:
             from grounder_planner.assistant.session import address_value
             surf = r.data.get("surface") or {}
             # a browser's window title can lag its page; its address field is current
-            return f"{surf.get('title') or r.data.get('title') or ''} | {address_value(r)}"
+            addr = address_value(r)
+            if not addr:
+                # Safari's address field shows its URL only while focused: focus it, read the value back, then Escape
+                f = await c.call("find", {"text": "Smart Search Field", "k": 3})
+                ref = next((m.get("ref") for m in (f.data or {}).get("matches", []) if m.get("ref")), None) \
+                    if f.ok and isinstance(f.data, dict) else None
+                if ref:
+                    x = await c.call("act", {"actions": [{"op": "focus", "ref": ref}]})
+                    m = re.search(r'"value":\s*"((?:https?://|[a-z0-9-]+\.)[^"]*)"', json.dumps(x.data))
+                    addr = m.group(1) if m else ""
+                    await c.call("act", {"actions": [{"op": "key", "chord": "ESCAPE"}]})
+            return f"{surf.get('title') or r.data.get('title') or ''} | {addr}"
     try:
         return asyncio.run(look())
     except Exception as e:  # a failed look is a failed check
         return f"<no title: {e}>"
+
+
+def mac_app_text(app: str) -> str:
+    """The front window title and every label of ``app`` as tiny-grounder reads them (read-only: the running app is
+    brought forward and walked, nothing is clicked)."""
+    import asyncio
+    sys.path.insert(0, str(REPO / "planner" / "src"))
+    from grounder_planner.client import GrounderClient
+    from grounder_planner.procedures.macros import elem_label, elements_of
+
+    async def look() -> str:
+        cmd = [sys.executable, "-m", "tools.vm_mcp", "mac", "--no-lock", "--label", "t3/voice-v0 dev check"]
+        async with GrounderClient(cmd, cwd=str(REPO)) as c:
+            r = await c.call("open", {"destination": {"app": app}})
+            await asyncio.sleep(1.0)
+            r = await c.call("snapshot", {"budget": 4000}) if r.ok else r
+            surf = (r.data or {}).get("surface") or {} if isinstance(r.data, dict) else {}
+            return " | ".join([str(surf.get("title") or ""), *(elem_label(e) for e in elements_of(r))])
+    try:
+        return asyncio.run(look())
+    except Exception as e:  # a failed look is a failed check
+        return f"<no text: {e}>"
 
 
 def mac_cleanup(vm, t: dict) -> None:
@@ -246,12 +285,19 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
     try:
         setup(vm, t)
         server = f"{shlex.quote(sys.executable)} -m tools.vm_mcp {kind} --no-lock --label {shlex.quote(label)}"
+        # the agent's shell steps run in the same VM, under this request's lock (planner assistant/shell.py)
+        shell_env = {**os.environ, "GROUNDER_VOICE_SHELL": shlex.join(
+            ["sh", "-c", f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(sys.executable)} -m tools.vm_shell {kind} \"$1\"", "vm_shell"])}
+        if os.environ.get("VOICE_DEV_NO_SHELL"):
+            shell_env.pop("GROUNDER_VOICE_SHELL")
         started = time.time()
         with open(out / f"{t['id']}.out", "w") as fh:
-            subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", str(REPO / "planner/.venv/bin/grounder-planner"), "run",
+            # VOICE_DEV_PLANNER: another checkout's planner (the frozen v4 worktree) under this harness's setup and checks
+            planner_bin = os.environ.get("VOICE_DEV_PLANNER") or str(REPO / "planner/.venv/bin/grounder-planner")
+            subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", planner_bin, "run",
                             "--config", config, "--platform", "windows" if kind == "win" else "desktop", "--goal", f"Goal: {t['request']}",
                             "--server-command", server, "--trace", str(trace), "--result-json", str(res),
-                            "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT)
+                            "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, env=shell_env)
         row["wall"] = round(time.time() - started, 1)
         row["passed"] = check(vm, t)
         if t.get("_seen"):
@@ -263,7 +309,7 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
                                 "--config", config, "--platform", "windows" if kind == "win" else "desktop",
                                 "--goal", f"Goal: {t['reset_request']}", "--server-command", server,
                                 "--trace", str(out / f"{t['id']}.reset.jsonl"), "--max-wall-seconds", "150"],
-                               cwd=REPO, stdout=fh, stderr=subprocess.STDOUT)
+                               cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, env=shell_env)
     finally:
         try:
             cleanup(vm, t)

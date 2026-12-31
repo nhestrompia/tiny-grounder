@@ -1,0 +1,552 @@
+{
+ "_about": "voice-v5 dev set: 60 spoken requests (30 macOS, 30 Windows) phrased like people talk (fillers, indirect phrasing, sites named without 'website', vague folder references), covering the everyday categories and the v5 step types. Written from general knowledge, not copied or paraphrased from any benchmark text (word Jaccard < 0.5 against every everyday, demo and held-out request: test_v5_dev_requests_are_far_from_benchmark_requests). Every request has its own setup, check and cleanup; settings it changes (volume, mute, dark mode) are put back after the check; reminders live in a 'VoiceDev' list that is deleted after; new screenshots, stickies and notes are removed by their text or a start marker. Windows Sticky Notes opens no window on this VM (it needs a sign-in), so the sticky request there must ask.",
+ "tasks": [
+  {
+   "id": "m5-zip-1",
+   "platform": "mac",
+   "family": "zip",
+   "request": "could you zip up the band flyers folder for me",
+   "dirs": [
+    "band flyers"
+   ],
+   "files": {
+    "band flyers/a.txt": "gig\n"
+   },
+   "check": "test -f \"$D/band flyers.zip\"",
+   "finder": true
+  },
+  {
+   "id": "m5-zip-2",
+   "platform": "mac",
+   "family": "zip",
+   "request": "um can you compress the receipts folder that's in here",
+   "dirs": [
+    "receipts"
+   ],
+   "files": {
+    "receipts/march.txt": "12.40\n"
+   },
+   "check": "test -f \"$D/receipts.zip\"",
+   "finder": true
+  },
+  {
+   "id": "m5-shot-1",
+   "platform": "mac",
+   "family": "screenshot",
+   "request": "grab a picture of the whole screen please",
+   "pre": "touch /tmp/voicedev-m5-shot-1.start",
+   "check": "find ~/Desktop -maxdepth 1 -name 'Screenshot*.png' -newer /tmp/voicedev-m5-shot-1.start | grep -q .",
+   "cleanup": "find ~/Desktop -maxdepth 1 -name 'Screenshot*.png' -newer /tmp/voicedev-m5-shot-1.start -delete; rm -f /tmp/voicedev-m5-shot-1.start"
+  },
+  {
+   "id": "m5-shot-2",
+   "platform": "mac",
+   "family": "screenshot",
+   "request": "screenshot my screen for me",
+   "pre": "touch /tmp/voicedev-m5-shot-2.start",
+   "check": "find ~/Desktop -maxdepth 1 -name 'Screenshot*.png' -newer /tmp/voicedev-m5-shot-2.start | grep -q .",
+   "cleanup": "find ~/Desktop -maxdepth 1 -name 'Screenshot*.png' -newer /tmp/voicedev-m5-shot-2.start -delete; rm -f /tmp/voicedev-m5-shot-2.start"
+  },
+  {
+   "id": "m5-remdone-1",
+   "platform": "mac",
+   "family": "reminder_done",
+   "request": "i already called the plumber so tick that reminder off",
+   "pre": "osascript -e 'tell application \"Reminders\" to delete (every list whose name is \"VoiceDev\")' >/dev/null 2>&1; osascript -e 'tell application \"Reminders\" to make new list with properties {name:\"VoiceDev\"}' -e 'tell application \"Reminders\" to make new reminder at end of list \"VoiceDev\" with properties {name:\"call the plumber\"}' >/dev/null; osascript -e 'tell application \"Reminders\" to quit' >/dev/null 2>&1; sleep 1",
+   "check": "osascript -e 'tell application \"Reminders\" to get completed of (every reminder of list \"VoiceDev\" whose name is \"call the plumber\")' | grep -q true",
+   "cleanup": "osascript -e 'tell application \"Reminders\" to delete (every list whose name is \"VoiceDev\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m5-remdone-2",
+   "platform": "mac",
+   "family": "reminder_done",
+   "request": "mark renew the library books as done",
+   "pre": "osascript -e 'tell application \"Reminders\" to delete (every list whose name is \"VoiceDev\")' >/dev/null 2>&1; osascript -e 'tell application \"Reminders\" to make new list with properties {name:\"VoiceDev\"}' -e 'tell application \"Reminders\" to make new reminder at end of list \"VoiceDev\" with properties {name:\"renew the library books\"}' >/dev/null; osascript -e 'tell application \"Reminders\" to quit' >/dev/null 2>&1; sleep 1",
+   "check": "osascript -e 'tell application \"Reminders\" to get completed of (every reminder of list \"VoiceDev\" whose name is \"renew the library books\")' | grep -q true",
+   "cleanup": "osascript -e 'tell application \"Reminders\" to delete (every list whose name is \"VoiceDev\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m5-sticky-1",
+   "platform": "mac",
+   "family": "sticky",
+   "request": "stick a note on my screen that says defrost the chicken",
+   "pre": "osascript -e 'quit app \"Stickies\"' >/dev/null 2>&1",
+   "check": "sleep 2; grep -ril \"defrost the chicken\" ~/Library/Containers/com.apple.Stickies/Data/Library/Stickies/*.rtfd/TXT.rtf >/dev/null",
+   "cleanup": "osascript -e 'quit app \"Stickies\"' >/dev/null 2>&1; sleep 1; for f in $(grep -ril \"defrost the chicken\" ~/Library/Containers/com.apple.Stickies/Data/Library/Stickies/*.rtfd/TXT.rtf | sed 's#/TXT.rtf##'); do rm -rf \"$f\"; done"
+  },
+  {
+   "id": "m5-sticky-2",
+   "platform": "mac",
+   "family": "sticky",
+   "request": "make me a sticky reading water the basil",
+   "pre": "osascript -e 'quit app \"Stickies\"' >/dev/null 2>&1",
+   "check": "sleep 2; grep -ril \"water the basil\" ~/Library/Containers/com.apple.Stickies/Data/Library/Stickies/*.rtfd/TXT.rtf >/dev/null",
+   "cleanup": "osascript -e 'quit app \"Stickies\"' >/dev/null 2>&1; sleep 1; for f in $(grep -ril \"water the basil\" ~/Library/Containers/com.apple.Stickies/Data/Library/Stickies/*.rtfd/TXT.rtf | sed 's#/TXT.rtf##'); do rm -rf \"$f\"; done"
+  },
+  {
+   "id": "m5-maps-1",
+   "platform": "mac",
+   "family": "maps",
+   "request": "pull up the sydney opera house in maps",
+   "pre": "osascript -e 'quit app \"Maps\"' >/dev/null 2>&1",
+   "app_text_check": [
+    "Maps",
+    "opera house"
+   ],
+   "cleanup": "osascript -e 'quit app \"Maps\"' >/dev/null 2>&1"
+  },
+  {
+   "id": "m5-maps-2",
+   "platform": "mac",
+   "family": "maps",
+   "request": "how would i drive from oakland over to berkeley",
+   "pre": "osascript -e 'quit app \"Maps\"' >/dev/null 2>&1",
+   "app_text_check": [
+    "Maps",
+    "route planner"
+   ],
+   "cleanup": "osascript -e 'quit app \"Maps\"' >/dev/null 2>&1"
+  },
+  {
+   "id": "m5-vol-1",
+   "platform": "mac",
+   "family": "volume",
+   "request": "could you drop the sound level to twenty percent or so",
+   "pre": "osascript -e 'set volume output volume 60' -e 'set volume without output muted'",
+   "check": "osascript -e 'set s to get volume settings' -e 'return ((output volume of s) as text) & \" \" & ((output muted of s) as text)' | grep -Eq '^(19|20|21) false'",
+   "cleanup": "osascript -e 'set volume output volume 100' -e 'set volume without output muted'"
+  },
+  {
+   "id": "m5-vol-2",
+   "platform": "mac",
+   "family": "volume",
+   "request": "shh, silence the speakers for a bit",
+   "pre": "osascript -e 'set volume output volume 50' -e 'set volume without output muted'",
+   "check": "osascript -e 'set s to get volume settings' -e 'return ((output volume of s) as text) & \" \" & ((output muted of s) as text)' | grep -q ' true'",
+   "cleanup": "osascript -e 'set volume output volume 100' -e 'set volume without output muted'"
+  },
+  {
+   "id": "m5-vol-3",
+   "platform": "mac",
+   "family": "volume",
+   "request": "bring the sound back on please",
+   "pre": "osascript -e 'set volume output volume 50' -e 'set volume with output muted'",
+   "check": "osascript -e 'set s to get volume settings' -e 'return ((output volume of s) as text) & \" \" & ((output muted of s) as text)' | grep -q ' false'",
+   "cleanup": "osascript -e 'set volume output volume 100' -e 'set volume without output muted'"
+  },
+  {
+   "id": "m5-dark-1",
+   "platform": "mac",
+   "family": "appearance",
+   "request": "switch everything over to dark mode please",
+   "pre": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false'",
+   "check": "osascript -e 'tell application \"System Events\" to tell appearance preferences to get dark mode' | grep -q true",
+   "cleanup": "osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to false'"
+  },
+  {
+   "id": "m5-open-1",
+   "platform": "mac",
+   "family": "open_item",
+   "request": "open that packing list in the folder i've got open",
+   "files": {
+    "packing list.txt": "socks\n"
+   },
+   "check": "osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq 'packing list'",
+   "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1",
+   "finder": true
+  },
+  {
+   "id": "m5-move-1",
+   "platform": "mac",
+   "family": "move",
+   "request": "throw the old invoice into the archive folder",
+   "dirs": [
+    "archive"
+   ],
+   "files": {
+    "old invoice.txt": "inv\n"
+   },
+   "check": "test -f \"$D/archive/old invoice.txt\" && ! test -f \"$D/old invoice.txt\"",
+   "finder": true
+  },
+  {
+   "id": "m5-folder-1",
+   "platform": "mac",
+   "family": "new_folder",
+   "request": "hey make a folder here called tax stuff",
+   "check": "test -d \"$D/tax stuff\"",
+   "finder": true
+  },
+  {
+   "id": "m5-note-1",
+   "platform": "mac",
+   "family": "add_note",
+   "request": "jot this down for me: the spare key is under the blue pot",
+   "check": "osascript -e 'tell application \"Notes\" to get name of every note' | grep -iq 'spare key is under the blue pot'",
+   "cleanup": "osascript -e 'tell application \"Notes\" to delete (every note whose name contains \"spare key is under the blue pot\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m5-site-1",
+   "platform": "mac",
+   "family": "web_site",
+   "request": "uh show me hiking boots on ebay",
+   "title_check": "ebay.*(hiking|boots)|(hiking|boots).*ebay",
+   "title_app": "Safari"
+  },
+  {
+   "id": "m5-site-2",
+   "platform": "mac",
+   "family": "web_site",
+   "request": "wikipedia octopus",
+   "title_check": "octopus.*wikipedia|wikipedia.*octopus",
+   "title_app": "Safari"
+  },
+  {
+   "id": "m5-site-3",
+   "platform": "mac",
+   "family": "web_site",
+   "request": "take me over to github",
+   "title_check": "github\\.com",
+   "title_app": "Safari"
+  },
+  {
+   "id": "m5-site-4",
+   "platform": "mac",
+   "family": "web_site",
+   "request": "go to the nasa website",
+   "title_check": "nasa\\.gov",
+   "title_app": "Safari"
+  },
+  {
+   "id": "m5-play-1",
+   "platform": "mac",
+   "family": "web_play",
+   "request": "could you get some chill lofi going on youtube",
+   "title_check": "youtube\\.com/watch",
+   "title_app": "Safari"
+  },
+  {
+   "id": "m5-play-2",
+   "platform": "mac",
+   "family": "web_play",
+   "request": "play some rain sounds",
+   "title_check": "youtube\\.com/watch",
+   "title_app": "Safari"
+  },
+  {
+   "id": "m5-read-1",
+   "platform": "mac",
+   "family": "web_fact",
+   "request": "how tall is the statue of liberty",
+   "check": "true",
+   "answer_check": "93|305|46|151"
+  },
+  {
+   "id": "m5-read-2",
+   "platform": "mac",
+   "family": "web_fact",
+   "request": "roughly how many people live in iceland",
+   "check": "true",
+   "answer_check": "3[5-9]\\d|4[0-2]\\d"
+  },
+  {
+   "id": "m5-read-3",
+   "platform": "mac",
+   "family": "web_fact",
+   "request": "when did the berlin wall come down",
+   "check": "true",
+   "answer_check": "1989"
+  },
+  {
+   "id": "m5-read-4",
+   "platform": "mac",
+   "family": "web_fact",
+   "request": "how hot does it get on venus",
+   "check": "true",
+   "answer_check": "4[5-7]\\d|8[5-9]\\d"
+  },
+  {
+   "id": "m5-weather-1",
+   "platform": "mac",
+   "family": "web_weather",
+   "request": "is it gonna be cold in oslo today",
+   "check": "true",
+   "answer_check": "\\d"
+  },
+  {
+   "id": "m5-convert-1",
+   "platform": "mac",
+   "family": "web_convert",
+   "request": "what would 30 quid be in japanese yen",
+   "check": "true",
+   "answer_check": "\\d"
+  },
+  {
+   "id": "w5-zip-1",
+   "platform": "win",
+   "family": "zip",
+   "request": "zip up the holiday pics folder",
+   "dirs": [
+    "holiday pics"
+   ],
+   "files": {
+    "holiday pics/a.txt": "beach\n"
+   },
+   "check": "Test-Path (Join-Path $D 'holiday pics.zip')",
+   "explorer": true
+  },
+  {
+   "id": "w5-zip-2",
+   "platform": "win",
+   "family": "zip",
+   "request": "make a zip out of the drafts folder please",
+   "dirs": [
+    "drafts"
+   ],
+   "files": {
+    "drafts/one.txt": "x\n"
+   },
+   "check": "Test-Path (Join-Path $D 'drafts.zip')",
+   "explorer": true
+  },
+  {
+   "id": "w5-shot-1",
+   "platform": "win",
+   "family": "screenshot",
+   "request": "grab a screenshot of what i'm looking at",
+   "pre_gui": "Set-Content (Join-Path $env:TEMP 'voicedev-w5-shot-1.start') x",
+   "check": "@(Get-ChildItem (Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots') -Filter 'Screenshot*.png' | Where-Object { $_.LastWriteTime -gt (Get-Item (Join-Path $env:TEMP 'voicedev-w5-shot-1.start')).LastWriteTime }).Count -gt 0",
+   "gui_check": true,
+   "cleanup_gui": "Get-ChildItem (Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots') -Filter 'Screenshot*.png' | Where-Object { $_.LastWriteTime -gt (Get-Item (Join-Path $env:TEMP 'voicedev-w5-shot-1.start')).LastWriteTime } | Remove-Item; Remove-Item (Join-Path $env:TEMP 'voicedev-w5-shot-1.start')"
+  },
+  {
+   "id": "w5-shot-2",
+   "platform": "win",
+   "family": "screenshot",
+   "request": "can you screen grab my desktop",
+   "pre_gui": "Set-Content (Join-Path $env:TEMP 'voicedev-w5-shot-2.start') x",
+   "check": "@(Get-ChildItem (Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots') -Filter 'Screenshot*.png' | Where-Object { $_.LastWriteTime -gt (Get-Item (Join-Path $env:TEMP 'voicedev-w5-shot-2.start')).LastWriteTime }).Count -gt 0",
+   "gui_check": true,
+   "cleanup_gui": "Get-ChildItem (Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots') -Filter 'Screenshot*.png' | Where-Object { $_.LastWriteTime -gt (Get-Item (Join-Path $env:TEMP 'voicedev-w5-shot-2.start')).LastWriteTime } | Remove-Item; Remove-Item (Join-Path $env:TEMP 'voicedev-w5-shot-2.start')"
+  },
+  {
+   "id": "w5-sticky-1",
+   "platform": "win",
+   "family": "sticky",
+   "request": "put a sticky note on my screen saying pay rent friday",
+   "check": "$true",
+   "expect_ask": "sticky|note"
+  },
+  {
+   "id": "w5-vol-1",
+   "platform": "win",
+   "family": "volume",
+   "request": "set the volume to 35",
+   "pre_gui": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Set(0.70); [TgAudio]::Mute($false) }",
+   "check": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[math]::Abs([math]::Round([TgAudio]::Get() * 100) - 35) -le 1 }",
+   "gui_check": true,
+   "cleanup_gui": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Set(0.70); [TgAudio]::Mute($false) }"
+  },
+  {
+   "id": "w5-vol-2",
+   "platform": "win",
+   "family": "volume",
+   "request": "could you shut the sound off on this pc",
+   "pre_gui": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Mute($false) }",
+   "check": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Muted() }",
+   "gui_check": true,
+   "cleanup_gui": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Set(0.70); [TgAudio]::Mute($false) }"
+  },
+  {
+   "id": "w5-vol-3",
+   "platform": "win",
+   "family": "volume",
+   "request": "turn the sound up a bit",
+   "pre_gui": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Set(0.40); [TgAudio]::Mute($false) }",
+   "check": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[math]::Round([TgAudio]::Get() * 100) -gt 40 }",
+   "gui_check": true,
+   "cleanup_gui": "& { Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid ctx); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx); int GetMute(out bool pbMute); }\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\ninterface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ep); }\n[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumeratorComObject { }\npublic static class TgAudio {\n  static IAudioEndpointVolume Vol() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); var id = typeof(IAudioEndpointVolume).GUID; object o; Marshal.ThrowExceptionForHR(d.Activate(ref id, 23, IntPtr.Zero, out o)); return o as IAudioEndpointVolume; }\n  public static float Get() { float v; Marshal.ThrowExceptionForHR(Vol().GetMasterVolumeLevelScalar(out v)); return v; }\n  public static void Set(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, Guid.Empty)); }\n  public static bool Muted() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }\n  public static void Mute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, Guid.Empty)); }\n}\n'@\n\n[TgAudio]::Set(0.70); [TgAudio]::Mute($false) }"
+  },
+  {
+   "id": "w5-dark-1",
+   "platform": "win",
+   "family": "appearance",
+   "request": "can you make windows dark",
+   "check": "((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize').AppsUseLightTheme -eq 0)",
+   "gui_check": true,
+   "cleanup_gui": "Set-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize' AppsUseLightTheme 1; Set-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize' SystemUsesLightTheme 1"
+  },
+  {
+   "id": "w5-open-1",
+   "platform": "win",
+   "family": "open_item",
+   "request": "open the meeting notes file in this folder",
+   "files": {
+    "meeting notes.txt": "agenda\n"
+   },
+   "check": "@(Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'meeting notes' }).Count -gt 0",
+   "gui_check": true,
+   "cleanup_gui": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force",
+   "explorer": true
+  },
+  {
+   "id": "w5-folder-1",
+   "platform": "win",
+   "family": "new_folder",
+   "request": "make a new folder in here named invoices 2026",
+   "check": "Test-Path (Join-Path $D 'invoices 2026') -PathType Container",
+   "explorer": true
+  },
+  {
+   "id": "w5-rename-1",
+   "platform": "win",
+   "family": "rename",
+   "request": "rename the file called draft to draft two",
+   "files": {
+    "draft.txt": "d\n"
+   },
+   "check": "(Test-Path (Join-Path $D 'draft two.txt')) -and -not (Test-Path (Join-Path $D 'draft.txt'))",
+   "explorer": true
+  },
+  {
+   "id": "w5-move-1",
+   "platform": "win",
+   "family": "move",
+   "request": "move report.txt into the archive folder",
+   "dirs": [
+    "archive"
+   ],
+   "files": {
+    "report.txt": "r\n"
+   },
+   "check": "(Test-Path (Join-Path $D 'archive\\report.txt')) -and -not (Test-Path (Join-Path $D 'report.txt'))",
+   "explorer": true
+  },
+  {
+   "id": "w5-copy-1",
+   "platform": "win",
+   "family": "duplicate",
+   "request": "make a copy of the budget file",
+   "files": {
+    "budget.txt": "b\n"
+   },
+   "check": "@(Get-ChildItem $D -Filter 'budget*copy*').Count -gt 0 -or @(Get-ChildItem $D -Filter 'budget*').Count -gt 1",
+   "explorer": true
+  },
+  {
+   "id": "w5-quit-1",
+   "platform": "win",
+   "family": "quit",
+   "request": "close notepad for me",
+   "pre_gui": "Start-Process notepad; Start-Sleep 2",
+   "check": "@(Get-Process notepad -ErrorAction SilentlyContinue).Count -eq 0",
+   "gui_check": true,
+   "cleanup_gui": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force"
+  },
+  {
+   "id": "w5-site-1",
+   "platform": "win",
+   "family": "web_site",
+   "request": "find me a waffle maker on amazon",
+   "title_check": "amazon.*waffle|waffle.*amazon"
+  },
+  {
+   "id": "w5-site-2",
+   "platform": "win",
+   "family": "web_site",
+   "request": "reddit mechanical keyboards",
+   "title_check": "reddit"
+  },
+  {
+   "id": "w5-site-3",
+   "platform": "win",
+   "family": "web_site",
+   "request": "hop over to craigslist",
+   "title_check": "craigslist"
+  },
+  {
+   "id": "w5-site-4",
+   "platform": "win",
+   "family": "web_site",
+   "request": "open the bbc website",
+   "title_check": "bbc"
+  },
+  {
+   "id": "w5-site-5",
+   "platform": "win",
+   "family": "web_site",
+   "request": "look up tacos on yelp",
+   "title_check": "yelp"
+  },
+  {
+   "id": "w5-site-6",
+   "platform": "win",
+   "family": "web_site",
+   "request": "go to the louvre museum website",
+   "title_check": "louvre"
+  },
+  {
+   "id": "w5-play-1",
+   "platform": "win",
+   "family": "web_play",
+   "request": "get a jazz piano video going on youtube",
+   "title_check": "youtube"
+  },
+  {
+   "id": "w5-play-2",
+   "platform": "win",
+   "family": "web_play",
+   "request": "i want to hear some classic rock",
+   "title_check": "youtube"
+  },
+  {
+   "id": "w5-read-1",
+   "platform": "win",
+   "family": "web_fact",
+   "request": "how far away is the sun from earth",
+   "answer_check": "1(49|50)|9[23]"
+  },
+  {
+   "id": "w5-read-2",
+   "platform": "win",
+   "family": "web_fact",
+   "request": "how old is the great pyramid of giza",
+   "answer_check": "4,?[4-6]\\d\\d"
+  },
+  {
+   "id": "w5-read-3",
+   "platform": "win",
+   "family": "web_fact",
+   "request": "what year did the titanic go down",
+   "answer_check": "1912"
+  },
+  {
+   "id": "w5-read-4",
+   "platform": "win",
+   "family": "web_fact",
+   "request": "how tall is mount kilimanjaro",
+   "answer_check": "5,?89\\d|19,?3\\d\\d"
+  },
+  {
+   "id": "w5-weather-1",
+   "platform": "win",
+   "family": "web_weather",
+   "request": "do i need an umbrella in seattle today",
+   "answer_check": "\\d|rain|shower|drizzle|dry|clear|sun|cloud|snow|umbrella"
+  },
+  {
+   "id": "w5-convert-1",
+   "platform": "win",
+   "family": "web_convert",
+   "request": "how many euros is 75 bucks",
+   "answer_check": "\\d"
+  },
+  {
+   "id": "w5-maps-1",
+   "platform": "win",
+   "family": "web_maps",
+   "request": "show me where machu picchu is on a map",
+   "title_check": "machu|maps"
+  }
+ ]
+}

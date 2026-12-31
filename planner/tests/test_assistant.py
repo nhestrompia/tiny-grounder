@@ -2190,3 +2190,320 @@ def test_v4_replan_prompt_shares_the_split_prefix() -> None:
     rec = sp.recovery_messages("macos", "open notes", [], {"type": "open", "args": {"app": "Notes"}}, "x", "Finder", [])
     assert rec[: len(split_msgs) - 1] == split_msgs[:-1]  # system + few-shot, token for token
     assert sp.RECOVERY_NOTE in rec[len(split_msgs) - 1]["content"]
+
+
+# ------------------------------------------------------------------ voice-v5: dev set integrity
+
+def test_v5_dev_requests_are_far_from_benchmark_requests() -> None:
+    """The v5 dev set (60 requests) is my own: word Jaccard < 0.5 against every benchmark text (a count only), and no
+    request is a benchmark request's text."""
+    texts = [t["request"] for t in json.loads((ROOT / "everyday" / "tasks.json").read_text(encoding="utf-8"))["tasks"]]
+    for f in [ROOT / "demo" / "macapps" / "tasks.json", ROOT / "demo" / "winapps" / "tasks.json",
+              *(ROOT / "demo" / "winapps").glob("heldout_v*.json")]:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        for t in data["tasks"] if isinstance(data, dict) else data:
+            texts += [str(t.get(k)) for k in ("request", "goal", "instruction") if t.get(k)]
+
+    def words(x: str) -> set[str]:
+        return set(re.sub(r"[^\w\s']", " ", x.casefold()).split())
+
+    bench = [words(t) for t in texts]
+    tasks = json.loads((ROOT / "tools" / "voice_dev_v5.json").read_text(encoding="utf-8"))["tasks"]
+    assert sum(t["platform"] == "mac" for t in tasks) == 30 and sum(t["platform"] == "win" for t in tasks) == 30
+    assert len({t["id"] for t in tasks}) == 60
+    near = sum(1 for t in tasks if any(len(words(t["request"]) & b) / max(1, len(words(t["request"]) | b)) >= 0.5 for b in bench))
+    del texts, bench
+    assert near == 0, f"{near} v5 dev request(s) are near a benchmark text"
+
+
+# ------------------------------------------------------------------ voice-v5: named sites, new step types, shell skills
+
+from grounder_planner.assistant import shell as vsh  # noqa: E402
+from grounder_planner.assistant.steps import named_site, same_site, site_override  # noqa: E402
+
+
+def _steps(text, os_key="macos"):
+    got = compile_request(clean(text), os_key)
+    return got[0] if got else None
+
+
+@pytest.mark.parametrize("text,domain", [
+    ("look up lasagna recipes on allrecipes", "allrecipes.com"),
+    ("allrecipes lasagna", "allrecipes.com"),
+    ("go to goodreads", "goodreads.com"),
+    ("find cheap flights to lisbon on kayak website", "kayak.com"),
+    ("search reddit for sourdough tips", "reddit.com"),
+    ("open etsy dot com", "etsy.com"),
+    ("show me hiking boots on rei", "rei.com"),
+    ("find a cheap hotel in rome on booking.com", "booking.com"),
+    ("take me to nasa", "nasa.gov"),
+])
+def test_v5_a_named_site_opens_that_site_never_a_plain_search(text, domain) -> None:
+    site = named_site(clean(text))
+    assert site is not None and site.domain == domain
+    steps = _steps(text)
+    opens = [s for s in steps if s.type == "open"]
+    assert opens and opens[0].args["url"].startswith(domain), opens
+    assert "bing.com/search" not in opens[0].args["url"] and "google.com/search" not in opens[0].args["url"]
+
+
+@pytest.mark.parametrize("text", ["what is the weather in oslo", "open notes", "turn the volume up", "x marks the spot on the map"])
+def test_v5_requests_without_a_site_name_are_not_sites(text) -> None:
+    assert named_site(clean(text)) is None
+
+
+def test_v5_an_unknown_site_with_website_goes_through_search_and_must_land_on_it() -> None:
+    site = named_site("find knitting patterns on ravelry website")
+    assert site is not None and site.spoken == "ravelry" and site.domain == "" and site.query == "knitting patterns"
+    steps = _steps("find knitting patterns on ravelry website")
+    opens = [s for s in steps if s.type == "open"]
+    assert opens and opens[0].args.get("site_host"), opens  # the landing check needs the host to match
+
+
+def test_v5_same_site_compares_the_host_not_the_query() -> None:
+    assert same_site("https://www.kayak.com/flights", "kayak.com")
+    assert same_site("kayak.com", "kayak.com")
+    assert not same_site("https://www.bing.com/search?q=kayak", "kayak.com")
+    assert not same_site("", "kayak.com")
+
+
+def test_v5_site_override_turns_a_search_engine_query_into_the_site() -> None:
+    wi = web_intent("lasagna recipes")
+    got = site_override("lasagna recipes on allrecipes", wi)
+    assert "allrecipes.com" in got.steps()[0].args["url"]
+    play = site_override("play lofi beats on youtube", web_intent("play lofi beats on youtube"))
+    assert "youtube" in play.steps()[0].args["url"]
+
+
+@pytest.mark.parametrize("text,kind,args", [
+    ("zip up the tax receipts folder", "zip", {"item": "tax receipts"}),
+    ("compress the holiday photos", "zip", {"item": "holiday photos"}),
+    ("grab a screenshot", "screenshot", {}),
+    ("mark renew the library books as done", "reminder_done", {"text": "renew the library books"}),
+    ("cross off buy stamps", "reminder_done", {"text": "buy stamps"}),
+    ("make a sticky note saying call grandma", "sticky", {"text": "call grandma"}),
+    ("pull up the harbour bridge in maps", "maps", {"place": "harbour bridge"}),
+])
+def test_v5_rules_for_the_new_step_types(text, kind, args) -> None:
+    steps = _steps(text)
+    assert steps and steps[0].type == kind, steps
+    for k, v in args.items():
+        assert str(steps[0].args.get(k, "")).casefold() == v, steps[0].args
+    assert sp.shape(steps) in sp.FAST_SHAPES
+
+
+def test_v5_directions_on_a_mac_become_a_maps_route() -> None:
+    steps = _steps("get directions from the airport to the hotel", "macos")
+    assert steps[0].type == "maps" and steps[0].args.get("destination"), steps
+    web = _steps("get directions from the airport to the hotel", "windows")
+    assert web[0].type == "open"
+
+
+@pytest.mark.parametrize("text,mute", [("mute the speakers please", True), ("silence the computer", True), ("unmute please", False),
+                                       ("bring the sound back on please", False), ("turn the audio back on for me", False)])
+def test_v5_mute_and_unmute_are_rule_first(text, mute) -> None:
+    steps = _steps(text)
+    assert steps[0].type == "set_value" and steps[0].args["mute"] is mute
+    assert sp.shape(steps) == "mute" and "mute" in sp.FAST_SHAPES
+
+
+def test_v5_split_converts_the_new_types() -> None:
+    assert sp.to_steps([{"type": "screenshot", "args": {}}], "snap the screen", "windows")[0].type == "screenshot"
+    z = sp.to_steps([{"type": "zip", "args": {"item": "band flyers", "location": "the desktop"}}], "zip the band flyers on the desktop", "macos")[0]
+    assert z.type == "zip" and z.args["item"] == "band flyers" and z.args.get("from") == "Desktop"
+    with pytest.raises(sp.SplitRefused):  # words the request never said
+        sp.to_steps([{"type": "sticky", "args": {"text": "buy a boat"}}], "make a sticky saying feed the fish", "macos")
+
+
+# ---- shell builders and readback
+
+def test_v5_shell_readback_types_the_values() -> None:
+    got = vsh.readback("VOL=35 MUTED=false\nDARK=true\nSHOT=/Users/u/Desktop/Screenshot%20x.png SIZE=12345\nNAMES=call the plumber|buy milk\n")
+    assert got == {"VOL": 35, "MUTED": False, "DARK": True, "SHOT": "/Users/u/Desktop/Screenshot x.png", "SIZE": 12345,
+                   "NAMES": "call the plumber|buy milk"}
+
+
+def test_v5_mac_volume_builder_clamps_and_reads_back() -> None:
+    s = vsh.mac_volume(value=140)
+    assert "output volume 100" in s and s.strip().endswith(vsh.MAC_READ_VOLUME)
+    assert "with output muted" in vsh.mac_volume(mute=True) and "output volume" not in vsh.mac_volume(mute=True).split("\n")[0].replace("muted", "")
+    assert "without output muted" in vsh.mac_volume(mute=False)
+    assert "v + (-10)" in vsh.mac_volume(delta=-10) and "without output muted" not in vsh.mac_volume(delta=-10)
+
+
+def test_v5_mac_builders_quote_what_they_are_given() -> None:
+    assert "set dark mode to true" in vsh.mac_dark(True) and "DARK=" in vsh.mac_dark(None)
+    assert "maps://?q=Harbour%20Bridge" in vsh.mac_maps(place="Harbour Bridge")
+    assert "saddr=A%20St&daddr=B%20Rd" in vsh.mac_maps(origin="A St", destination="B Rd")
+    s = vsh.mac_reminder_complete('say "hi"')
+    assert '\\"hi\\"' in s and "DONE=" in s
+    f = vsh.mac_reminder_find(["plumb", "call"])
+    assert "completed is false" in f and 'name contains \\"plumb\\"' not in f and "name contains" in f and "NAMES=" in f
+    assert "EXISTS=" in vsh.mac_file_exists("~/Desktop", "a b.zip")
+
+
+def test_v5_windows_builders_need_no_admin() -> None:
+    for s in (vsh.win_volume(value=30), vsh.win_volume(mute=True), vsh.win_dark(True), vsh.win_screenshot()):
+        assert "RunAs" not in s and "HKLM" not in s
+    assert "AppsUseLightTheme" in vsh.win_dark(True) and "HKCU" in vsh.win_dark(True)
+
+
+def test_v5_shell_from_env() -> None:
+    assert vsh.shell_from_env("macos", "") is None
+    assert vsh.shell_from_env("macos", "local").argv == ["bash", "-c"]
+    assert vsh.shell_from_env("windows", "py -m tools.vm_shell win").argv == ["py", "-m", "tools.vm_shell", "win"]
+
+
+# ---- executors with a fake shell
+
+class FakeShell:
+    def __init__(self, *outs):
+        self.outs, self.scripts = list(outs), []
+
+    async def run(self, script, timeout=45.0):
+        self.scripts.append(script)
+        return 0, self.outs.pop(0) if self.outs else ""
+
+
+def _with_shell(os_key, *outs):
+    s = _mac(os_key)
+    s._shell = FakeShell(*outs)
+    return s
+
+
+def _rep(step):
+    return vs.StepReport(step=step.to_dict() if hasattr(step, "to_dict") else {})
+
+
+def test_v5_mute_keeps_the_level_and_verifies_from_the_readback() -> None:
+    s = _with_shell("macos", "VOL=60 MUTED=true")
+    step = vs.Step("set_value", {"control": "volume", "value": 0, "unit": "percent", "mute": True})
+    rep = _rep(step)
+    asyncio.run(s.do_set_value(step, rep))
+    assert rep.verified and "output volume 0" not in s._shell.scripts[0]
+
+
+def test_v5_a_volume_readback_that_differs_is_not_done() -> None:
+    s = _with_shell("macos", "VOL=20 MUTED=false")
+    step = vs.Step("set_value", {"control": "volume", "value": 40, "unit": "percent"})
+    rep = _rep(step)
+    asyncio.run(s.do_set_value(step, rep))
+    assert not rep.verified and "reads back" in rep.error
+
+
+def test_v5_volume_up_compares_before_and_after() -> None:
+    s = _with_shell("windows", "VOL=40 MUTED=false", "VOL=50 MUTED=false")
+    step = vs.Step("set_value", {"control": "volume", "delta": 10, "unit": "percent"})
+    rep = _rep(step)
+    asyncio.run(s.do_set_value(step, rep))
+    assert rep.verified and "40 -> 50" in rep.evidence
+
+
+def test_v5_dark_mode_through_the_shell_needs_the_readback() -> None:
+    s = _with_shell("macos", "DARK=true")
+    step = vs.Step("toggle", {"setting": "dark mode", "on": True, "appearance": "Dark"})
+    rep = _rep(step)
+    asyncio.run(s.appearance(step, rep))
+    assert rep.verified
+    s = _with_shell("macos", "DARK=false")
+    rep = _rep(step)
+    asyncio.run(s.appearance(step, rep))
+    assert not rep.verified and "reads back" in rep.error
+
+
+def test_v5_screenshot_needs_a_real_file_and_windows_without_a_shell_asks() -> None:
+    s = _with_shell("macos", "SHOT=/Users/u/Desktop/Screenshot%201.png SIZE=200000")
+    step = vs.Step("screenshot", {})
+    rep = _rep(step)
+    asyncio.run(s.do_screenshot(step, rep))
+    assert rep.verified
+    s = _with_shell("macos", "SHOT= SIZE=0")
+    rep = _rep(step)
+    asyncio.run(s.do_screenshot(step, rep))
+    assert not rep.ok
+    s = _mac("windows")
+    s._shell = None
+    rep = _rep(step)
+    asyncio.run(s.do_screenshot(step, rep))
+    assert not rep.ok and s.ask
+
+
+def test_v5_reminder_done_by_shell_asks_when_several_match() -> None:
+    s = _with_shell("macos", "NAMES=call the plumber|call the plumber back")
+    rep = vs.StepReport(step={})
+    asyncio.run(s.reminder_done_by_shell("call the plumber", ["call", "plumb"], rep))
+    assert not rep.ok and s.ask.startswith("Which one")
+    s = _with_shell("macos", "NAMES=call the plumber", "DONE=true")
+    rep = vs.StepReport(step={})
+    asyncio.run(s.reminder_done_by_shell("call the plumber", ["call", "plumb"], rep))
+    assert rep.verified and "plumber" in rep.evidence
+    s = _with_shell("macos", "NAMES=call the plumber", "DONE=false")
+    rep = vs.StepReport(step={})
+    asyncio.run(s.reminder_done_by_shell("call the plumber", ["call", "plumb"], rep))
+    assert not rep.verified
+
+
+# ---- v5 fixes found on the v5 dev set
+
+def test_v5_a_site_before_website_is_the_words_after_the_last_on() -> None:
+    site = named_site("check the bus times on the metro transit website")
+    assert site.spoken == "metro transit" and site.query == "bus times"
+
+
+def test_v5_search_the_web_for_x_on_a_site_searches_x() -> None:
+    got = sp.to_steps([{"type": "open", "args": {"intent": "search", "query": "rain boots on ebay"}}], "find rain boots on ebay", "macos")
+    assert got[0].args["site_query"] == "rain boots" and "web" not in got[0].args["url"]
+
+
+def test_v5_a_wikipedia_lookup_searches_the_subject() -> None:
+    url = sp.to_steps([{"type": "open", "args": {"intent": "wiki", "query": "norway population"}}], "x", "macos")[0].args["url"]
+    assert "search=norway&" in url
+    url = sp.to_steps([{"type": "open", "args": {"intent": "wiki", "query": "height of the big ben tower"}}], "x", "macos")[0].args["url"]
+    assert "search=big+ben+tower&" in url
+
+
+@pytest.mark.parametrize("text,q", [("roughly how many people live in norway", True), ("i wonder how far mars is", True),
+                                    ("is it snowing in denver", True), ("can you open the calendar", False),
+                                    ("play something relaxing", False)])
+def test_v5_questions_with_a_lead_in_are_questions(text, q) -> None:
+    assert sp.is_question(text) is q
+
+
+def test_v5_typed_table_cells_and_feet_with_inches() -> None:
+    rows = [["Part", "Imperial", "Metric"], ["Height of the spire", "98 ft 4 in", {"value": 30, "unit": "m"}],
+            ["Height of the door", "9 ft 2 in", {"value": 3, "unit": "m"}]]
+    text = "\n".join(vs.table_text(rows))
+    assert "30 m" in text and "{" not in text
+    assert vs.extract_typed("how tall is the spire", text) == "98 ft 4 in"
+
+
+def test_v5_a_temperature_off_the_subjects_lines_is_not_an_answer() -> None:
+    assert vs.extract_typed("how hot does it get on mercury", "Results 25°\nnothing here") == ""
+    assert vs.extract_typed("how hot does it get on mercury", "Results 25°\nMercury's surface reaches 430 °C by day") == "430 °C"
+    assert vs.extract_typed("what's the weather in lima", "Lima\n19°\nSunny") == "19°"
+
+
+def test_v5_a_sticky_note_is_never_typed_into_another_window(monkeypatch) -> None:
+    s = _mac("windows")
+    s._shell = None
+    ui = FakeUI(lambda: [{"ref": "u1", "role": "edit", "label": "Search"}], title="notes for later - File Explorer")
+    ui.install(monkeypatch, s)
+    rep = vs.StepReport(step={})
+    asyncio.run(s.do_sticky(vs.Step("sticky", {"text": "water the ferns"}), rep))
+    assert not rep.ok and s.ask and not ui.acts and not ui.keys
+
+
+def test_v5_a_bare_grouped_number_answers_a_population_question() -> None:
+    assert vs.extract_typed("about how many people live in malta", "Population • 2024 estimate 563,443") == "563,443"
+    assert vs.extract_typed("about how many people live in malta", "Population founded 1964") == ""
+
+
+def test_v5_maps_route_form_with_both_ends_is_a_route(monkeypatch) -> None:
+    s = _mac("macos")
+    s._shell = FakeShell("OPENED=0")
+    els = [{"ref": "a", "role": "textbox", "label": "Fairview, OR"}, {"ref": "b", "role": "textbox", "label": "Gresham"},
+           {"ref": "c", "role": "button", "label": "Reorder"}, {"ref": "d", "role": "button", "label": "Add Stop"}]
+    FakeUI(lambda: els, title="Maps").install(monkeypatch, s)
+    rep = vs.StepReport(step={})
+    asyncio.run(s.do_maps(vs.Step("maps", {"origin": "fairview", "destination": "gresham"}), rep))
+    assert rep.verified, rep
