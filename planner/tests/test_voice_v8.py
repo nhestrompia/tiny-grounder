@@ -446,3 +446,31 @@ def test_v8_a_failed_open_item_tries_the_app_once_without_retries(monkeypatch) -
     raises = [c for c in calls if c[0] == "skill"]
     assert raises and all(c[2] == 0 for c in raises) and len(raises) <= 2
     assert sum(c[1] for c in calls if c[0] == "look") <= 3 + 3 + 20
+
+
+def test_v8_the_windows_app_picker_gets_the_named_app_just_once(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s._last_receipt = SimpleNamespace(ok=True, data={"steps": [{"op": "select"}, {"op": "key", "focus_readback": {
+        "role": "group", "name": "Select an app to open this .txt file"}}]}, payload={}, text="")
+    picker = {"controls": [{"ref": "u0e:001", "role": "listitem", "label": "Notepad"},
+                           {"ref": "u0e:002", "role": "listitem", "label": "Paint"},
+                           {"ref": "u0e:003", "role": "button", "label": "Always"},
+                           {"ref": "u0e:004", "role": "button", "label": "Just once"}]}
+    clicked: list[str] = []
+
+    async def call(name, args, skill=""):
+        return SimpleNamespace(ok=True, surface="uia-9", data=picker, payload={"data": picker}, text="")
+
+    async def act(*steps):
+        clicked.extend(st["ref"] for st in steps)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+    monkeypatch.setattr(s, "call", call)
+    monkeypatch.setattr(s, "act", act)
+    assert asyncio.run(s.pick_open_with("Notepad")) and clicked == ["u0e:001", "u0e:004"]  # never "Always"
+    clicked.clear()
+    picker["controls"] = [c for c in picker["controls"] if c["label"] != "Just once"]
+    assert not asyncio.run(s.pick_open_with("Notepad")) and clicked == []  # no "Just once": nothing is chosen
+    s._last_receipt = SimpleNamespace(ok=True, data={"steps": [{"op": "key", "focus_readback": {"name": "Text editor"}}]},
+                                      payload={}, text="")
+    assert not asyncio.run(s.pick_open_with("Notepad"))

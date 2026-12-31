@@ -3870,10 +3870,13 @@ class VoiceSession(SkillsSession):
         if not app and self.platform_key() == "macos":
             app = next((a for pat, a in MAC_VIEWERS if re.search(pat, named)), None)
         started = time.monotonic()
+        if app and self.platform_key() == "windows":
+            await self.pick_open_with(app)
         if app:
             # v8: the opened document usually comes to the front by itself; a look first, then the app's own list of
             # open documents (a read-only shell readback), and only then one raise of the app (an app the grounder
-            # can't observe waits out a 5 s timeout per open: three tries of two opens took 30 s or more)
+            # can't observe waits out a 5 s timeout per open: three tries of two opens took 30 s or more). Every
+            # stage only while the step is inside OPEN_ITEM_SECONDS
             stem = re.sub(r"\.\w{2,4}$", "", item)
             if await self.opened_item(item, tries=3):
                 rep.ok = rep.verified = True
@@ -3881,18 +3884,48 @@ class VoiceSession(SkillsSession):
                 return
             if await self.opened_by_shell(app, item, rep):
                 return
-            raised = await self.skill("open_app", {"app": app, "window": None}, retries=0)
-            if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3) \
-                    and time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
-                await self.skill("open_app", {"app": app, "window": stem}, retries=0)
+            if time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
+                raised = await self.skill("open_app", {"app": app, "window": None}, retries=0)
+                if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3) \
+                        and time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
+                    await self.skill("open_app", {"app": app, "window": stem}, retries=0)
         left = self.OPEN_ITEM_SECONDS - (time.monotonic() - started)
         if left > 0 and await self.opened_item(item, tries=max(2, min(8, int(left / 0.7)))):
             rep.ok = rep.verified = True
             rep.evidence = f"{item} is open"
-        elif app and await self.opened_by_shell(app, item, rep):
+        elif app and time.monotonic() - started < self.OPEN_ITEM_SECONDS and await self.opened_by_shell(app, item, rep):
             return
         else:
             rep.error = f"{item} did not open"
+
+    OPEN_WITH = re.compile(r"(?i)^(?:select an app to open this|how do you want to open (?:this|this file)|open with)\b")
+
+    async def pick_open_with(self, app: str) -> bool:
+        """v8, Windows: a file type with no default app opens Windows' app picker ("Select an app to open this .txt
+        file") instead of the file. The app the step names (the default for its type: Notepad for text) is picked by
+        its ref, then "Just once" by its ref: never "Always" (no default is changed). True when it was picked."""
+        r = self._last_receipt
+        data = r.data if r is not None and isinstance(r.data, dict) else {}
+        named = " ".join(str((st.get("focus_readback") or {}).get("name") or "") for st in data.get("steps") or []
+                         if isinstance(st, dict))
+        if not self.OPEN_WITH.search(named.strip()):
+            return False
+        try:
+            look = await self.call("snapshot", {}, skill="voice")
+        except MacroStop:
+            return False
+        es = [e for e in elements_of(look) if e.get("ref")] if look is not None and look.ok else []
+        pick = next((e for e in es if norm_label(elem_label(e)) == norm_label(app)), None)
+        once = next((e for e in es if norm_label(elem_label(e)) == "just once" and "button" in str(e.get("role") or "button")), None)
+        self.trace.write("voice_open_with", app=app, title=active_title(look)[:80] if look is not None else "",
+                         app_found=pick is not None, once_found=once is not None)
+        if pick is None or once is None:
+            return False
+        got = await self.act({"op": "click", "ref": pick["ref"]})
+        if got is None or not got.ok:
+            return False
+        await self.act({"op": "click", "ref": once["ref"]})
+        return True
 
     OPEN_ITEM_SECONDS = 14.0  # v8: a failed open_item gives up within this (after the open key)
     WIN_PROCESS = {"notepad": "notepad", "paint": "mspaint", "wordpad": "wordpad", "photos": "Microsoft.Photos",
