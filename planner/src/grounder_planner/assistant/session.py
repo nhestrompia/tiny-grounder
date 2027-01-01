@@ -363,7 +363,7 @@ def dismiss_label(label: str) -> int | None:
 def popup_dismiss_ref(front: Receipt | None, target: str) -> str | None:
     """The dismiss button of a small popup surface that holds the foreground in place of ``target`` (the window the
     input was for): another surface, not a terminal, a chat app, a browser window or an app's document window
-    ("notes.txt - Notepad"), with at most POPUP_MAX_CONTROLS controls. None when it isn't one."""
+    ("report.txt - Notepad"), with at most POPUP_MAX_CONTROLS controls. None when it isn't one."""
     if front is None or not getattr(front, "ok", False) or not front.surface or front.surface == target:
         return None
     data = front.data if isinstance(front.data, dict) else {}
@@ -1927,12 +1927,24 @@ class VoiceSession(SkillsSession):
     CONSENT = re.compile(r"(?i)^(?:reject all|reject the use of cookies|reject|decline(?: all)?|refuse all|i decline|"
                          r"only (?:allow )?(?:essential|necessary) cookies|necessary only|απόρριψη όλων)\b")
 
+    def decline_button(self, e: dict[str, Any]) -> bool:
+        """A consent dialog's decline button: a button whose label declines; v8, macOS: also a role-less navigation
+        match whose whole label is a decline ("Reject"), the way Safari's find lists Bing's consent buttons (never a
+        sentence that mentions 'Reject', never plain text)."""
+        label = elem_label(e).strip()
+        if not e.get("ref") or not self.CONSENT.match(label):
+            return False
+        if "button" in str(e.get("role") or ""):
+            return True
+        return (self.platform_key() == "macos" and not e.get("role") and str(e.get("type") or "") == "navigation"
+                and len(label.split()) <= 4 and not label.endswith((".", ",")))
+
     async def dismiss_consent(self, receipt: Receipt | None) -> Receipt | None:
         """A cookie/consent banner covers the page: decline it (the privacy-preserving choice), then refresh."""
         if receipt is None:
             return receipt
         for e in elements_of(receipt):
-            if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+            if self.decline_button(e):
                 return await self.decline(e)
         where = host_of(str(getattr(self, "last_address", "") or (getattr(self, "last_nav_args", None) or {}).get("address") or ""))
         if self.browsing and not self.consent_looked and not NO_CONSENT_HOST.search(where):
@@ -1944,7 +1956,7 @@ class VoiceSession(SkillsSession):
             except MacroStop:
                 return receipt
             for e in elements_of(found):
-                if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                if self.decline_button(e):
                     return await self.decline(e, via="find")
             # the dialog's own subtree: its buttons are past what find realized ("Before you continue to YouTube")
             box = next((e for e in elements_of(receipt) if e.get("ref") and CONSENT_TITLE.search(elem_label(e).strip())), None)
@@ -1954,7 +1966,7 @@ class VoiceSession(SkillsSession):
                 except MacroStop:
                     return receipt
                 for e in elements_of(inner) if inner is not None and inner.ok else []:
-                    if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                    if self.decline_button(e):
                         return await self.decline(e, via="root")
                 # the dialog's buttons are not in the tree at all (Safari): walk its controls with the keyboard (Safari's
                 # Tab skips buttons, Option-Tab reaches them) to the decline button, then press it
@@ -2318,7 +2330,7 @@ class VoiceSession(SkillsSession):
 
     def app_window_in_front(self) -> bool:
         """A desktop app's own window is in front, not the browser: a Windows title with its app's name after " - "
-        ("Downloads - File Explorer", "notes.txt - Notepad"); on macOS the front surface is another app's."""
+        ("Downloads - File Explorer", "report.txt - Notepad"); on macOS the front surface is another app's."""
         title = clean_title(self.front_title())
         if not title or is_browser_title(title):
             return False
@@ -4262,6 +4274,15 @@ class VoiceSession(SkillsSession):
                 rep.evidence = f"{item} is open"
                 return
             if await self.opened_by_shell(app, item, rep):
+                return
+            if self.platform_key() == "macos" and app.casefold() in self.MAC_PLAYERS:
+                # v8: a player (Music, TV) imports the file, then starts it: seconds on a slow Mac. Its now-playing
+                # track is polled (read-only); a player has no document window to raise by the file's name
+                while time.monotonic() - started < self.OPEN_ITEM_SECONDS - 1:
+                    await self.nap(0.8)
+                    if await self.opened_by_shell(app, item, rep):
+                        return
+                rep.error = f"{item} did not start playing in {app}"
                 return
             if time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
                 raised = await self.skill("open_app", {"app": app, "window": None}, retries=0)

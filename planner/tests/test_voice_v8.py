@@ -1040,3 +1040,50 @@ def test_v8_appearance_needs_a_mode_theme_or_appearance() -> None:
                "make textedit start new documents as plain text", "is it dark outside in oslo",
                "go light on the salt in this recipe"):
         assert not APPEARANCE_ASK.search(no), no
+
+
+def test_v8_a_player_is_polled_until_the_file_plays_and_never_raised_by_name(monkeypatch) -> None:
+    # m6-playfile-1 (Mac, dev trace): Music took longer than one now-playing look; the raise of a "doorbell recording"
+    # window (Music has none) then spent two 5.8 s open timeouts and the step's whole budget
+    s, calls = _open_item_session(monkeypatch, "macos", "")
+    playing = iter(["", "", "", "doorbell recording"])
+
+    async def shell_readback(script, what):
+        calls.append(("shell", what))
+        if what == "file opener":
+            return {"APP": "Music"}
+        return {"NAMES": next(playing, "doorbell recording")}
+    monkeypatch.setattr(s, "shell_readback", shell_readback)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open_item(vs.Step("open_item", {"item": "doorbell recording"}), rep))
+    assert rep.verified and "Music" in rep.evidence
+    assert not [c for c in calls if c[0] == "skill" and c[1] == "open_app"]  # never raised by window name
+    assert [c for c in calls if c == ("shell", "now playing")].__len__() == 4
+
+
+def test_v8_a_player_that_never_plays_gives_up_within_the_budget(monkeypatch) -> None:
+    s, calls = _open_item_session(monkeypatch, "macos", "")
+    monkeypatch.setattr(s, "OPEN_ITEM_SECONDS", 1.5)
+
+    async def shell_readback(script, what):
+        calls.append(("shell", what))
+        return {"APP": "Music"} if what == "file opener" else {"NAMES": ""}
+    monkeypatch.setattr(s, "shell_readback", shell_readback)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open_item(vs.Step("open_item", {"item": "doorbell recording"}), rep))
+    assert not rep.ok and "did not start playing in Music" in rep.error
+
+
+def test_v8_safari_lists_bings_consent_button_as_a_roleless_navigation_match() -> None:
+    # m8-convert-2 (Mac, dev trace): find('Reject') returned Bing's button as {"type": "navigation", "text": "Reject"}
+    # (macOS navigation matches carry no role); the decline needed role 'button', so the banner stayed over the page
+    s = make_session()
+    s.platform_key = lambda: "macos"
+    nav = {"type": "navigation", "text": "Reject", "label": "Reject", "ref": "ax-safari:r6:ax36"}
+    text = {"type": "control", "text": "Reject", "label": "Reject", "role": "text", "ref": "ax-safari:r6:ax37"}
+    sentence = {"type": "navigation", "label": "You can select 'Accept' to consent to these uses, 'Reject' to decline these uses",
+                "ref": "ax-safari:r6:ax38"}
+    assert s.decline_button(nav) and not s.decline_button(text) and not s.decline_button(sentence)
+    assert s.decline_button({"role": "button", "label": "Reject all", "ref": "u1"})
+    s.platform_key = lambda: "windows"
+    assert not s.decline_button(nav)  # Windows finds carry roles: a role-less match is not a button there
