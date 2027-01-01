@@ -231,6 +231,12 @@ BROWSER_SUFFIX = re.compile(r"(?i)(?:\s+[-–—]\s+(?:(?:personal|work|profile 
                             r"(?:mozilla )?firefox|safari))+\s*$")
 
 
+# a place on this computer a request names: a search there is the file browser's, never the web's
+DESKTOP_PLACE = re.compile(r"(?i)\b(?:in|on|from|under) (?:(?:my |the )?(?:downloads?|documents?|desktop)\b|"
+                           r"my (?:pictures|music|videos|home)\b|(?:my |the )?[\w-]+ folder\b)"
+                           r"|\bmy (?:files?|folders?|computer|pc|mac|documents|downloads)\b")
+
+
 def is_browser_title(title: str) -> bool:
     t = clean_title(title)
     return any(b in t for b in ("Microsoft Edge", "Safari", "Google Chrome", "Firefox")) or t.endswith(" - Edge")
@@ -698,12 +704,23 @@ def found_results(matches: list[dict[str, Any]], query: str, title: str, play: b
         out.append(m)
     if play:
         # v8: a video site's results also link chapter marks ("0:00 Introduction") and channels ("X - Topic", one
-        # channel's name under several results): never the video itself
+        # channel's name under several results): never the video itself. One label under two refs is often one
+        # result (its thumbnail and its title link, or two query words' finds): it is kept once, and dropped as a
+        # channel only when it is short and not video-like
         counts: dict[str, int] = {}
         for e in out:
             counts[norm_label(elem_label(e))] = counts.get(norm_label(elem_label(e)), 0) + 1
-        out = [e for e in out if not NOT_A_VIDEO.search(" ".join(elem_label(e).split()))
-               and counts[norm_label(elem_label(e))] < 2]
+        kept: list[dict[str, Any]] = []
+        labels: set[str] = set()
+        for e in out:
+            lab, key = " ".join(elem_label(e).split()), norm_label(elem_label(e))
+            if key in labels or NOT_A_VIDEO.search(lab):
+                continue
+            if counts[key] >= 2 and len(lab.split()) <= 4 and not VIDEO_LABEL.search(lab):
+                continue
+            labels.add(key)
+            kept.append(e)
+        out = kept
     videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
     return (videos[:1] + [e for e in out if e not in videos[:1]]) if play else ([e for e in out if e not in videos] or out)
 
@@ -787,6 +804,12 @@ def flat(text: str) -> str:
     return " ".join(JOINER.sub(r"\1 ", text or "").casefold().split())
 
 
+def folded(text: str) -> str:
+    """``flat`` with the accents dropped ("bibliothèque" ~ OCR's "bibliothéque" ~ "bibliotheque")."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", flat(text)) if not unicodedata.combining(c))
+
+
 def page_span(value: str, body: str) -> str:
     """``value`` as the page text spells it (its own words and joiners, a line wrap read as one space): the answer
     the finish rule finds verbatim in what was read. ``value`` unchanged when the page has no such span."""
@@ -837,31 +860,52 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
     return ""
 
 
-COUNT_NOUN_ASK = re.compile(r"(?i)\bhow many ((?:[a-z]+ ){0,2}?[a-z]+?)(?= (?:has|have|had|is|are|was|were|do|does|did|got|in|on|of|for)\b|$)"
-                            r"|\b([a-z]+) (?:count|total)\b|\bnumber of ([a-z]+)")
-COUNT_MODIFIERS = {"k", "m", "b", "thousand", "million", "billion", "total", "in", "on", "of", "and", "or", "the", "a",
-                   "as", "at", "by", "to", "for", "from", "per", "people", "times", "times", "more", "over", "plus",
-                   "is", "are", "was", "were", "has", "have", "so", "now", "today", "this", "that"}
+COUNT_NOUN_ASK = re.compile(r"(?i)\bhow many ((?:[a-z]+ ){0,3}[a-z]+)|\b([a-z]+) (?:count|total)\b|\bnumber of ([a-z]+)")
+IRREGULAR_PLURALS = frozenset(("people", "children", "men", "women", "feet", "teeth", "mice", "geese", "sheep", "fish",
+                               "deer", "staff", "police", "cattle"))
+# the counts a page shows next to each other (a repository's stars, forks and watchers; a channel's views and
+# subscribers): a number labelled by one of these is not a count of another. Any other word after a number is
+# unknown and never a mismatch ("14 million residents" for "how many people")
+PAGE_METRICS = frozenset(("repositories", "repos", "forks", "followers", "following", "watchers", "watching", "issues",
+                          "commits", "contributors", "stars", "stargazers", "views", "likes", "comments", "subscribers",
+                          "videos", "posts", "reviews", "ratings", "downloads", "releases", "branches", "tags",
+                          "packages", "projects", "tweets", "shares", "retweets", "votes", "answers", "questions"))
+METRIC_SYNONYMS = ({"stars", "stargazers"}, {"repositories", "repos"}, {"watchers", "watching"},
+                   {"shares", "retweets"})
+
+
+def asked_count_noun(request: str) -> str:
+    """The noun a count question asks about: the first plural after "how many" ("how many github stars" -> stars, "how
+    many people live in tokyo" -> people), else the word before "count"/"total" or after "number of"; "" when none."""
+    m = COUNT_NOUN_ASK.search(request or "")
+    if not m:
+        return ""
+    if m.group(1):
+        words = m.group(1).casefold().split()
+        plural = next((w for w in words if w in IRREGULAR_PLURALS or (len(w) > 3 and w.endswith("s")
+                                                                        and not w.endswith("ss"))), "")
+        return plural or words[0]
+    return (m.group(2) or m.group(3) or "").casefold()
 
 
 def counts_other_noun(request: str, value: str, body: str) -> str:
-    """v8: a count question's answer must not be a number that counts another noun on the page ("Vue has 124
-    repositories" for "how many github stars"): the plural word right after every bare occurrence of the value, when it
-    is neither the asked noun nor a modifier; "" otherwise (no asked noun, a value with words of its own, or any
-    occurrence that fits)."""
-    m = COUNT_NOUN_ASK.search(request or "")
+    """v8: a count question's answer must not be a number that counts another of the page's metrics ("Vue has 124
+    repositories" for "how many github stars"): the word right after every bare occurrence of the value, when it is a
+    known page metric other than the asked noun (or its synonym). "" otherwise: no asked noun, a value with words of
+    its own, an unknown or synonymous word ("14 million residents"), or any occurrence that fits."""
+    asked = asked_count_noun(request)
     v = (value or "").strip()
-    if not m or not re.fullmatch(r"[\d.,]+\s?[kKmMbB]?", v):
+    if not asked or not re.fullmatch(r"[\d.,]+\s?[kKmMbB]?", v):
         return ""
-    asked = (m.group(1) or m.group(2) or m.group(3) or "").split()[-1].casefold()
     stem = asked[:4]
+    same = next((g for g in METRIC_SYNONYMS if asked in g or asked + "s" in g), {asked, asked + "s"})
     others = []
     for hit in re.finditer(r"(?<![\w.,])" + re.escape(v) + r"(?![\w.,])((?:[ \t]+[A-Za-z]+){0,3})", body or ""):
         words = [w.casefold() for w in hit.group(1).split()]
-        if any(w.startswith(stem) for w in words):
+        if any(w.startswith(stem) or w in same for w in words):
             return ""
         nxt = words[0] if words else ""
-        if not nxt or nxt in COUNT_MODIFIERS or not nxt.endswith("s") or len(nxt) < 4:
+        if nxt not in PAGE_METRICS or nxt in same:
             return ""
         others.append(nxt)
     return others[0] if others else ""
@@ -2022,7 +2066,7 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_step", **asdict(rep))
         return rep
 
-    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent", "last_open_args")
+    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent", "last_open_args", "last_search_web")
 
     def spec_state(self) -> dict[str, Any]:
         """What a step records as evidence (the finish rule's facts, landings, answers): kept before a step runs
@@ -2261,12 +2305,27 @@ class VoiceSession(SkillsSession):
         return False
 
     def web_question(self, step: Step) -> bool:
-        """v8: the search is a web lookup: the request asks a question and its plan opens no app."""
+        """v8: the search is a web lookup: the request asks a question, its plan opens no app, folder or file, the
+        request names no place on the computer ("in downloads", "my documents"), and no app window other than the
+        browser is in front (a browser bubble like Edge's "Translate page from Russian?" is not an app window)."""
         from .split import is_question
         steps = [r.step for r in self.reports] + [step.record()]
-        opens_app = any(isinstance(st, dict) and st.get("type") in ("open", "go_to", "open_item", "open_folder")
-                        and (st.get("args") or {}).get("app") for st in steps)
-        return is_question(self.request) and not opens_app
+        desktop = any(isinstance(st, dict) and (st.get("type") in ("open_item", "open_folder", "find_file", "reveal")
+                                                or any((st.get("args") or {}).get(k) for k in ("app", "folder", "from")))
+                      for st in steps)
+        return is_question(self.request) and not desktop and not DESKTOP_PLACE.search(self.request) \
+            and not self.app_window_in_front()
+
+    def app_window_in_front(self) -> bool:
+        """A desktop app's own window is in front, not the browser: a Windows title with its app's name after " - "
+        ("Downloads - File Explorer", "notes.txt - Notepad"); on macOS the front surface is another app's."""
+        title = clean_title(self.front_title())
+        if not title or is_browser_title(title):
+            return False
+        if self.platform_key() == "macos":
+            surface = str(getattr(self._last_receipt, "surface", "") or "").casefold()
+            return surface.startswith("ax-") and "safari" not in surface
+        return bool(re.search(r" [-\u2013\u2014] [A-Z][\w.]*(?: [A-Z][\w.]*){0,3}$", title))
 
     async def to_browser(self) -> bool:
         self.browsing = True
@@ -2879,6 +2938,12 @@ class VoiceSession(SkillsSession):
         type the request asks for (the tree's text, then the window's OCR text); else done-unverified with what was found.
         An answer that only the title shows is not one."""
         kind = step.args.get("question") or ""
+        if step.args.get("web_only") and getattr(self, "last_search_web", None) is False:
+            # v8: the read the split adds after a question's web search; the search ran in a desktop app (a file
+            # browser's own search): no web page to read, the search's result is the answer
+            rep.ok, rep.path = True, "rule"
+            rep.evidence = "the search ran in the app in front; no web page to read"
+            return
         if kind == "translation" and await self.copied_translation(rep):
             return
         # macOS, v6: the landing's own snapshot (taken after the new page's title showed, nothing done since) is the
@@ -2947,7 +3012,8 @@ class VoiceSession(SkillsSession):
     async def copied_translation(self, rep: StepReport) -> bool:
         """v8: a translator page's own "Copy translation" button (clicked by ref), then the clipboard read back through
         the target's shell: the exact text, accents included (OCR drops or swaps them). Verified when the copy is not
-        empty and differs from the text that was translated. False (the usual read follows) without that button or a
+        empty, differs from the text that was translated and from what the clipboard held before the click (read, never
+        cleared), and the page shows it (its text, else its OCR text with the accents aside). False (the usual read follows) without that button or a
         shell. Side effect: the clipboard holds the translation (what the button is for)."""
         from urllib.parse import parse_qs, urlparse
 
@@ -2965,16 +3031,27 @@ class VoiceSession(SkillsSession):
         self.trace.write("voice_copy_translation", found=ref is not None)
         if ref is None:
             return False
+        script = win_clipboard() if self.platform_key() == "windows" else mac_clipboard()
+        # what the clipboard held before (read, never cleared: it is the user's): a copy that changes nothing is stale
+        before = clip_text(await self.shell_readback(script, "clipboard"))
         clicked = await self.act({"op": "click", "ref": ref})
         if clicked is None or not clicked.ok:
             return False
         await self.nap(0.3)
-        text = clip_text(await self.shell_readback(win_clipboard() if self.platform_key() == "windows" else mac_clipboard(),
-                                                   "clipboard"))
+        text = clip_text(await self.shell_readback(script, "clipboard"))
         source = " ".join(parse_qs(urlparse("https://" + re.sub(r"^https?://", "", str(nav.get("url") or ""))).query)
                           .get("text", [""])[0].split())
-        if not text or len(text) > 400 or (source and text.casefold() == source.casefold()):
-            self.trace.write("voice_copy_translation_rejected", empty=not text, same=bool(source) and text.casefold() == source.casefold())
+        why = ("empty" if not text else "too long" if len(text) > 400
+               else "the source text" if source and text.casefold() == source.casefold()
+               else "unchanged" if text == before else "")
+        if not why:
+            # the copy must be the page's own translation: in its text or (accents aside) its OCR text
+            page = main_text(await self.refresh(self.page_budget()))
+            if folded(text) not in folded(page) and "ocr" in getattr(self.client, "tools", {}):
+                page += "\n" + await self.ocr_text()
+            why = "" if folded(text) in folded(page) else "not on the page"
+        if why:
+            self.trace.write("voice_copy_translation_rejected", why=why)
             return False
         rep.path, rep.ok, rep.verified = "rule+clipboard", True, True
         rep.evidence = text
@@ -3207,16 +3284,28 @@ class VoiceSession(SkillsSession):
                     after = await self.call("snapshot", {"surface": surface}, skill="voice")
                 except MacroStop:
                     after = None
-                listed = [str(w.get("surface")) for w in window_list(after)] if after is not None and after.ok else []
-                # the server keeps a closed window's surface for a while: the fresh window list is the authority
-                if after is None or not after.ok or (after.surface and after.surface != surface) \
-                        or (listed and surface not in listed):
-                    gone = True
-                    break
-                if self.SAVE_PROMPT.search(after.text or ""):
+                # a save prompt first, wherever it shows (the window's snapshot, or the dialog returned as its own
+                # surface): while it waits the window is not gone
+                if after is not None and after.ok and self.SAVE_PROMPT.search(after.text or ""):
                     rep.error = f"{app} asks whether to save changes"
                     self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
                     return
+                listed = [str(w.get("surface")) for w in window_list(after)] if after is not None and after.ok else []
+                if not listed:
+                    # no window list in that receipt (the surface is gone, or another one answered): a fresh look
+                    try:
+                        look = await self.call("snapshot", {}, skill="voice")
+                    except MacroStop:
+                        look = None
+                    if look is not None and look.ok and self.SAVE_PROMPT.search(look.text or ""):
+                        rep.error = f"{app} asks whether to save changes"
+                        self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
+                        return
+                    listed = [str(w.get("surface")) for w in window_list(look)] if look is not None and look.ok else []
+                # the server keeps a closed window's surface for a while: only the fresh window list says it is gone
+                if listed and surface not in listed:
+                    gone = True
+                    break
             if not gone:
                 rep.error = f"{app} is still open"
                 return
@@ -3260,7 +3349,8 @@ class VoiceSession(SkillsSession):
             if not await self.to_browser():
                 rep.error = "no browser window for the web search"
                 return
-        if web_question or is_browser_title(self.front_title()) or self.platform == "web":
+        self.last_search_web = bool(web_question or is_browser_title(self.front_title()) or self.platform == "web")
+        if self.last_search_web:
             title = await self.navigate(step.args["query"])
             # v8: a query word in the title as a word, never a stop word inside another ("of" in "Profile")
             words = [w for w in re.findall(r"[\w']+", step.args["query"].casefold()) if w not in STOPWORDS][:2]
@@ -3742,12 +3832,23 @@ class VoiceSession(SkillsSession):
         """v8: the browser page's zoom, one step in or out (the browser's own Ctrl/Cmd + '=' or '-', by ref on the
         browser window); verified when the browser shows a zoom level other than 100%."""
         rep.path = "rule"
-        if not await self.to_browser():
-            rep.error = "no web page in front to zoom"
-            return
         out = step.args.get("direction") == "out"
         mod = "CTRL" if self.platform_key() == "windows" else "CMD"
         chord = f"{mod}+-" if out else (f"{mod}+=" if self.platform_key() == "windows" else f"{mod}+EQUALS")
+        if not step.args.get("page", True) and self.app_window_in_front():
+            # v8 review: a bare "zoom in" with an app's window in front (Preview, Photos, a text editor) is that app's
+            # own zoom, the same keys; never the browser brought forward. Its zoom level can't be read: unverified
+            app = clean_title(self.front_title())
+            if not await self.press(chord):
+                rep.error = f"the zoom keys were not taken by {app!r}"
+                return
+            rep.ok, rep.soft = True, True
+            rep.evidence = f"pressed {chord} in {app!r}; couldn't read its zoom level"
+            self.unverified.append(rep.evidence)
+            return
+        if not await self.to_browser():
+            rep.error = "no web page in front to zoom"
+            return
         before = self.front_title()
         if not await self.press(chord):
             rep.error = "the zoom keys were not taken"
@@ -3757,7 +3858,7 @@ class VoiceSession(SkillsSession):
             got = await self.call("find", {"text": "Zoom"}, skill="voice")
         except MacroStop:
             got = None
-        shown = next((m for m in (self.ZOOM_SHOWN.search(elem_label(e)) for e in elements_of(got) if got is not None)
+        shown = next((m for m in (self.ZOOM_SHOWN.search(elem_label(e)) for e in (elements_of(got) if got is not None and got.ok else []))
                       if m), None)
         rep.ok = True
         if shown is not None and shown.group(1) != "100":

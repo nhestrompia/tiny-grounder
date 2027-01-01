@@ -67,7 +67,7 @@ def parse_kv(out: str) -> dict[str, str]:
     """KEY=value pairs a builder's script printed (the last value of a key wins)."""
     got: dict[str, str] = {}
     for line in (out or "").splitlines():
-        whole = re.match(r"\s*(NAMES)=(.*)$", line)  # a list of names with spaces takes its whole line
+        whole = re.match(r"\s*(NAMES|CLIP64)=(.*)$", line)  # names with spaces, base64 with "=" padding: the whole line
         if whole:
             got[whole.group(1)] = whole.group(2).strip()
             continue

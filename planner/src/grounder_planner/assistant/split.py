@@ -626,7 +626,10 @@ WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put o
 PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
 
 
-APPEARANCE_ASK = re.compile(r"(?i)\b(?:dark|light|night)\s*(?:mode|theme|appearance)?\b|\bappearance\b|\btheme\b")
+# v8 review: "dark/light/night mode", a theme, the appearance or "go dark"; never a bare "night" or "light" ("good
+# night in italian", "a light roast", "go light on the salt")
+APPEARANCE_ASK = re.compile(r"(?i)\b(?:dark|light|night)[\s-]*(?:mode|theme|appearance)\b|\bappearance\b|\bthemes?\b"
+                            r"|\bgo (?:dark|light)\b(?! on\b)")
 
 
 # v8: "check the github star count for X", "look up the population of Y": a lookup that asks for a value
@@ -650,10 +653,11 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
     answer back (a landing on the page is not an answer)."""
     intent = _last_web_intent(steps)
     if not intent:
-        if steps and steps[-1].type == "search" and is_question(request):
-            # v8: a web search for a question ends with its answer read back, as an opened search does
-            return value_read(list(steps) + [Step("read", {"question": read_kind("search", request), "intent": "search"},
-                                                  source="split")], request)
+        if steps and steps[-1].type == "search" and is_question(request) and web_search_plan(steps, request):
+            # v8: a web search for a question ends with its answer read back, as an opened search does. Only a web
+            # search: the executor drops the read when the search ran in a desktop app (web_only)
+            return value_read(list(steps) + [Step("read", {"question": read_kind("search", request), "intent": "search",
+                                                           "web_only": True}, source="split")], request)
         return steps
     out = list(steps)
     if intent in ("video", "music") and WATCH.search(request or "") \
@@ -666,6 +670,16 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
             and not any(s.type == "read" for s in out):
         out.append(Step("read", {"question": read_kind(intent, request), "intent": intent}, source="split"))
     return value_read(out, request)
+
+
+def web_search_plan(steps: list[Step], request: str) -> bool:
+    """v8: a plan whose search is the web's: no app, folder or file step in it, and the request names no place on the
+    computer ("where's my report in downloads?" searches the folder)."""
+    from .session import DESKTOP_PLACE
+    if DESKTOP_PLACE.search(request or ""):
+        return False
+    return not any(s.type in ("open_item", "open_folder", "find_file") or any(s.args.get(k) for k in ("app", "folder", "from"))
+                   for s in steps)
 
 
 def value_read(steps: list[Step], request: str) -> list[Step]:

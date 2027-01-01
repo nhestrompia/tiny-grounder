@@ -1185,6 +1185,9 @@ ZOOM_TAIL = re.compile(r"(?i)^(?:[,.;!]?\s*(?:a\s+(?:little|bit|touch)(?:\s+bit)
                        r"(?:,|and)?\s*it'?s\s+(?:too\s+)?(?:small|tiny|big|huge)))*\s*[.!]?$")
 
 
+ZOOM_PAGE = re.compile(r"(?i)\b(?:page|website|site|web ?page|tab|browser|edge|safari|chrome)\b")
+
+
 def zoom_request(text: str) -> dict[str, Any] | None:
     """v8: the whole request is the browser page's zoom ("make this page bigger, I can't read it", "zoom out a little
     on this website"): {"direction": "in"|"out"}; anything more in the request is not a zoom alone (None)."""
@@ -1192,7 +1195,9 @@ def zoom_request(text: str) -> dict[str, Any] | None:
     for direction, pat in (("in", ZOOM_IN), ("out", ZOOM_OUT)):
         m = pat.match(t)
         if m and ZOOM_TAIL.match(t[m.end():]):
-            return {"direction": direction}
+            # v8 review: "page": the request names a web page, a site, a tab or the browser. A bare "zoom in" is the
+            # browser's only when the browser is in front (Preview's or Photos' own zoom otherwise: do_zoom)
+            return {"direction": direction, "page": bool(ZOOM_PAGE.search(t))}
     return None
 
 

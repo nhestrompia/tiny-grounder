@@ -556,9 +556,9 @@ def test_v8_the_docs_for_x_on_a_reference_site_opens_the_first_result() -> None:
 
 def test_v8_zoom_requests() -> None:
     from grounder_planner.assistant.steps import compile_request, zoom_request
-    assert zoom_request("make this page bigger, I can't read it") == {"direction": "in"}
-    assert zoom_request("zoom out a little on this website") == {"direction": "out"}
-    assert zoom_request("make the text smaller please") == {"direction": "out"}
+    assert zoom_request("make this page bigger, I can't read it") == {"direction": "in", "page": True}
+    assert zoom_request("zoom out a little on this website") == {"direction": "out", "page": True}
+    assert zoom_request("make the text smaller please") == {"direction": "out", "page": False}
     assert zoom_request("zoom into the map of paris") is None
     assert zoom_request("make this page bigger and email it to sam") is None
     steps, path = compile_request("zoom in a bit", "windows")
@@ -732,7 +732,9 @@ def test_v8_a_question_search_goes_to_the_browser_when_a_bubble_is_in_front(monk
     assert not s2.web_question(vs.Step("search", {"query": "budget"}))
 
 
-def _copy_session(monkeypatch, clip: str):
+def _copy_session(monkeypatch, clip: str, before: str = "", page: str | None = None):
+    """A translator page with a Copy translation button; the target shell prints the clipboard as the real builder does
+    (CLIP64=<base64>), parsed by the real shell_readback -> readback -> parse_kv path."""
     import base64
     s = make_session()
     s.platform_key = lambda: "windows"
@@ -740,6 +742,13 @@ def _copy_session(monkeypatch, clip: str):
     s.last_nav_args = None
     s.last_open_args = {"url": "translate.google.com/?sl=auto&tl=fr&text=library&op=translate", "intent": "translate"}
     acts: list[Any] = []
+    clips = [before, clip]
+
+    class Shell:
+        async def run(self, script):
+            assert "Get-Clipboard" in script and "Set-Clipboard" not in script
+            text = clips.pop(0) if clips else clip
+            return 0, "CLIP64=" + base64.b64encode(text.encode()).decode() + "\r\n"
 
     async def call(tool, args, skill=""):
         assert tool == "find"
@@ -750,16 +759,13 @@ def _copy_session(monkeypatch, clip: str):
         acts.append(steps)
         return SimpleNamespace(ok=True, data={}, payload={}, text="")
 
-    async def shell_readback(script, what):
-        assert "Get-Clipboard" in script and what == "clipboard"
-        return {"CLIP64": base64.b64encode(clip.encode()).decode()}
-
-    async def fast(_):
+    async def fast(*a, **k):
         return None
-    for k, v in dict(call=call, act=act, shell_readback=shell_readback, nap=fast).items():
+    for k, v in dict(call=call, act=act, nap=fast, refresh=fast).items():
         monkeypatch.setattr(s, k, v)
-    monkeypatch.setattr(s, "target_shell", lambda: object())
+    monkeypatch.setattr(s, "target_shell", lambda: Shell())
     monkeypatch.setattr(vs, "elements_of", lambda r: r.data["matches"] if r is not None else [])
+    monkeypatch.setattr(vs, "main_text", lambda r: f"English\nlibrary\nFrench\n{clip if page is None else page}")
     return s, acts
 
 
@@ -772,6 +778,48 @@ def test_v8_a_translation_is_copied_with_the_pages_button_accents_kept(monkeypat
     assert not asyncio.run(s2.copied_translation(vs.StepReport({})))
     from grounder_planner.assistant import shell as vsh
     assert "Set-Clipboard" not in vsh.win_clipboard() and "pbcopy" not in vsh.mac_clipboard()
+
+
+def test_v8_the_clipboard_readback_parses_base64_with_padding() -> None:
+    # review #1: parse_kv took only [A-Z_]{2,} keys, so CLIP64 never parsed and clip_text was always ""
+    import base64
+    from grounder_planner.assistant import shell as vsh
+    out = "CLIP64=" + base64.b64encode("bibliothèque".encode()).decode()  # 'YmlibGlvdGjDqHF1ZQ==': padded
+    assert out.endswith("==")
+    got = vsh.readback(out + "\r\n")
+    assert set(got) == {"CLIP64"} and vsh.clip_text(got) == "bibliothèque"
+    assert vsh.clip_text(vsh.readback("CLIP64=")) == ""
+    assert vsh.readback("VOL=40 MUTED=false")["VOL"] == 40  # the other keys still parse
+
+
+def test_v8_a_stale_or_off_page_clipboard_is_not_the_translation(monkeypatch) -> None:
+    # review #3: the clipboard already held the text (the click copied nothing new): rejected
+    s, _ = _copy_session(monkeypatch, "bibliothèque", before="bibliothèque")
+    assert not asyncio.run(s.copied_translation(vs.StepReport({})))
+    # a changed clipboard that the page does not show (another app's copy landed): rejected
+    s2, _ = _copy_session(monkeypatch, "meeting at 3pm", before="", page="bibliothèque")
+    assert not asyncio.run(s2.copied_translation(vs.StepReport({})))
+    # the page's OCR text drops the accent: the copy still matches it, accents aside
+    s3, _ = _copy_session(monkeypatch, "bibliothèque", before="old text", page="bibliotheque")
+    rep = vs.StepReport({})
+    assert asyncio.run(s3.copied_translation(rep)) and rep.evidence == "bibliothèque"
+
+
+def test_v8_zoom_without_a_find_receipt_does_not_raise(monkeypatch) -> None:
+    # review #2: elements_of(None) ran before the None guard
+    s = make_session()
+    s.platform_key = lambda: "windows"
+
+    async def yes(*a, **k):
+        return True
+
+    async def none(*a, **k):
+        return None
+    for k, v in dict(to_browser=yes, press=yes, nap=none, call=none).items():
+        monkeypatch.setattr(s, k, v)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_zoom(vs.Step("zoom", {"direction": "in"}), rep))
+    assert rep.ok and not rep.verified and "pressed CTRL+=" in rep.evidence
 
 
 def test_v8_a_price_open_reads_the_quote_from_its_casefolded_expect() -> None:
@@ -801,7 +849,22 @@ def test_v8_a_count_of_another_noun_is_not_the_answer() -> None:
                                 "Star 110k\n110k stars") == ""
     assert vs.counts_other_noun("how many people live in tokyo", "14 million", "14 million people") == ""
     assert vs.counts_other_noun("how many moons does jupiter have", "95", "Jupiter has 95 known moons") == ""
-    assert vs.counts_other_noun("how many moons does jupiter have", "95", "95 missions visited") == "missions"
+    assert vs.counts_other_noun("how many moons does jupiter have", "95", "95 missions visited") == ""  # unknown: allowed
+
+
+def test_v8_a_count_question_takes_its_first_noun_and_allows_synonyms() -> None:
+    # review #7: "how many people live in tokyo" took 'live' as the noun, and a synonym refused a correct count
+    assert vs.asked_count_noun("how many people live in tokyo") == "people"
+    assert vs.asked_count_noun("roughly how many github stars has the vue framework got") == "stars"
+    assert vs.asked_count_noun("check the github star count for the rust language repository") == "star"
+    for noun in ("residents", "inhabitants", "members", "people"):
+        assert vs.counts_other_noun("how many people live in tokyo", "14,094,034", f"Tokyo\n14,094,034 {noun}") == ""
+    assert vs.answer_problem("how many people live in tokyo", "14,094,034", "Population 14,094,034 residents (2023)",
+                             "Tokyo - Wikipedia") == ""
+    # the metric mix-up is still refused
+    assert vs.counts_other_noun("how many github stars does vue have", "124", "Vue has 124 repositories") == "repositories"
+    assert vs.counts_other_noun("how many stars does the rust repo have", "12.9k", "12.9k forks\n98k stars") == "forks"
+    assert vs.counts_other_noun("how many stars does the rust repo have", "98k", "98k stargazers") == ""
     assert vs.counts_other_noun("what's the weather", "124", "124 repositories") == ""
 
 
@@ -829,3 +892,151 @@ def test_v8_a_translation_read_only_from_the_screen_says_so(monkeypatch) -> None
     rep2 = vs.StepReport({})
     asyncio.run(s2.do_read(vs.Step("read", {"question": "translation"}), rep2))
     assert s2.answer == "bibliothèque"
+
+
+def test_v8_a_question_about_a_folder_is_a_desktop_search(monkeypatch) -> None:
+    # review #4: "where's my report in downloads?" searched Bing; a folder step, a place on the computer or an app
+    # window in front is a desktop search
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.request = "where's my report in downloads?"
+    monkeypatch.setattr(s, "front_title", lambda: "Downloads - File Explorer")
+    assert not s.web_question(vs.Step("search", {"query": "report"}))
+    s.request = "where is the quarterly report"
+    assert not s.web_question(vs.Step("search", {"query": "quarterly report"}))  # File Explorer is in front
+    monkeypatch.setattr(s, "front_title", lambda: "Translate page from Russian?")  # a bubble: still the web
+    assert s.web_question(vs.Step("search", {"query": "quarterly report"}))
+    s.reports.append(SimpleNamespace(step={"type": "open_folder", "args": {"folder": "Downloads"}}))
+    assert not s.web_question(vs.Step("search", {"query": "quarterly report"}))
+    assert vs.DESKTOP_PLACE.search("where's my report in downloads?")
+    assert not vs.DESKTOP_PLACE.search("what's the best selling album in the music industry")
+    assert not vs.DESKTOP_PLACE.search("how do I wish someone good night in italian")
+
+
+def test_v8_do_search_types_a_folder_question_into_the_file_browser(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.request = "where's my report in downloads?"
+    monkeypatch.setattr(s, "front_title", lambda: "Downloads - File Explorer")
+    went: list[Any] = []
+
+    async def to_browser():
+        went.append("browser")
+        return True
+
+    async def resolve_or_pick(rep, step, skill, args, *a):
+        went.append((skill, args["text"]))
+    monkeypatch.setattr(s, "to_browser", to_browser)
+    monkeypatch.setattr(s, "resolve_or_pick", resolve_or_pick)
+    asyncio.run(s.do_search(vs.Step("search", {"query": "report"}), vs.StepReport({})))
+    assert went == [("type_into", "report")]
+
+
+def test_v8_only_a_web_search_gets_a_read_after_it(monkeypatch) -> None:
+    # review #5: complete_web added a web read after any question's search
+    from grounder_planner.assistant import split as sp
+    web = sp.complete_web([vs.Step("search", {"query": "tallest building in europe"})], "what's the tallest building in europe")
+    assert [s.type for s in web] == ["search", "read"] and web[-1].args.get("web_only")
+    folder = sp.complete_web([vs.Step("search", {"query": "report"})], "where's my report in downloads?")
+    assert [s.type for s in folder] == ["search"]
+    in_app = sp.complete_web([vs.Step("open", {"app": "Notes"}), vs.Step("search", {"query": "groceries"})],
+                             "what did I write about groceries")
+    assert [s.type for s in in_app] == ["open", "search"]
+    # at run time: the search ran in the app in front (not the browser): the added read reads nothing
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.last_search_web = False
+
+    async def boom(*a, **k):
+        raise AssertionError("no web read after a desktop search")
+    monkeypatch.setattr(s, "rewalk", boom)
+    monkeypatch.setattr(s, "refresh", boom)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_read(vs.Step("read", {"question": "question", "intent": "search", "web_only": True}), rep))
+    assert rep.ok and not rep.error and not s.unverified
+
+
+def test_v8_a_video_found_twice_is_kept_once_not_dropped_as_a_channel() -> None:
+    # review #6: a thumbnail and a title link (or two query words' finds) carry one label under two refs: that was
+    # taken for a channel and the real first video was dropped
+    title = "Crackling Fireplace 10 Hours of Cozy Fire Sounds"
+    matches = [{"ref": "r1", "type": "navigation", "label": title},
+               {"ref": "r2", "type": "navigation", "label": "Relaxing Fireplace"},
+               {"ref": "r3", "type": "navigation", "label": title},
+               {"ref": "r4", "type": "navigation", "label": "Relaxing Fireplace"},
+               {"ref": "r5", "type": "navigation", "label": "Fireplace with crackling sounds 4K 3 hours"}]
+    got = [e["ref"] for e in vs.found_results(matches, "crackling fireplace", "crackling fireplace - YouTube", True)]
+    # the first video kept (once, r3 is its second link); the short repeated name, not video-like, is the channel
+    assert got == ["r1", "r5"]
+
+
+def test_v8_a_bare_zoom_with_an_app_in_front_zooms_that_app(monkeypatch) -> None:
+    # review #8: "zoom in" compiled as browser zoom and brought Edge to the front over Photos
+    from grounder_planner.assistant.steps import compile_request
+    got = compile_request("zoom in", "windows")
+    assert got is not None and got[0][0].args == {"direction": "in", "page": False}
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    monkeypatch.setattr(s, "front_title", lambda: "IMG_0042.jpg - Photos")
+    pressed: list[str] = []
+
+    async def no_browser():
+        raise AssertionError("the browser was brought forward")
+
+    async def press(chord, row=None):
+        pressed.append(chord)
+        return True
+    monkeypatch.setattr(s, "to_browser", no_browser)
+    monkeypatch.setattr(s, "press", press)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_zoom(got[0][0], rep))
+    assert pressed == ["CTRL+="] and rep.ok and rep.soft and not rep.verified and "Photos" in rep.evidence
+    # a page named: the browser's zoom, whatever is in front
+    assert compile_request("zoom in on this page", "windows")[0][0].args["page"] is True
+
+
+class DialogWin(FakeWin):
+    """Alt+F4 leaves the window open behind a save dialog that the server returns as its own surface (uia-99)."""
+
+    async def call(self, tool, args, skill=""):
+        if tool == "snapshot" and args.get("surface") == "uia-10" and any(t == "act" for t, _ in self.log):
+            self.log.append((tool, args))
+            data = {"surface": {"id": "uia-99", "title": "Notepad"},
+                    "windows": self.listing() + [{"surface": "uia-99", "title": "Notepad"}],
+                    "controls": [{"ref": "uia-99:save", "role": "button", "label": "Save"}]}
+            return SimpleNamespace(ok=True, surface="uia-99", kind="snapshot", data=data, payload={"data": data},
+                                   text=self.dialog_text, error_code="")
+        if tool == "act":
+            self.log.append((tool, args))  # the window stays: its save dialog holds it
+            return SimpleNamespace(ok=True, surface="uia-10", kind="act", data={"steps": [{"status": "settled"}]},
+                                   payload={}, text="", error_code="")
+        return await super().call(tool, args, skill)
+
+
+def test_v8_quit_is_not_verified_while_a_save_dialog_surface_waits(monkeypatch) -> None:
+    # review #9: the save dialog came back as its own surface, and the window counted as gone
+    win = DialogWin({"uia-10": "draft.txt - Notepad"})
+    win.dialog_text = "Do you want to save changes to draft.txt?"
+    s = _quit_session(monkeypatch, win)
+    rep = vs.StepReport({})
+    asyncio.run(s.quit_windows("Notepad", win.receipt("uia-10", "open"), rep))
+    assert not rep.verified and "save" in rep.error and "unsaved" in s.ask
+    # another surface answered but the window is still listed: never "gone"
+    win2 = DialogWin({"uia-10": "draft.txt - Notepad"})
+    win2.dialog_text = ""
+    s2 = _quit_session(monkeypatch, win2)
+    rep2 = vs.StepReport({})
+    asyncio.run(s2.quit_windows("Notepad", win2.receipt("uia-10", "open"), rep2))
+    assert not rep2.verified and "still open" in rep2.error
+
+
+def test_v8_appearance_needs_a_mode_theme_or_appearance() -> None:
+    # review #10: a bare light/dark/night matched ("good night in italian", "light roast")
+    from grounder_planner.assistant.split import APPEARANCE_ASK
+    for ok in ("turn on dark mode", "switch to light mode", "use the dark theme", "change the appearance to dark",
+               "turn night mode on", "enable dark-mode", "go dark"):
+        assert APPEARANCE_ASK.search(ok), ok
+    for no in ("how do I wish someone good night in italian", "find a light roast coffee near me",
+               "make textedit start new documents as plain text", "is it dark outside in oslo",
+               "go light on the salt in this recipe"):
+        assert not APPEARANCE_ASK.search(no), no
