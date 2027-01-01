@@ -96,7 +96,11 @@ class Report:
         return ok
 
     def write(self) -> None:
+        """Append this step's rows; several steps (processes) build one report."""
         OUT.mkdir(parents=True, exist_ok=True)
-        lines = [f"# {self.kind} real-window check", ""]
+        path = OUT / f"{self.kind}-report.md"
+        lines = [] if path.exists() else [f"# {self.kind} real-window check", ""]
         lines += [f"- [{'x' if ok else ' '}] {n}{(': ' + d) if d else ''}" for n, ok, d in self.rows]
-        (OUT / f"{self.kind}-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        self.rows = []

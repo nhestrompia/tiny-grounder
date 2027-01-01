@@ -35,8 +35,8 @@ const ALIGN: Record<AppSettings["panel_position"], Align> = {
 };
 let src: Source;
 let lastBodyKey = "";
-let lastMode = "";
 let lastRect = "";
+let lastBusy = false;
 let dismissedErrorAt = -1;
 
 function bodyHtml(s: IslandState): string {
@@ -117,9 +117,12 @@ function render(state: IslandState): void {
   const lv = s.levels.slice(LEVEL_SAMPLES - WAVE_BARS);
   for (let i = 0; i < WAVE_BARS; i++) bars[i].style.transform = `scaleY(${(0.12 + Math.min(1, lv[i] * 1.4) * 0.88).toFixed(3)})`;
 
-  if (mode !== lastMode) {
-    lastMode = mode;
-    void invoke("set_panel_busy", { busy: isBusy(s) }).catch(() => {});
+  // Esc Esc is grabbed globally only while a task runs; tell the shell whenever that flips (not on mode changes:
+  // the island is already expanded while hearing, before the task is busy).
+  const busy = isBusy(s);
+  if (busy !== lastBusy) {
+    lastBusy = busy;
+    void invoke("set_panel_busy", { busy }).catch(() => {});
   }
   sizeIsland(mode);
 }

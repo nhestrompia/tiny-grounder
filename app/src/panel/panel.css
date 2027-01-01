@@ -138,6 +138,7 @@ body.preview {
 }
 .island[data-mode="expanded"] .label {
   display: block;
+  margin-right: auto;
 }
 .label .sub {
   font-weight: 450;

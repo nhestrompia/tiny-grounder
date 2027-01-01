@@ -134,6 +134,22 @@ await check("webkit live flow: answer by click, result holds then collapses", as
   await ctx.close();
 });
 
+await check("the panel grabs Esc only while a task is busy (set_panel_busy)", async () => {
+  const { ctx, page } = await newPage(browsers.webkit);
+  await page.goto(`${origin}/panel.html?mock=1&speed=4`);
+  await page.waitForFunction(() => window.__island?.get().phase === "idle");
+  await page.evaluate(() => window.__island.send({ type: "listen", on: true }));
+  await page.waitForFunction(() => window.__island.get().phase === "hearing");
+  const busyCalls = () => page.evaluate(() => (window.__invokes || []).filter((c) => c.cmd === "set_panel_busy").map((c) => c.args.busy));
+  assert.deepEqual(await busyCalls(), [], "not busy while hearing");
+  await page.waitForFunction(() => window.__island.get().phase === "acting");
+  await page.waitForFunction(() => (window.__invokes || []).some((c) => c.cmd === "set_panel_busy" && c.args.busy));
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.waitForFunction(() => window.__island.get().phase === "listening");
+  assert.deepEqual(await busyCalls(), [true, false]);
+  await ctx.close();
+});
+
 await check("webkit Stop ends the task", async () => {
   const { ctx, page } = await newPage(browsers.webkit);
   await page.goto(`${origin}/panel.html?mock=1&speed=2`);

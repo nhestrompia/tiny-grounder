@@ -56,6 +56,9 @@ function loadBrowserSettings(): AppSettings {
 }
 
 async function browserInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  // Recorded for the browser tests (e2e/run.mjs), which check what the panel asks the native shell to do.
+  const w = window as unknown as { __invokes?: Array<{ cmd: string; args?: Record<string, unknown> }> };
+  (w.__invokes ??= []).push({ cmd, args });
   switch (cmd) {
     case "get_app_settings":
       return loadBrowserSettings() as T;
