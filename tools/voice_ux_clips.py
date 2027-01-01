@@ -11,6 +11,10 @@ Sets (each a folder with WAVs and manifest.json; times are seconds in the clip):
   it is addressed to the agent (some sentences use command verbs in passing, as people do on air).
 * ``interrupt``: 34 interrupt phrasings across stop / correction / hold / addition / other (not for the agent).
 
+``--heldout`` (default out runs/voice-ux/clips-heldout): the same sentences by three voices never used while tuning
+(``HELDOUT_VOICES``), at three rates, over louder noise (-46 / -40 dBFS pink plus a 50 Hz hum), another seed; the
+background set is the spaced one only (with the held-out voices, -36 dBFS noise).
+
 Requests are written for this test from general knowledge (apps, settings, sites people name every day), not taken
 from any benchmark. The voices are the system's English voices; the noise is generated (seeded).
 """
@@ -28,6 +32,9 @@ REPO = Path(__file__).resolve().parents[1]
 RATE = 16000
 VOICES = ["Samantha", "Daniel", "Karen", "Moira", "Fred", "Kathy", "Ralph", "Eddy (English (US))",
           "Flo (English (US))", "Reed (English (US))", "Tessa", "Rishi"]
+# held out (``--heldout``): voices never used while tuning, at other rates, over louder noise with a hum
+HELDOUT_VOICES = ["Shelley (English (UK))", "Rocko (English (US))", "Tara (English (India))"]
+HELDOUT_RATES = [None, 160, 215]
 
 COMPLETE = [
     "Open Safari and go to the news.", "What's the weather in Lisbon?", "Make a note that says buy fresh bread.",
@@ -190,25 +197,44 @@ def sil(seconds: float):
     return np.zeros(int(seconds * RATE), dtype=np.float32)
 
 
-def room(x, rng, level: float = -55.0):
-    return x + at_db(pink(len(x), rng), level)
-
-
-def make(out: Path, only: str = "") -> dict[str, int]:
+def room(x, rng, level: float = -55.0, hum: float = 0.0):
     import numpy as np
 
-    rng = np.random.default_rng(7)
-    pick = random.Random(7)
+    y = x + at_db(pink(len(x), rng), level)
+    if hum:
+        t = np.arange(len(x)) / RATE
+        y = y + (hum * np.sin(2 * np.pi * 50 * t) + hum / 2 * np.sin(2 * np.pi * 100 * t)).astype(np.float32)
+    return y
+
+
+def make(out: Path, only: str = "", heldout: bool = False) -> dict[str, int]:
+    import numpy as np
+
+    global VOICES
+    rng = np.random.default_rng(11 if heldout else 7)
+    pick = random.Random(11 if heldout else 7)
     counts = {}
+    rates: list[int | None] = [None]
+    noisy = room
+    if heldout:
+        VOICES, rates = list(HELDOUT_VOICES), list(HELDOUT_RATES)
+        n = [0]
+
+        def noisy(x, rng):  # louder noise than the tuned sets (-55 dBFS), alternating -46 / -40 dBFS, plus a hum
+            n[0] += 1
+            return room(x, rng, level=(-46.0, -40.0)[n[0] % 2], hum=0.003)
+
+    def speak(text: str, i: int):
+        return say(text, VOICES[i % len(VOICES)], rate_wpm=rates[(i // len(VOICES)) % len(rates)])
     # complete sentences
     d = out / "complete"
     d.mkdir(parents=True, exist_ok=True)
     man = []
     for i, text in enumerate(COMPLETE):
         voice = VOICES[i % len(VOICES)]
-        sp = say(text, voice)
+        sp = speak(text, i)
         x = np.concatenate([sil(0.8), sp, sil(2.5)])
-        write(d / f"c{i:02d}.wav", room(x, rng))
+        write(d / f"c{i:02d}.wav", noisy(x, rng))
         man.append({"file": f"c{i:02d}.wav", "text": text, "voice": voice, "speech_start": 0.8,
                     "speech_end": round(0.8 + len(sp) / RATE, 3)})
     (d / "manifest.json").write_text(json.dumps(man, indent=1))
@@ -219,11 +245,12 @@ def make(out: Path, only: str = "") -> dict[str, int]:
     man = []
     for i, (a, b) in enumerate(PAUSE):
         voice = VOICES[(i * 5) % len(VOICES)]
-        pa, pb = say(a, voice), say(b, voice)
+        r = rates[i % len(rates)]
+        pa, pb = say(a, voice, rate_wpm=r), say(b, voice, rate_wpm=r)
         gap = round(pick.uniform(0.6, 1.2), 2)
         parts, desc = [sil(0.8), pa], f"{a} ... {b}"
         if i % 2:  # half of them think aloud: "um" in the middle, each silence 0.6-1.2 s
-            um = say("um", voice)
+            um = say("um", voice, rate_wpm=r)
             gap2 = round(pick.uniform(0.6, 1.2), 2)
             parts += [sil(gap), um, sil(gap2)]
             desc = f"{a} ... um ... {b}"
@@ -234,17 +261,17 @@ def make(out: Path, only: str = "") -> dict[str, int]:
         resume = sum(len(p) for p in parts) / RATE
         parts += [pb, sil(2.5)]
         x = np.concatenate(parts)
-        write(d / f"p{i:02d}.wav", room(x, rng))
+        write(d / f"p{i:02d}.wav", noisy(x, rng))
         man.append({"file": f"p{i:02d}.wav", "text": desc, "voice": voice, "gaps": gaps, "first_end": round(0.8 + len(pa) / RATE, 3),
                     "resume_t": round(resume, 3), "speech_end": round(resume + len(pb) / RATE, 3)})
     (d / "manifest.json").write_text(json.dumps(man, indent=1))
     counts["pause"] = len(man)
-    # background: 10 minutes of talk over noise
+    # background: 10 minutes of talk over noise (held out: only the spaced version below)
     d = out / "background"
     d.mkdir(parents=True, exist_ok=True)
     segs, total, k = [sil(1.0)], 1.0, 0
     order = list(range(len(BACKGROUND)))
-    while total < 600.0:
+    while total < 600.0 and not heldout:
         if k % len(order) == 0:
             pick.shuffle(order)
         text = BACKGROUND[order[k % len(order)]]
@@ -254,13 +281,16 @@ def make(out: Path, only: str = "") -> dict[str, int]:
         segs += [sp * pick.uniform(0.5, 1.0), gap]
         total += (len(sp) + len(gap)) / RATE
         k += 1
-    x = np.concatenate(segs)[: 600 * RATE]
+    x = np.concatenate(segs)[: 600 * RATE] if not heldout else sil(1.0)
     t = np.arange(len(x)) / RATE
     hum = 0.004 * np.sin(2 * np.pi * 60 * t) + 0.002 * np.sin(2 * np.pi * 120 * t)
     x = x + at_db(pink(len(x), rng), -38.0) + hum.astype(np.float32)
-    write(d / "bg10min.wav", x)
-    (d / "manifest.json").write_text(json.dumps([{"file": "bg10min.wav", "seconds": len(x) / RATE, "sentences": k}], indent=1))
-    counts["background_sentences"] = k
+    if not heldout:
+        write(d / "bg10min.wav", x)
+        (d / "manifest.json").write_text(json.dumps([{"file": "bg10min.wav", "seconds": len(x) / RATE, "sentences": k}], indent=1))
+        counts["background_sentences"] = k
+    else:
+        d.rmdir()
     # the same talk with 2.4-3.0 s between sentences: every sentence is its own turn (a harder test of the filter)
     if not (out / "background_spaced" / "bg10min_spaced.wav").exists() or "--all" in sys.argv:
         segs, total, k = [sil(1.0)], 1.0, 0
@@ -269,14 +299,14 @@ def make(out: Path, only: str = "") -> dict[str, int]:
                 pick.shuffle(order)
             text = BACKGROUND[order[k % len(order)]]
             voice = VOICES[pick.randrange(len(VOICES))]
-            sp = say(text, voice, rate_wpm=pick.choice([None, 170, 200, 220]))
+            sp = say(text, voice, rate_wpm=pick.choice([None, 170, 200, 220] if not heldout else rates))
             gap = sil(pick.uniform(2.4, 3.0))
             segs += [sp * pick.uniform(0.5, 1.0), gap]
             total += (len(sp) + len(gap)) / RATE
             k += 1
         x = np.concatenate(segs)[: 600 * RATE]
         t = np.arange(len(x)) / RATE
-        x = x + at_db(pink(len(x), rng), -38.0) + (0.004 * np.sin(2 * np.pi * 60 * t)).astype(np.float32)
+        x = x + at_db(pink(len(x), rng), -38.0 if not heldout else -36.0) + (0.004 * np.sin(2 * np.pi * 60 * t)).astype(np.float32)
         (out / "background_spaced").mkdir(parents=True, exist_ok=True)
         write(out / "background_spaced" / "bg10min_spaced.wav", x)
         (out / "background_spaced" / "manifest.json").write_text(json.dumps([{"file": "bg10min_spaced.wav", "seconds": len(x) / RATE, "sentences": k}], indent=1))
@@ -287,9 +317,9 @@ def make(out: Path, only: str = "") -> dict[str, int]:
     man = []
     for i, (kind, text) in enumerate(INTERRUPT):
         voice = VOICES[(i * 7) % len(VOICES)]
-        sp = say(text, voice)
+        sp = speak(text, i * 7)
         x = np.concatenate([sil(0.5), sp, sil(2.5)])
-        write(d / f"i{i:02d}.wav", room(x, rng))
+        write(d / f"i{i:02d}.wav", noisy(x, rng))
         man.append({"file": f"i{i:02d}.wav", "kind": kind, "text": text, "voice": voice, "speech_start": 0.5,
                     "speech_end": round(0.5 + len(sp) / RATE, 3)})
     (d / "manifest.json").write_text(json.dumps(man, indent=1))
@@ -299,8 +329,10 @@ def make(out: Path, only: str = "") -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    out = Path(argv[0]) if argv else REPO / "runs" / "voice-ux" / "clips"
-    print(json.dumps(make(out)))
+    heldout = "--heldout" in argv
+    argv = [a for a in argv if not a.startswith("--")]
+    out = Path(argv[0]) if argv else REPO / "runs" / "voice-ux" / ("clips-heldout" if heldout else "clips")
+    print(json.dumps(make(out, heldout=heldout)))
     return 0
 
 
