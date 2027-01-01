@@ -26,6 +26,9 @@ cascade = [
     "onnxruntime>=1.20",
     "tokenizers>=0.20,<1",
 ]
+# Spoken replies you can talk over, when the OS echo canceller isn't available: WebRTC's AudioProcessingModule (AEC3)
+# through LiveKit's Python FFI (Apache-2.0; only the local APM is used, never a room or the network).
+aec = ["livekit==1.4.0"]
 # CUA mode: screenshots placed on each model's canvas before they are sent to the local VLM server.
 cua = ["pillow>=10"]
 # Accuracy reference only: Whisper large-v3-turbo is outside the 4 GB memory budget.

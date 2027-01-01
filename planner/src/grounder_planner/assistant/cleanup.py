@@ -25,6 +25,12 @@ CORRECTION = re.compile(
     r"(?P<before>.+?)[,.]?\s+(?:no,?\s+)?(?:actually|i mean|sorry|wait|no wait|scratch that|or rather|rather|make (?:it|that))[,.]?\s+"
     r"(?:no,?\s+)?(?P<after>.+)$", re.I)
 NO_CORRECTION = re.compile(r"(?P<before>.+?),\s+no,?\s+(?P<after>.+)$", re.I)
+# repeated number words are values, not stutters: "twenty twenty five" is 2025, "four four" an extension
+NUMBER_WORD = re.compile(
+    r"^(?:\d+|zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)$",
+    re.I)
+STUTTER = re.compile(r"\b(\w+)\s+\1\b", re.I)
 VERB = re.compile(r"^(open|launch|start|play|search|go|turn|set|show|find|look|check|close|add|create|make|type|"
                   r"write|read|tell|what|how|switch|change|put|take|move|copy|rename|delete|save|find)\b", re.I)
 
@@ -55,7 +61,7 @@ def clean(text: str) -> str:
     s = " ".join((text or "").split())
     s = FILLERS.sub("", s)
     s = LIKE.sub("", s)
-    s = re.sub(r"\b(\w+)\s+\1\b", r"\1", s, flags=re.I)  # stutter: "open open notes"
+    s = STUTTER.sub(lambda m: m.group(0) if NUMBER_WORD.match(m.group(1)) else m.group(1), s)  # "open open notes"
     for _ in range(3):  # several corrections in a row
         m = CORRECTION.match(s) or NO_CORRECTION.match(s)
         if not m:

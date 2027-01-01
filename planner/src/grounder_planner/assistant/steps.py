@@ -13,6 +13,7 @@ a particular benchmark task (tests/test_assistant.py keeps benchmark ids and phr
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field
@@ -562,7 +563,11 @@ def site_intent(site: NamedSite, base: WebIntent | None = None) -> WebIntent:
     answer = base.answer if base is not None else ""
     q = site.query
     if not site.domain:
-        words = [w for w in re.findall(r"[a-z0-9]+", site.spoken) if w not in ("the", "of", "and", "official")]
+        spoken = split_generic(site.spoken)
+        words = [w for w in re.findall(r"[a-z0-9]+", spoken) if w not in ("the", "of", "and", "official")]
+        named = [w for w in words if w not in GENERIC_SITE_WORDS]
+        words = named or words  # "louvre museum": the host shows "louvre", rarely "museum"
+        site = NamedSite(spoken, "", site.query, site.how)
         query = f"{site.spoken} {q}".strip() if q else site.spoken
         return WebIntent("search", f"bing.com/search?q={url_q(query + ' official site' if not q else query)}", query,
                          site="", site_query=q, expect=(), answer=answer, play=False, site_host=tuple(words), first=True)
@@ -576,6 +581,58 @@ def site_intent(site: NamedSite, base: WebIntent | None = None) -> WebIntent:
                          first=bool(page) and not answer)
     return WebIntent("site", site.domain, site.spoken, site=site.spoken, site_query=q, expect=(), answer=answer,
                      site_search=bool(q))
+
+
+# words many sites' names share: never what tells one site's host from another's
+GENERIC_SITE_WORDS = frozenset(("museum", "university", "college", "school", "bank", "airlines", "airline", "airways",
+                                "hotel", "hotels", "library", "zoo", "store", "shop", "news", "online", "group",
+                                "foundation", "institute", "park", "restaurant", "cafe", "official", "company", "inc",
+                                "city", "council", "gallery", "theater", "theatre", "center", "centre", "club", "the"))
+
+
+# the kinds a recognizer runs onto the end of a name ("louvmuseum"); never a prefix ("newsweek", "thesaurus",
+# "parkrun", "banking" are one word each)
+SPLIT_ENDINGS = ("university", "foundation", "restaurant", "institute", "airlines", "college", "gallery", "library",
+                 "theater", "theatre", "airline", "airways", "council", "museum", "school", "center", "centre",
+                 "hotels", "hotel")
+
+
+@functools.lru_cache(maxsize=1)
+def _dictionary() -> frozenset[str]:
+    """The system word list when there is one (macOS, most Linux): a dictionary word is never split."""
+    for p in ("/usr/share/dict/words", "/usr/dict/words"):
+        try:
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                return frozenset(w.strip().casefold() for w in f if w.strip())
+        except OSError:
+            continue
+    return frozenset()
+
+
+def split_generic(name: str) -> str:
+    """A joined name split off a kind it ends with ("louvmuseum" -> "louv museum"): a recognizer often runs a name
+    and its kind together. Only the endings in ``SPLIT_ENDINGS`` split, with at least 3 letters left in front, and
+    a known site's name or a dictionary word stays whole."""
+    sites = {re.sub(r"[^a-z0-9]", "", k.casefold()) for k in SITES}
+    out = []
+    for w in name.split():
+        k = w.casefold()
+        hit = "" if k in sites or k in _dictionary() else next(
+            (g for g in SPLIT_ENDINGS if len(k) >= len(g) + 3 and k.endswith(g)), "")
+        out += [w[:-len(hit)], w[-len(hit):]] if hit else [w]
+    return " ".join(out)
+
+
+def said_domain(request: str, domain: str) -> bool:
+    """The request says ``domain`` itself ("go to louvre.fr", "louvre dot fr"), not just a name a model made it from."""
+    t = norm(request).replace(" dot ", ".")
+    d = domain.casefold().removeprefix("www.")
+    return bool(d) and re.search(rf"(?<![\w.-])(?:www\.)?{re.escape(d)}(?![\w-])", t) is not None
+
+
+def known_domain(domain: str) -> bool:
+    d = domain.casefold().removeprefix("www.")
+    return any(same_site(d, v) or same_site(v, d) for v in set(SITES.values()))
 
 
 def site_override(text: str, wi: WebIntent | None) -> WebIntent | None:
@@ -1190,4 +1247,4 @@ def _fold(steps: list[Step]) -> list[Step]:
     return out
 
 
-__all__ = ["NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]
+__all__ = ["known_domain", "said_domain", "split_generic", "NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]

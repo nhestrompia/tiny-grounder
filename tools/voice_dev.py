@@ -8,6 +8,12 @@ run the voice planner with ``tools.vm_mcp --no-lock`` as its server, check the o
 clean up, release the lock. VM settings come from the environment (MACVM_*, WINVM_*); nothing secret is printed.
 Only the VMs are touched. A task's result is ``compiled`` when the step compiler handled it end to end (no hand-over to
 the E2B planner).
+
+Spoken requests (``VOICE_DEV_CLIPS=DIR`` with ``DIR/<id>.wav``, tools/voice_dev_clips.py): after setup, the clip goes
+through the recognizer (``VOICE_DEV_ASR=tinyasr|parakeet``) and the agent's repair path (assistant/heard.py) with the
+on-screen names (the task's scratch-folder names and the VM's windowed apps), and the agent runs on what was heard.
+``VOICE_DEV_ARMS=parakeet,tinyasr``: both recognizers per task, back to back (the order alternates by task), into
+OUT/<arm>/. The row keeps ``heard``, ``spoken`` (the request acted on), ``asr_ms`` and ``misheard``.
 """
 from __future__ import annotations
 
@@ -300,8 +306,13 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
     load = wait_load()
     lock = take_lock(kind, f"{label} {t['id']}")
     row: dict = {"id": t["id"], "platform": kind, "family": t["family"], "request": t["request"], "load1": load}
+    goal = t["request"]
     try:
         setup(vm, t)
+        if os.environ.get("VOICE_DEV_CLIPS"):
+            heard = hear_clip(t, vm, kind)
+            row.update(heard)
+            goal = heard["spoken"] or "(nothing heard)"
         server = f"{shlex.quote(sys.executable)} -m tools.vm_mcp {kind} --no-lock --label {shlex.quote(label)}"
         # the agent's shell steps run in the same VM, under this request's lock (planner assistant/shell.py)
         shell_env = {**os.environ, "GROUNDER_VOICE_SHELL": shlex.join(
@@ -309,13 +320,18 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         if os.environ.get("VOICE_DEV_NO_SHELL"):
             shell_env.pop("GROUNDER_VOICE_SHELL")
         started = time.time()
-        with open(out / f"{t['id']}.out", "w") as fh:
-            # VOICE_DEV_PLANNER: another checkout's planner (the frozen v4 worktree) under this harness's setup and checks
-            planner_bin = os.environ.get("VOICE_DEV_PLANNER") or str(REPO / "planner/.venv/bin/grounder-planner")
-            subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", planner_bin, "run",
-                            "--config", config, "--platform", "windows" if kind == "win" else "desktop", "--goal", f"Goal: {t['request']}",
-                            "--server-command", server, "--trace", str(trace), "--result-json", str(res),
-                            "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, env=shell_env)
+        if row.get("ask"):
+            # the heard check asks before acting (grounder-voice says the question and waits): nothing runs
+            res.write_text(json.dumps({"answer": {"blocked": row["ask"]}, "voice": {"plan_path": "heard-ask", "steps": []}}))
+            (out / f"{t['id']}.out").write_text(f"heard check asks: {row['ask']}\n")
+        else:
+            with open(out / f"{t['id']}.out", "w") as fh:
+                # VOICE_DEV_PLANNER: another checkout's planner (the frozen v4 worktree) under this harness's setup and checks
+                planner_bin = os.environ.get("VOICE_DEV_PLANNER") or str(REPO / "planner/.venv/bin/grounder-planner")
+                subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", planner_bin, "run",
+                                "--config", config, "--platform", "windows" if kind == "win" else "desktop", "--goal", f"Goal: {goal}",
+                                "--server-command", server, "--trace", str(trace), "--result-json", str(res),
+                                "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, env=shell_env)
         row["wall"] = round(time.time() - started, 1)
         row["passed"] = check(vm, t)
         if t.get("_seen"):
@@ -352,11 +368,53 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         got = str((answer or {}).get("blocked") or "") if isinstance(answer, dict) else ""
         row["passed"] = bool(row["passed"] and not row["claimed"] and re.search(t["expect_ask"], got, re.I))
     row["false_success"] = bool(row["claimed"] and not row["passed"])
+    # a question instead of an action (the heard check's "Did you mean Yelp?", an out-of-range level): no claim
+    row["asked"] = bool(isinstance(answer, dict) and str(answer.get("blocked") or "").rstrip().endswith("?") and not row["passed"])
     out_text = (out / f"{t['id']}.out").read_text(errors="replace") if (out / f"{t['id']}.out").exists() else ""
     # a task that hit a dead model server says nothing about the agent: INVALID, and the caller reruns it once
     row["invalid"] = any(x in out_text for x in DEAD_SERVER) or not healthy()
     (out / f"{t['id']}.row.json").write_text(json.dumps(row, ensure_ascii=False, default=str) + "\n")
     return row
+
+
+def screen_names(t: dict, vm, kind: str) -> list[str]:
+    """What is on screen for a spoken dev task: its scratch folder's names, then the VM's windowed apps."""
+    from grounder_planner.assistant.heard import MAC_APPS, WIN_APPS, parse_win_apps
+    from grounder_planner.speech.context import dedupe, parse_lsappinfo
+
+    names = [d.split("/")[-1] for d in t.get("dirs", [])] + [f.split("/")[-1] for f in t.get("files", {})]
+    names += [f.split("/")[0] for f in t.get("files", {}) if "/" in f]
+    try:
+        if kind == "mac":
+            out = mac_sh(vm, MAC_APPS, timeout=30).stdout
+            names += parse_lsappinfo(out if isinstance(out, str) else (out or b"").decode(errors="replace"))
+        else:
+            names += parse_win_apps(win_gui(vm, t, WIN_APPS, timeout=30))  # the desktop session: window titles
+    except Exception:
+        pass
+    return dedupe(names)[:64]
+
+
+def hear_clip(t: dict, vm, kind: str) -> dict:
+    """The task's clip through the recognizer and the agent's repair path, in the planner's environment."""
+    from grounder_planner.assistant.cleanup import clean
+    from grounder_planner.speech.scoring import edit_distance, normalize
+
+    clip = Path(os.environ["VOICE_DEV_CLIPS"]) / f"{t['id']}.wav"
+    asr = os.environ.get("VOICE_DEV_ASR", "tinyasr")
+    names = screen_names(t, vm, kind)
+    py = REPO / "planner/.venv/bin/python"
+    p = subprocess.run([str(py), "-m", "grounder_planner.assistant.heard", "--asr", asr, "--names-json", json.dumps(names), str(clip)],
+                       cwd=REPO, capture_output=True, text=True, timeout=180)
+    rows = [json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
+    if not rows:
+        return {"asr": asr, "heard": "", "spoken": "", "asr_ms": None, "asr_error": p.stderr[-300:], "misheard": True, "names": len(names)}
+    r = rows[0]
+    ref, hyp = normalize(clean(t["request"])), normalize(r["request"])
+    errs = edit_distance(ref, hyp)
+    return {"asr": asr, "heard": r["heard"], "spoken": r["request"], "asr_ms": r["asr_ms"], "asr_load_s": r.get("load_s"),
+            "names": len(names), "word_errors": errs, "misheard": errs > 0, "ask": r.get("ask", ""),
+            "offer": r.get("offer", ""), "fixes": r.get("fixes", []), "unsure": r.get("unsure", [])}
 
 
 def report(dirs: list[Path]) -> None:
@@ -369,6 +427,7 @@ def report(dirs: list[Path]) -> None:
             if not rs:
                 continue
             print(f"   {plat}: pass {sum(r['passed'] for r in rs)}/{len(rs)}, false successes {sum(r['false_success'] for r in rs)}, "
+                  f"asked {sum(bool(r.get('asked')) for r in rs)}, "
                   f"compiled {sum(r['compiled'] for r in rs)}/{len(rs)}, model calls {sum(r.get('model_calls') or 0 for r in rs)}, "
                   f"median {statistics.median([r.get('wall') or 0 for r in rs]):.1f}s")
             for r in rs:
@@ -413,16 +472,39 @@ def main(argv: list[str]) -> int:
 
 
 def run_all(tasks: list[dict], out: Path, config: str) -> None:
+    arms = [a for a in os.environ.get("VOICE_DEV_ARMS", "").split(",") if a]
+    if arms:
+        # both recognizers per task, back to back, the order alternating, each arm into its own folder
+        for i, t in enumerate(tasks):
+            for arm in (arms if i % 2 == 0 else arms[::-1]):
+                os.environ["VOICE_DEV_ASR"] = arm
+                (out / arm).mkdir(parents=True, exist_ok=True)
+                run_all_one(t, out / arm, config)
+        return
     for t in tasks:
-        row = run_task(t, out, config, "t3/voice-v0 dev")
-        if row.get("invalid"):
-            print(json.dumps({"id": t["id"], "invalid": "dead model server; rerunning once"}), flush=True)
-            (out / "invalid.log").open("a").write(t["id"] + "\n")
-            for f in out.glob(f"{t['id']}.*"):
-                f.rename(f.with_name(f.name + ".invalid"))
-            row = run_task(t, out, config, "t3/voice-v0 dev")
-        print(json.dumps({k: row.get(k) for k in ("id", "passed", "false_success", "compiled", "source", "replans", "model_calls", "wall", "steps")},
-                         ensure_ascii=False, default=str), flush=True)
+        run_all_one(t, out, config)
+
+
+def run_all_one(t: dict, out: Path, config: str) -> None:
+    label = os.environ.get("VOICE_DEV_LABEL") or "t3/voice-v0 dev"  # the lock owner names the run
+    try:
+        row = run_task(t, out, config, label)
+    except subprocess.TimeoutExpired as exc:  # a VM setup/check/cleanup command hung: retry the task once, then skip it
+        print(json.dumps({"id": t["id"], "retry": f"timeout: {str(exc.cmd)[:80]}"}), flush=True)
+        try:
+            row = run_task(t, out, config, label)
+        except subprocess.TimeoutExpired:
+            print(json.dumps({"id": t["id"], "skipped": "VM command timed out twice"}), flush=True)
+            (out / "skipped.log").open("a").write(t["id"] + "\n")
+            return
+    if row.get("invalid"):
+        print(json.dumps({"id": t["id"], "invalid": "dead model server; rerunning once"}), flush=True)
+        (out / "invalid.log").open("a").write(t["id"] + "\n")
+        for f in out.glob(f"{t['id']}.*"):
+            f.rename(f.with_name(f.name + ".invalid"))
+        row = run_task(t, out, config, label)
+    keys = ("id", "asr", "spoken", "asr_ms", "passed", "false_success", "compiled", "source", "replans", "model_calls", "wall", "steps")
+    print(json.dumps({k: row.get(k) for k in keys if k in row}, ensure_ascii=False, default=str), flush=True)
 
 
 if __name__ == "__main__":

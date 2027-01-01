@@ -1,0 +1,115 @@
+{"id": "t001", "category": "app", "text": "Open Calculator", "critical": ["open", "calculator"], "ctx": ["Calculator"]}
+{"id": "t002", "category": "app", "text": "Launch Spotify and play my liked songs", "critical": ["spotify", "liked songs"], "ctx": ["Spotify"]}
+{"id": "t003", "category": "app", "text": "Quit Slack", "critical": ["quit", "slack"], "ctx": ["Slack"]}
+{"id": "t004", "category": "app", "text": "Bring up Visual Studio Code", "critical": ["visual studio code"], "ctx": ["Visual Studio Code"]}
+{"id": "t005", "category": "app", "text": "Open Xcode", "say": "Open X code", "critical": ["xcode"], "ctx": ["Xcode"]}
+{"id": "t006", "category": "app", "text": "Switch over to Discord", "critical": ["discord"], "ctx": ["Discord"]}
+{"id": "t007", "category": "app", "text": "Close all the Firefox windows", "critical": ["close", "firefox"], "ctx": ["Firefox"]}
+{"id": "t008", "category": "app", "text": "Open a new window in Google Chrome", "critical": ["new window", "google chrome"], "ctx": ["Google Chrome"]}
+{"id": "t009", "category": "app", "text": "Start a Zoom meeting", "critical": ["zoom", "meeting"], "ctx": ["zoom.us"]}
+{"id": "t010", "category": "app", "text": "Open Activity Monitor and sort by memory", "critical": ["activity monitor", "memory"], "ctx": ["Activity Monitor"]}
+{"id": "t011", "category": "app", "text": "Hide Microsoft Outlook", "critical": ["hide", "microsoft outlook"], "ctx": ["Microsoft Outlook"]}
+{"id": "t012", "category": "app", "text": "Open Disk Utility", "critical": ["disk utility"], "ctx": ["Disk Utility"]}
+{"id": "t013", "category": "app", "text": "Show me the Weather app", "critical": ["weather"], "ctx": ["Weather"]}
+{"id": "t014", "category": "app", "text": "Open Obsidian and search for groceries", "critical": ["obsidian", "groceries"], "ctx": ["Obsidian"]}
+{"id": "t015", "category": "app", "text": "Minimize Microsoft Excel", "critical": ["minimize", "microsoft excel"], "ctx": ["Microsoft Excel"]}
+{"id": "t016", "category": "app", "text": "Open Keychain Access", "critical": ["keychain access"], "ctx": ["Keychain Access"]}
+{"id": "t017", "category": "app", "text": "Open QuickTime Player", "say": "Open Quick Time Player", "critical": ["quicktime player"], "ctx": ["QuickTime Player"]}
+{"id": "t018", "category": "app", "text": "Go to Figma", "critical": ["figma"], "ctx": ["Figma"]}
+{"id": "t019", "category": "app", "text": "Open Notion and make a new page", "critical": ["notion", "new page"], "ctx": ["Notion"]}
+{"id": "t020", "category": "app", "text": "Force quit Microsoft Word", "critical": ["force quit", "microsoft word"], "ctx": ["Microsoft Word"]}
+{"id": "t021", "category": "app", "text": "Open Photo Booth", "critical": ["photo booth"], "ctx": ["Photo Booth"]}
+{"id": "t022", "category": "app", "text": "Open Shortcuts", "critical": ["shortcuts"], "ctx": ["Shortcuts"]}
+{"id": "t023", "category": "app", "text": "Open Voice Memos and start recording", "critical": ["voice memos", "recording"], "ctx": ["Voice Memos"]}
+{"id": "t024", "category": "app", "text": "Open Font Book", "critical": ["font book"], "ctx": ["Font Book"]}
+{"id": "t025", "category": "app", "text": "Call Mom on FaceTime", "critical": ["mom", "facetime"], "ctx": ["FaceTime"]}
+{"id": "t026", "category": "file", "text": "Open grocery list.txt", "say": "Open grocery list dot T X T", "critical": ["grocery list.txt"], "ctx": ["grocery list.txt"]}
+{"id": "t027", "category": "file", "text": "Open resume final.pdf", "say": "Open resume final dot PDF", "critical": ["resume final.pdf"], "ctx": ["resume final.pdf", "resume draft.pdf"]}
+{"id": "t028", "category": "file", "text": "Move tax documents 2025 to the trash", "say": "Move tax documents twenty twenty five to the trash", "critical": ["tax documents 2025", "trash"], "ctx": ["tax documents 2025", "tax documents 2024"]}
+{"id": "t029", "category": "file", "text": "Find the photos from the Lisbon trip", "critical": ["photos", "lisbon trip"], "ctx": ["Lisbon trip"]}
+{"id": "t030", "category": "file", "text": "Compress the client logos folder", "critical": ["compress", "client logos"], "ctx": ["client logos"]}
+{"id": "t031", "category": "file", "text": "Duplicate invoice template.docx", "say": "Duplicate invoice template dot docx", "critical": ["duplicate", "invoice template.docx"], "ctx": ["invoice template.docx"]}
+{"id": "t032", "category": "file", "text": "Open the spreadsheet called monthly budget", "critical": ["spreadsheet", "monthly budget"], "ctx": ["monthly budget.numbers"]}
+{"id": "t033", "category": "file", "text": "Show the PDF named lease renewal", "critical": ["pdf", "lease renewal"], "ctx": ["lease renewal.pdf"]}
+{"id": "t034", "category": "file", "text": "Open wedding playlist.m3u", "say": "Open wedding playlist dot M three U", "critical": ["wedding playlist"], "ctx": ["wedding playlist.m3u"]}
+{"id": "t035", "category": "file", "text": "Copy project proposal.pages to my desktop", "say": "Copy project proposal dot pages to my desktop", "critical": ["project proposal", "desktop"], "ctx": ["project proposal.pages"]}
+{"id": "t036", "category": "file", "text": "Delete the file old backup.zip", "say": "Delete the file old backup dot zip", "critical": ["delete", "old backup.zip"], "ctx": ["old backup.zip"]}
+{"id": "t037", "category": "file", "text": "Open the folder Downloads", "critical": ["downloads"], "ctx": ["Downloads"]}
+{"id": "t038", "category": "file", "text": "Attach car insurance.pdf to the message", "say": "Attach car insurance dot PDF to the message", "critical": ["attach", "car insurance.pdf"], "ctx": ["car insurance.pdf"]}
+{"id": "t039", "category": "file", "text": "Open the notes from the Monday standup", "critical": ["monday", "standup"], "ctx": ["Monday standup notes.txt"]}
+{"id": "t040", "category": "file", "text": "Print boarding pass.pdf", "say": "Print boarding pass dot PDF", "critical": ["print", "boarding pass.pdf"], "ctx": ["boarding pass.pdf"]}
+{"id": "t041", "category": "file", "text": "Sort this folder by date modified", "critical": ["sort", "date modified"], "ctx": []}
+{"id": "t042", "category": "file", "text": "Open the most recent screenshot", "critical": ["most recent", "screenshot"], "ctx": []}
+{"id": "t043", "category": "file", "text": "Rename it to dentist appointment", "critical": ["rename", "dentist appointment"], "ctx": []}
+{"id": "t044", "category": "file", "text": "Make a new folder called receipts 2026", "say": "Make a new folder called receipts twenty twenty six", "critical": ["new folder", "receipts 2026"], "ctx": []}
+{"id": "t045", "category": "file", "text": "Open the slides for the Berlin conference", "critical": ["slides", "berlin conference"], "ctx": ["Berlin conference slides.key"]}
+{"id": "t046", "category": "web", "text": "Go to github.com", "say": "Go to github dot com", "critical": ["github.com"], "ctx": []}
+{"id": "t047", "category": "web", "text": "Search YouTube for sourdough bread recipes", "critical": ["youtube", "sourdough bread"], "ctx": []}
+{"id": "t048", "category": "web", "text": "Look up Marie Curie on Wikipedia", "critical": ["marie curie", "wikipedia"], "ctx": []}
+{"id": "t049", "category": "web", "text": "Open Reddit", "critical": ["reddit"], "ctx": []}
+{"id": "t050", "category": "web", "text": "Check my Gmail inbox", "critical": ["gmail", "inbox"], "ctx": []}
+{"id": "t051", "category": "web", "text": "Search Amazon for a USB C charger", "say": "Search Amazon for a U S B C charger", "critical": ["amazon", "usb c charger"], "ctx": []}
+{"id": "t052", "category": "web", "text": "Open Stack Overflow", "critical": ["stack overflow"], "ctx": []}
+{"id": "t053", "category": "web", "text": "Go to the New York Times website", "critical": ["new york times"], "ctx": []}
+{"id": "t054", "category": "web", "text": "Get directions to the airport in Google Maps", "critical": ["directions", "airport", "google maps"], "ctx": []}
+{"id": "t055", "category": "web", "text": "Open Netflix", "critical": ["netflix"], "ctx": []}
+{"id": "t056", "category": "web", "text": "Open LinkedIn messages", "critical": ["linkedin", "messages"], "ctx": []}
+{"id": "t057", "category": "web", "text": "Go to booking.com and search for hotels in Rome", "say": "Go to booking dot com and search for hotels in Rome", "critical": ["booking.com", "hotels", "rome"], "ctx": []}
+{"id": "t058", "category": "web", "text": "Open Hacker News", "critical": ["hacker news"], "ctx": []}
+{"id": "t059", "category": "web", "text": "Reload this page", "critical": ["reload", "page"], "ctx": []}
+{"id": "t060", "category": "web", "text": "Bookmark this tab", "critical": ["bookmark", "tab"], "ctx": []}
+{"id": "t061", "category": "web", "text": "Close the other tabs", "critical": ["close", "other tabs"], "ctx": []}
+{"id": "t062", "category": "web", "text": "Scroll down to the comments", "critical": ["scroll down", "comments"], "ctx": []}
+{"id": "t063", "category": "web", "text": "Zoom in on the page", "critical": ["zoom in"], "ctx": []}
+{"id": "t064", "category": "web", "text": "Translate this page into English", "critical": ["translate", "english"], "ctx": []}
+{"id": "t065", "category": "setting", "text": "Turn off Wi-Fi", "say": "Turn off wifi", "critical": ["off", "wi fi"], "ctx": ["Wi-Fi"]}
+{"id": "t066", "category": "setting", "text": "Turn on Bluetooth", "critical": ["on", "bluetooth"], "ctx": ["Bluetooth"]}
+{"id": "t067", "category": "setting", "text": "Enable Do Not Disturb", "critical": ["enable", "do not disturb"], "ctx": ["Focus", "Do Not Disturb"]}
+{"id": "t068", "category": "setting", "text": "Switch to dark mode", "critical": ["dark mode"], "ctx": ["Appearance"]}
+{"id": "t069", "category": "setting", "text": "Turn the brightness down", "critical": ["brightness", "down"], "ctx": ["Displays"]}
+{"id": "t070", "category": "setting", "text": "Set the volume to 40 percent", "say": "Set the volume to forty percent", "critical": ["volume", "40 percent"], "ctx": ["Sound"]}
+{"id": "t071", "category": "setting", "text": "Mute the sound", "critical": ["mute"], "ctx": ["Sound"]}
+{"id": "t072", "category": "setting", "text": "Turn on Night Shift", "critical": ["on", "night shift"], "ctx": ["Night Shift", "Displays"]}
+{"id": "t073", "category": "setting", "text": "Open the trackpad settings", "critical": ["trackpad"], "ctx": ["Trackpad"]}
+{"id": "t074", "category": "setting", "text": "Show the battery percentage", "critical": ["battery percentage"], "ctx": ["Battery"]}
+{"id": "t075", "category": "setting", "text": "Change my desktop wallpaper", "critical": ["wallpaper"], "ctx": ["Wallpaper"]}
+{"id": "t076", "category": "setting", "text": "Turn off notifications for Messages", "critical": ["off", "notifications", "messages"], "ctx": ["Notifications", "Messages"]}
+{"id": "t077", "category": "setting", "text": "Turn on AirDrop for everyone", "say": "Turn on Air Drop for everyone", "critical": ["on", "airdrop", "everyone"], "ctx": ["AirDrop"]}
+{"id": "t078", "category": "setting", "text": "Connect to the VPN", "say": "Connect to the V P N", "critical": ["connect", "vpn"], "ctx": ["VPN"]}
+{"id": "t079", "category": "setting", "text": "Make the text bigger", "critical": ["text", "bigger"], "ctx": ["Accessibility", "Displays"]}
+{"id": "t080", "category": "setting", "text": "Check for software updates", "critical": ["software update"], "ctx": ["Software Update"]}
+{"id": "t081", "category": "timer", "text": "Set a timer for 5 minutes", "say": "Set a timer for five minutes", "critical": ["timer", "5 minutes"], "ctx": ["Clock"]}
+{"id": "t082", "category": "timer", "text": "Set an alarm for 7:15 tomorrow morning", "say": "Set an alarm for seven fifteen tomorrow morning", "critical": ["alarm", "7:15", "tomorrow morning"], "ctx": ["Clock"]}
+{"id": "t083", "category": "timer", "text": "Remind me in 20 minutes to check the oven", "say": "Remind me in twenty minutes to check the oven", "critical": ["remind", "20 minutes", "oven"], "ctx": ["Reminders"]}
+{"id": "t084", "category": "timer", "text": "Start a 90 second countdown", "say": "Start a ninety second countdown", "critical": ["90 second", "countdown"], "ctx": ["Clock"]}
+{"id": "t085", "category": "timer", "text": "How much time is left on the timer", "critical": ["time", "left", "timer"], "ctx": ["Clock"]}
+{"id": "t086", "category": "timer", "text": "Cancel the alarm for tomorrow", "critical": ["cancel", "alarm", "tomorrow"], "ctx": ["Clock"]}
+{"id": "t087", "category": "timer", "text": "Add a 45 minute timer for the laundry", "say": "Add a forty five minute timer for the laundry", "critical": ["45 minute", "timer", "laundry"], "ctx": ["Clock"]}
+{"id": "t088", "category": "stop", "text": "Stop that", "critical": ["stop"], "stop": true, "ctx": []}
+{"id": "t089", "category": "stop", "text": "Never mind", "critical": ["never mind"], "stop": true, "ctx": []}
+{"id": "t090", "category": "stop", "text": "Abort", "critical": ["abort"], "stop": true, "ctx": []}
+{"id": "t091", "category": "stop", "text": "Pause", "critical": ["pause"], "stop": true, "ctx": []}
+{"id": "t092", "category": "stop", "text": "Hold on, wait a second", "critical": ["wait"], "stop": true, "ctx": []}
+{"id": "t093", "category": "stop", "text": "That's enough, stop", "critical": ["stop"], "stop": true, "ctx": []}
+{"id": "t094", "category": "stop", "text": "Cancel it", "critical": ["cancel"], "stop": true, "ctx": []}
+{"id": "t095", "category": "stop", "text": "No no no, stop", "critical": ["stop"], "stop": true, "ctx": []}
+{"id": "t096", "category": "edit", "text": "Undo the last change", "critical": ["undo", "last change"], "ctx": []}
+{"id": "t097", "category": "edit", "text": "Select all and copy", "critical": ["select all", "copy"], "ctx": []}
+{"id": "t098", "category": "edit", "text": "Make that line bold", "critical": ["line", "bold"], "ctx": []}
+{"id": "t099", "category": "edit", "text": "Type my email address in the second field", "critical": ["email address", "2nd field"], "ctx": []}
+{"id": "t100", "category": "edit", "text": "Save the document and close it", "critical": ["save", "close"], "ctx": []}
+{"id": "t101", "category": "edit", "text": "Insert a table with 4 columns", "say": "Insert a table with four columns", "critical": ["table", "4 columns"], "ctx": []}
+{"id": "t102", "category": "edit", "text": "Paste it without formatting", "critical": ["paste", "without formatting"], "ctx": []}
+{"id": "t103", "category": "message", "text": "Send a message to Priya saying I'm running late", "critical": ["message", "priya", "running late"], "ctx": ["Messages", "Priya Raman"]}
+{"id": "t104", "category": "message", "text": "Reply to the last email from Jonathan", "critical": ["reply", "email", "jonathan"], "ctx": ["Mail", "Jonathan Weber"]}
+{"id": "t105", "category": "message", "text": "Add lunch with Sofia to my calendar on Thursday at noon", "critical": ["lunch", "sofia", "calendar", "thursday", "noon"], "ctx": ["Calendar", "Sofia Martinez"]}
+{"id": "t106", "category": "message", "text": "Mark all emails as read", "critical": ["mark", "all emails", "read"], "ctx": ["Mail"]}
+{"id": "t107", "category": "message", "text": "Forward this to the design team", "critical": ["forward", "design team"], "ctx": ["design team"]}
+{"id": "t108", "category": "media", "text": "Skip to the next song", "critical": ["next song"], "ctx": ["Music"]}
+{"id": "t109", "category": "media", "text": "Play the podcast I was listening to", "critical": ["play", "podcast"], "ctx": ["Podcasts"]}
+{"id": "t110", "category": "media", "text": "Turn shuffle off", "critical": ["shuffle", "off"], "ctx": ["Music"]}
+{"id": "t111", "category": "media", "text": "Take a screenshot of this window", "critical": ["screenshot", "window"], "ctx": ["Screenshot"]}
+{"id": "t112", "category": "number", "text": "Go to page 37", "say": "Go to page thirty seven", "critical": ["page 37"], "ctx": []}
+{"id": "t113", "category": "number", "text": "Set the zoom to 125 percent", "say": "Set the zoom to one hundred twenty five percent", "critical": ["zoom", "125 percent"], "ctx": []}
+{"id": "t114", "category": "number", "text": "Open the 4th email", "say": "Open the fourth email", "critical": ["4th", "email"], "ctx": []}
+{"id": "t115", "category": "number", "text": "Split the bill 3 ways", "say": "Split the bill three ways", "critical": ["split", "3 ways"], "ctx": []}

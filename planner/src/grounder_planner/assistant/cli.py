@@ -1,12 +1,15 @@
 """grounder-voice: a fully local voice computer agent on tiny-grounder.
 
     grounder-voice --target win-vm              # push-to-talk: Enter, speak, Enter
+    grounder-voice --listen --target mac-vm     # hands-free: just talk; talk over it to interrupt (assistant/listen.py)
     grounder-voice --typed --target mac-vm      # type requests instead
     grounder-voice --once "what's the weather in Rome" --target win-vm
     grounder-voice recipes list|show ID|delete ID|clear
 
-Speech in: the host microphone at 16 kHz (sounddevice), Parakeet TDT 0.6B v2 int8 on the CPU (onnx-asr). The
-transcript is cleaned (fillers, "X, actually Y"), compiled into steps and executed on the target through
+Speech in: the host microphone at 16 kHz (sounddevice); the recognizer is the config's ``[speech] asr`` (or --asr):
+Parakeet TDT 0.6B v2 int8 (onnx-asr), or TinyASR en-ru-uk through its resident helper, biased with the on-screen names
+(voice-v6-tinyasr.toml). File names are repaired against the on-screen names, the transcript is cleaned (fillers,
+"X, actually Y"), compiled into steps and executed on the target through
 tiny-grounder (assistant/session.py). The result is printed, and spoken with macOS ``say`` when --say is given.
 No cloud model is called at any point: E4B runs in the local llama-server (``tools/voice_serve.sh``).
 
@@ -28,6 +31,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from .cleanup import clean
+from .heard_check import answer_to
 
 PLANNER_DIR = Path(__file__).resolve().parents[3]
 REPO = PLANNER_DIR.parent
@@ -69,12 +73,18 @@ class Recorder:
         self.frames: list[Any] = []
         self.stream = None
 
-    def start(self) -> None:
+    def start(self, on_audio: Any = None) -> None:
+        """``on_audio(samples)``: each block as it arrives (a streaming recognizer decodes while the user speaks)."""
         import sounddevice as sd
 
         self.frames = []
-        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-                                     callback=lambda data, n, t, status: self.frames.append(data.copy()))
+
+        def block(data, n, t, status) -> None:
+            self.frames.append(data.copy())
+            if on_audio is not None:
+                on_audio(data[:, 0].copy())
+
+        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=block)
         self.stream.start()
 
     def stop(self):
@@ -87,17 +97,51 @@ class Recorder:
 
 
 class Transcriber:
-    def __init__(self) -> None:
-        from ..speech.backends.parakeet import ParakeetSpeechInput, available
+    """The configured recognizer (``[speech] asr`` in the config, or --asr) and the repair path (assistant/heard.py)."""
 
-        why = available()
-        if why:
-            raise SystemExit(f"speech unavailable: {why}")
-        self.asr = ParakeetSpeechInput()
-        self.asr._load()
+    def __init__(self, args: argparse.Namespace) -> None:
+        from ..config import load_config
+        from .heard import make_asr
 
-    def __call__(self, samples) -> str:
-        return self.asr._decode(samples).strip()
+        cfg = load_config(args.config, {"speech.asr": args.asr} if getattr(args, "asr", "") else {})
+        self.speech = cfg.speech
+        self.asr = make_asr(cfg.speech)
+        self.checked: Any = None  # the last turn's heard check (heard_check.Checked)
+
+    @property
+    def streams(self) -> bool:
+        return hasattr(self.asr, "start_turn")
+
+    def _request(self, heard: str, names: list[str]) -> str:
+        """The repair path, then the heard check (heard_check.py): ``self.checked`` holds its question, if any."""
+        from .heard import resolve_request
+        from .heard_check import Checked, check_heard
+
+        request = resolve_request(heard, names) if heard else ""
+        self.checked = check_heard(request, names, getattr(self.asr, "last_words", None)) if request else Checked("")
+        return self.checked.request
+
+    def __call__(self, samples, names: list[str] | None = None) -> tuple[str, str]:
+        """(what was heard, the request to act on): one decode of the whole span."""
+        heard = str(self.asr.transcribe(samples, context=names or [])).strip()
+        return heard, self._request(heard, names or [])
+
+    # streaming recognizers (TinyASR): the turn is decoded while it is spoken; only the finish follows speech end
+    def begin(self, names: list[str] | None = None) -> None:
+        self.names = list(names or [])
+        self.asr.start_turn(self.names)
+
+    def feed(self, samples) -> None:
+        self.asr.feed(samples)
+
+    def end(self) -> tuple[str, str]:
+        heard = self.asr.finish_turn().text.strip()
+        return heard, self._request(heard, self.names)
+
+    def close(self) -> None:
+        close = getattr(self.asr, "close", None)
+        if close:
+            close()
 
 
 def outcome_line(record: dict[str, Any]) -> tuple[str, str]:
@@ -131,6 +175,7 @@ class TrackedClient:
         self.inner = GrounderClient(command, call_timeout=call_timeout)
         self.dropped = False
         self.acted = False
+        self.labels: dict[str, str] = {}  # ref -> label from every receipt: the on-screen names for speech
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
@@ -152,6 +197,12 @@ class TrackedClient:
             raise
         if name in ("act", "open", "run") and getattr(receipt, "ok", False):
             self.acted = True
+        try:
+            from ..conversation import index_labels
+
+            index_labels(receipt, self.labels)
+        except Exception:  # names are a help for speech, never a reason to fail a call
+            pass
         return receipt
 
 
@@ -237,9 +288,9 @@ def speak(text: str) -> None:
         pass
 
 
-async def handle(text: str, runner: Runner, heard_at: float, asr_ms: float, log: Path) -> None:
+async def handle(text: str, runner: Runner, heard_at: float, asr_ms: float, log: Path, request: str = "") -> None:
     args = runner.args
-    request = clean(text)
+    request = request or clean(text)
     print(f"  heard: {text!r}" + (f" -> {request!r}" if request != text else ""), flush=True)
     started = time.monotonic()
     record = await runner.request(request)
@@ -289,6 +340,11 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "recipes":
         return cmd_recipes(argv[1:])
+    args = build_parser().parse_args(argv)
+    return run(args)
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--typed", action="store_true", help="type requests instead of speaking them")
     p.add_argument("--once", default="", help="run one typed request and exit")
@@ -302,25 +358,47 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-learn", action="store_true", help="do not read or write learned recipes")
     p.add_argument("--say", action="store_true", help="speak a one-line result with macOS say")
     p.add_argument("--audio", nargs="*", default=[], help="16 kHz WAV clips to use as the spoken requests (instead of the mic)")
+    p.add_argument("--asr", choices=("", "parakeet", "tinyasr"), default="",
+                   help="speech recognizer (default: the config's [speech] asr; tinyasr when unset)")
     p.add_argument("--max-seconds", type=float, default=180.0)
     p.add_argument("--log", default=str(STATE_DIR / "sessions.jsonl"))
     p.add_argument("--fresh-session", action="store_true",
                    help="a new MCP session (relay, VM lock) per request instead of one for the whole run")
-    args = p.parse_args(argv)
+    p.add_argument("--listen", action="store_true",
+                   help="hands-free: one listening session, no key per turn; talk over the agent to interrupt it")
+    p.add_argument("--interrupt-delay", type=float, default=1.5,
+                   help="--listen --audio: seconds after a request starts before the next clip plays (an interrupt)")
+    p.add_argument("--no-earcons", action="store_true", help="--listen: no heard-you / got-it tones")
+    p.add_argument("--aec", default="auto", choices=["auto", "os", "webrtc", "none"],
+                   help="--listen --say: echo cancelling for spoken replies you can talk over (auto: WebRTC AEC3 "
+                        "when the aec extra is installed; os: macOS voice processing, planner/speech/vpio_helper; "
+                        "none: use headphones)")
+    p.add_argument("--no-model-turns", action="store_true", help="--listen: rules only for turn kinds (no E4B call)")
+    return p
+
+
+def run(args: argparse.Namespace) -> int:
     if args.desktop_model:
         args.config = str(PLANNER_DIR / "configs" / f"{args.desktop_model}.toml") if not args.desktop_model.endswith(".toml") else args.desktop_model
     log = Path(args.log)
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
+        if args.listen and not (args.typed or args.once):
+            from .listen import listen_session
+
+            return asyncio.run(listen_session(args, log))
         return asyncio.run(session(args, log))
     except KeyboardInterrupt:
         return 0
 
 
-def inputs(args: argparse.Namespace):
-    """The requests of the run, one at a time: (text, speech end, ASR ms); blocking (keyboard, microphone)."""
+def inputs(args: argparse.Namespace, names: Any = None):
+    """The requests of the run, one at a time: (heard, speech end, ASR ms, request); blocking (keyboard, microphone).
+    ``names(wait=False)``: the on-screen names for the next spoken turn (recognizer context and resolver candidates);
+    WAV clips pass wait=True, a live turn never waits."""
+    names = names or (lambda wait=False: [])
     if args.once:
-        yield args.once, time.monotonic(), 0.0
+        yield args.once, time.monotonic(), 0.0, "", None
         return
     if args.typed:
         print("grounder-voice (typed). Empty line or Ctrl-D to quit.")
@@ -331,54 +409,154 @@ def inputs(args: argparse.Namespace):
                 return
             if not text:
                 return
-            yield text, time.monotonic(), 0.0
+            yield text, time.monotonic(), 0.0, "", None
     if args.audio:
         import numpy as np
 
         from ..speech.audio import read_wav
 
-        asr = Transcriber()
-        for clip in args.audio:
-            samples, rate = read_wav(Path(clip))
-            if rate != SAMPLE_RATE:
-                raise SystemExit(f"{clip}: want {SAMPLE_RATE} Hz, got {rate}")
-            audio = np.asarray(samples, dtype="float32")  # already in [-1, 1]
-            print(f"[{Path(clip).name}]")
-            heard_at = time.monotonic()  # the clip has ended: speech end
-            text = asr(audio)
-            yield text, heard_at, (time.monotonic() - heard_at) * 1000
-        return
-    rec, asr = Recorder(), Transcriber()
-    print("grounder-voice. Enter to start talking, Enter to stop; Ctrl-C to quit.")
-    while True:
+        asr = Transcriber(args)
         try:
-            input("[Enter] to talk ")
-            rec.start()
-            input("listening... [Enter] when done ")
-        except (EOFError, KeyboardInterrupt):
-            return
-        samples = rec.stop()
-        heard_at = time.monotonic()
-        text = asr(samples) if len(samples) > SAMPLE_RATE // 4 else ""
-        asr_ms = (time.monotonic() - heard_at) * 1000
-        if not text:
-            print("  (heard nothing)")
-            continue
-        yield text, heard_at, asr_ms
+            for clip in args.audio:
+                samples, rate = read_wav(Path(clip))
+                if rate != SAMPLE_RATE:
+                    raise SystemExit(f"{clip}: want {SAMPLE_RATE} Hz, got {rate}")
+                audio = np.asarray(samples, dtype="float32")  # already in [-1, 1]
+                print(f"[{Path(clip).name}]")
+                screen = names(wait=True)  # a clip loses nothing while the first app list comes in
+                if asr.streams:
+                    # fed as a mic would (the decoder keeps up live; here it is drained before speech end)
+                    asr.begin(screen)
+                    for i in range(0, len(audio), 1600):
+                        asr.feed(audio[i:i + 1600])
+                    asr.asr.drain()
+                    heard_at = time.monotonic()  # the clip has ended: speech end
+                    text, request = asr.end()
+                else:
+                    heard_at = time.monotonic()  # the clip has ended: speech end
+                    text, request = asr(audio, screen)
+                yield text, heard_at, (time.monotonic() - heard_at) * 1000, request, asr.checked
+        finally:
+            asr.close()
+        return
+    rec, asr = Recorder(), Transcriber(args)
+    print("grounder-voice. Enter to start talking, Enter to stop; Ctrl-C to quit.")
+    try:
+        while True:
+            try:
+                input("[Enter] to talk ")
+                screen = names()  # never waits on the target shell: the last list, refreshed in the background
+                if asr.streams:
+                    asr.begin(screen)
+                rec.start(asr.feed if asr.streams else None)
+                input("listening... [Enter] when done ")
+            except (EOFError, KeyboardInterrupt):
+                return
+            samples = rec.stop()
+            heard_at = time.monotonic()
+            if asr.streams:
+                text, request = asr.end()
+                if len(samples) <= SAMPLE_RATE // 4:
+                    text, request = "", ""
+            else:
+                text, request = asr(samples, screen) if len(samples) > SAMPLE_RATE // 4 else ("", "")
+            asr_ms = (time.monotonic() - heard_at) * 1000
+            if not text:
+                print("  (heard nothing)")
+                continue
+            yield text, heard_at, asr_ms, request, asr.checked
+    finally:
+        asr.close()
+
+
+def screen_names(runner: Runner) -> Any:
+    """``names()`` for ``inputs``: the session's file names from receipts, plus the target's running apps (asked once
+    per turn through the target shell when there is one; assistant/heard.py)."""
+    from .heard import ScreenNames
+    from .shell import MAC, WIN, shell_from_env
+
+    platform = runner.args.platform if runner.args.server_command else ("windows" if runner.args.target == "win-vm" else "desktop")
+    if not runner.args.server_command:
+        target_command(runner.args.target)  # sets GROUNDER_VOICE_SHELL for a VM target
+    shell = shell_from_env(WIN if platform == "windows" else MAC)
+    screen = ScreenNames(shell)
+
+    import threading
+
+    busy = threading.Lock()
+
+    def refresh() -> None:
+        if not busy.acquire(blocking=False):
+            return  # one refresh at a time; the running one serves this turn too
+        try:
+            asyncio.run(screen.refresh())
+        except RuntimeError:
+            pass
+        finally:
+            busy.release()
+
+    def preload() -> None:
+        """Ask for the app list in the background as soon as the session is up (before the first turn)."""
+        if shell is not None and runner.client is not None:
+            threading.Thread(target=refresh, name="screen-names", daemon=True).start()
+
+    def names(wait: bool = False) -> list[str]:
+        # the target shell runs only inside the connected session (it holds the VM lock: tools/vm_shell.py), and a
+        # call can take up to 20 s. A live turn never waits on it (the mic would lose the start of the request): it
+        # takes the last list and refreshes in the background. ``wait`` (WAV clips: nothing is lost) waits for the
+        # first list.
+        if shell is not None and runner.client is not None:
+            if wait and not screen.apps:
+                with busy:
+                    pass  # a preload in flight: let it finish
+                if not screen.apps:
+                    refresh()
+            else:
+                threading.Thread(target=refresh, name="screen-names", daemon=True).start()
+        client = runner.client
+        return screen.names(getattr(client, "labels", {}) if client is not None else {})
+
+    names.preload = preload  # type: ignore[attr-defined]
+    return names
 
 
 async def session(args: argparse.Namespace, log: Path) -> int:
     """The run: requests in order on one MCP session (closed, with its VM lock, on exit or Ctrl-C)."""
     runner = Runner(args)
-    source = inputs(args)
+    spoken = bool(args.audio or not (args.once or args.typed))
+    names = screen_names(runner) if spoken else None
+    source = inputs(args, names)
     done = object()
+    pending = None  # a heard check's open question (heard_check.Checked)
     try:
+        if spoken and not args.fresh_session:
+            await runner.connect()  # the session (and its VM lock) first: the first turn's names come from it
+            if names is not None:
+                names.preload()  # the app list comes in while the user starts talking
         while True:
             got = await asyncio.to_thread(next, source, done)
             if got is done:
                 return 0
-            text, heard_at, asr_ms = got
-            await handle(text, runner, heard_at, asr_ms, log)
+            text, heard_at, asr_ms, request, checked = got
+            if pending is not None:
+                # the reply to the last turn's question: a yes runs what it offered, a no drops it, else a new request
+                what, reply = answer_to(pending, request or clean(text))
+                pending = None
+                if what == "drop":
+                    print("  (dropped)", flush=True)
+                    continue
+                if what == "run":
+                    request, checked = reply, None
+            if checked is not None and checked.ask:
+                pending = checked
+                print(f"  heard: {text!r} -> asks: {checked.ask}", flush=True)
+                if args.say:
+                    speak(checked.ask)
+                with log.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"time": time.time(), "heard": text, "request": checked.request, "status": "asked",
+                                         "result": checked.ask, "unsure": checked.unsure}, ensure_ascii=False) + "\n")
+                continue
+            await handle(text, runner, heard_at, asr_ms, log, request)
     finally:
         await runner.close()
 
