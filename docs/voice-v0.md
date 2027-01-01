@@ -28,6 +28,7 @@ planner/.venv/bin/grounder-voice --target win-vm --say       # the same against 
 Other modes (all take `--target`):
 
 ```sh
+grounder-voice --listen                                  # hands-free: no key per turn, talk over it to interrupt (voice-ux v1)
 grounder-voice --once "make a note that says buy milk"   # one typed request, then exit
 grounder-voice --typed                                   # type requests instead of speaking
 grounder-voice --audio a.wav b.wav                       # 16 kHz mono WAV files instead of the microphone
@@ -1498,7 +1499,171 @@ latency is unchanged. That thread has been asked to fix Windows act latency; a l
 - **VM state after the round:** Mac light mode, volume 100, unmuted; Windows light theme. The resident shell and the
   E4B server are stopped, and no `/tmp/tg-*.lock` remains.
 
+## voice-ux v1: hands-free turns and talk to interrupt (phases 1 and 2 of docs/voice-ux-research.md)
+
+`grounder-voice --listen` opens one listening session at start. There is no key per turn. You talk over the agent to
+interrupt it. Push-to-talk (no `--listen`), `--typed` and `--once` work as before, and the benchmark configs don't use
+the listener, so benchmark runs don't change.
+
+```sh
+planner/.venv/bin/grounder-voice --listen --target mac-vm            # microphone; earcons on the default output
+planner/.venv/bin/grounder-voice --listen --target win-vm --audio req.wav corr.wav --interrupt-delay 0.3   # clips
+```
+
+**Pieces** (all in `planner/`, front end only):
+- `speech/listener.py`: the headless engine, an asyncio service with an event API: `speech_started`, `partial`,
+  `turn_committed`, `request` / `answer`, `interrupt(kind)`, `ignored`, `stopped`. Audio comes from `MicSource`,
+  `ArraySource` (a WAV array, real time or fast) or `StreamSource` (silence with clips queued into it). A tray or
+  menu-bar app can host the same engine later.
+- `speech/turn_models.py`: Silero VAD v6.3 (MIT, commit 63d4a2a7) and Smart Turn v3.2 CPU (BSD-2-Clause, HF revision
+  f766f81d). Licences were checked on the repos. Both are downloaded on first use (the HF cache, and
+  `~/.cache/grounder-voice/models`) and checked against pinned sha256 values. Smart Turn's Whisper log-mel front end
+  is reimplemented in numpy; it matches `transformers.WhisperFeatureExtractor` to within 8e-6.
+- `speech/asr.py`: the ASR interface (`TurnASR`: `load()`, `transcribe(samples) -> str`). Backends: `parakeet`
+  (default) and `tinyasr` (registered lazily: it uses `TinyASRTurn` from t3/voice-tinyasr's `backends/tinyasr.py` once
+  that file is in the tree).
+- `assistant/turns.py`: the addressee filter and the interrupt kinds, rules first, E4B only for turns the rules can't
+  place (one JSON-schema call that picks a kind and never writes steps).
+- `assistant/interrupts.py` + one hook in `session.py` (`interrupt_point`, called before each step and once after the
+  last): the pause point. With no hook set (benchmarks, typed input) the plan goes on unchanged.
+- `assistant/listen.py`: the CLI loop. Esc Esc cancels the running request at once; Ctrl-C cancels it and quits.
+- `speech/earcons/`: `heard.wav` (60 ms, played at speech onset while the agent acts or within 8 s of a directed
+  turn) and `got_it.wav` (200 ms, played when a turn starts work). Generated sine tones, 2 KB and 6 KB
+  (`tools/make_earcons.py`).
+
+**Endpointing.** The engine uses 32 ms frames and a 500 ms pre-roll.
+- After 64 ms of silence the ASR decodes the utterance in the background. At 200 ms, Smart Turn runs on the turn's
+  audio.
+- The turn is committed at once when the words make a whole request. That means the step rules parse all of it, or
+  (while the agent acts) it is a whole interrupt phrase. This holds unless Smart Turn is sure the turn isn't over
+  (p < 0.02).
+- If only Smart Turn says the turn is done, it is committed at 1.3 s of silence. If neither says so, at 2.2 s
+  (200 ms + the 2 s extension). A dangling last word ("and", "to", "um", ...) always waits.
+- The words count because Smart Turn rated several flat TTS endings as unfinished (10/44 complete sentences timed
+  out on prosody alone). The recognizer also hides some dangling words: "Safari and" became "Safarian.", "to" became
+  "too", and an "um" at the pause became "arm" or "earn".
+- The 0.02 threshold and the 1.3 s wait were set on these same clips: they are dev numbers, not held-out ones.
+
+**Addressee filter (idle).** A turn starts work only when it reads as a request (a command verb or a request frame,
+and the rules or E4B agree), an answer to the open question, or a correction. Everything else is ignored: fillers,
+exclamations, rhetorical questions, and talk with broadcast words ("we", "our", "the show", "today"). There is no wake
+word.
+
+**Interrupts (acting).** A turn said while the agent acts pauses the executor after its current step. What happens
+next depends on the kind:
+- `stop` ("never mind", "that's enough"): end cleanly with what was done ("Stopped. Done: open ...").
+- `correction` ("actually Lisbon", "no, open Calendar instead"): the request with the new words (cleanup.py's
+  "X, actually Y") is compiled again, steps already done are dropped, and the goal the finish rule checks becomes the
+  new request.
+- `hold` ("hang on"): wait up to 30 s for the next turn ("go on", a correction, a stop).
+- `addition` ("and also mute it"): the new steps run after the plan.
+- `other`: resume at once.
+
+### Results (clips: macOS `say` voices, 12 voices, pink noise and hum; `tools/voice_ux_clips.py`, `tools/voice_ux_bench.py`)
+
+Clips are streamed in real time (the background clips as fast as the engine takes them). The host was shared with two
+other agents' VM runs, at load average 12–18 during the final run.
+
+| test | target | Parakeet (final run) | Parakeet (earlier run, lower load) | TinyASR (span decode) |
+|---|---|---|---|---|
+| 44 complete requests: speech end → commit, p50 | ≤ 350 ms | **349 ms** (p90 1366, 22/44 ≤ 350) | 302 ms (p90 1367, 36/44 ≤ 350) | 350 ms (p90 1969, 22/44 ≤ 350) |
+| 22 requests with a 0.6–1.2 s mid-sentence pause: cut off early | ≤ 1 | **1** ("Open Safari and" heard as "Open Safarian.") | 1 | 1 |
+| 10 min of podcast/TV talk, 137 sentences, short gaps (43 turns): work started | 0 | **0** (4 E4B calls) | 0 | — |
+| 10 min of the same talk, 2.4–3 s gaps (97 turns, one per sentence): work started | 0 | **0** (9 E4B calls) | 0 | — |
+| 34 interrupt phrasings over 5 kinds: correct | ≥ 90% | **34/34** (stop 7, correction 8, hold 6, addition 6, other 7) | 34/34 | 32/34 (2 stops misheard) |
+| interrupts: speech end → verdict, p50 | ≤ 400 ms + current step | **342 ms** (rules 323 ms; p90 2.3 s: the 6 not-for-me turns go to E4B) | 324 ms | 332 ms |
+| speech onset → speech_started / heard-you earcon, p50 | ≤ 100 ms | **83 ms** | 84 ms | 84 ms |
+
+- **Commit latency.** Among the 37 turns that ended on the words or the prosody: VAD lag p50 26 ms, plus the 200 ms of
+  silence, plus 70 ms (low load) to 95 ms (load 12–18) of decoding. The 3 timeouts are recognizer errors ("Mute the
+  sound" heard as "Read the sound", "tab" as "tap", "What time" as "Work time"). "Work time is it in Tokyo" was then
+  not taken as a request. 4 more commit at 1.3 s because the step rules don't parse them ("set a timer for ten
+  minutes", "bookmark this page", "set an alarm for 7 in the morning", "open Maps and find coffee near me"). E4B
+  accepts them, but got-it then comes ~1 s later.
+- **Background.** Sentence by sentence (the 50 source sentences as text), 2 of 50 were first taken as requests by
+  E4B: "Let's take a quick look at the numbers…" and "Check out the show notes…". The broadcast-word veto was added
+  for them, so the 0 includes a fix made on this set.
+- **Pause latency** is measured from speech end to the verdict reaching the pause point. The executor waits there only
+  while someone is talking or a turn is being classified. A verdict that arrives during a step is applied when that
+  step ends.
+- **TinyASR** (t3/voice-tinyasr f7663cd5, its `TinyASRTurn` and helper binary, load average ~7). It plugs in through
+  `TurnASR` unchanged and matches Parakeet on commit p50 and pause cuts. Its span decode costs 320–410 ms, because each
+  call opens a streaming session and pads 300 ms. That cost is mostly hidden inside the 200 ms wait, because the
+  decode starts at 64 ms of silence. It ends most transcripts with "…", which first read as a dangling end; the first
+  run (p50 518 ms, every paused turn waiting 2.2 s) was before that fix. Its two misses were "Stop." and "Cancel
+  that." heard differently. Wiring its streaming `feed`/`finish_turn` into the engine would remove the per-span
+  session cost; that is not done here.
+
+**Memory and CPU** (`tools/voice_ux_ram.py`, macOS `phys_footprint`, fresh processes; RSS shrank under memory
+compression and gave negative deltas):
+- In a real session (Parakeet loaded first), VAD + Smart Turn add **11.5–11.9 MB** at load and **30.5–33.2 MB** after
+  222 s of audio. The target is ≤ 40 MB.
+- Cold (no other onnxruntime session in the process), they add 38–39 MB at load and 68–74 MB after the runs.
+- The sessions use basic graph optimization, no prepacking, no arena and no memory pattern. That measured ~10 MB less
+  than ENABLE_ALL with prepacking.
+- CPU: VAD 0.003 s per second of audio. Smart Turn 42–47 ms per call (one thread), one call per pause of 200 ms or
+  more. Together ≈ **0.012 CPU-s per audio second**. ASR decodes come on top: one per pause of 64 ms or more, plus a
+  partial about once a second while speaking (mic mode only).
+
+### Live checks (VMs, real executor, clips through `--listen --audio`)
+
+Both VMs, the real executor and tiny-grounder over `tools/vm_mcp.py --session`, under the VM locks
+(`runs/voice-ux/live.sh`, local). The E4B server was the shared one on :8091, with `voice-v6.toml`. The request clip
+is "What's the weather in Paris?". The correction clip "Actually, Lisbon." is queued `--interrupt-delay` seconds after
+the request starts.
+
+| run | delay | where the correction landed | speech end → verdict | verdict applied (after speech end) | steps | result |
+|---|---|---|---|---|---|---|
+| Mac 1 | 0.3 s | during the split, before the first step | 327 ms | 3.2 s (at the first pause point) | url(Lisbon), read | done-verified, 10° |
+| Mac 3 | 3.0 s | during the Paris open step | 292 ms | 9.8 s (the step, then 1.5 s to re-split) | url(Paris), url(Lisbon), read | done-verified, 10° |
+| Win 1 | 0.3 s | during the split | — | before the first step | url(Lisbon), read | done-verified, 15°; Edge on "weather lisbon - Search" |
+| Win 2 | 3.0 s | during the Paris open step | 262 ms | 3.65 s | url(Paris), url(Lisbon), read | done-verified, 15°; Edge on "weather lisbon - Search" |
+
+- Request commit on these runs: 265–304 ms after speech end.
+- Mac 2 (delay 6 s) finished the Paris request before the clip played. "Actually, Lisbon" was then ignored as a
+  correction with nothing running. Since then, a correction within the 8 s follow-up window redoes the last request
+  with the new words. That is unit-tested, but it was not rerun on a VM.
+- Before each run the VMs had windows left over from the other agents' dev tasks. The Mac had Safari on a Google
+  Translate tab, Music, Notes, System Settings and Reminders. Windows had Settings, a `w5-copy-1` File Explorer window
+  and Edge on Google Translate. They were left as they were, and the runs worked around them.
+- osascript over ssh has no accessibility access in the Mac VM, so the Mac window check lists visible apps
+  (`lsappinfo`) instead.
+
+### Dev pass rate (tools/voice_dev_v6.json, Mac, voice-v6.toml)
+
+The dev7 numbers are from `runs/voice/dev7/a-mac`: voice-v6.toml, the same five `m6-*` tasks, at e7419837 +
+the v7 tiny-grounder. This run is at 05bc8209 with the listener in, on typed requests (the benchmark path doesn't use
+the listener; only the one `interrupt_point` call runs, and it returns the plan unchanged).
+
+| task | dev7 | voice-ux | wall dev7 → voice-ux |
+|---|---|---|---|
+| m6-define-1 | pass | pass | 20.0 → 16.2 s |
+| m6-define-2 | fail | fail | 15.3 → 13.2 s |
+| m6-textedit-1 | pass | pass | 5.2 → 3.6 s |
+| m6-playfile-1 | fail | fail | 90.6 → 85.9 s |
+| m6-translate-1 | pass | pass | 15.3 → 9.8 s |
+
+3/5 both times: the same pass set, 0 claimed-but-failed. The walls are lower, but the host load differed, so read
+them as no regression, not as a speed-up. Planner tests: 980 passed, 2 skipped (mlx-whisper, the Apple VM test).
+
+### Left for phase 3 and later
+
+- Speech back with barge-in: buffered system TTS that we play ourselves, echo cancellation (macOS VPIO / Windows
+  communications AEC / WebRTC AEC3), ducking, resume after a backchannel. Until then `--say` is not interruptible by
+  voice, and speech played on speakers can reach the microphone. Use headphones with `--listen --say`.
+- "No, the other one" is classified correctly but can't resolve "the other one" against the last pick's candidates or
+  the ask's options (phase 4). The merged request usually doesn't compile, and the agent then asks what to do instead.
+- A correction doesn't undo a step that already ran (it only re-plans what's left).
+- The TinyASR streaming path in the engine (see above). Partial-text speculative start (phase 7).
+- Real voices: all numbers come from TTS clips. Smart Turn's prosody signal should be stronger on human speech, and the
+  word rules weaker on accents the ASR mishears.
+
 ## Known gaps
+
+- **voice-ux v1:** `--listen` works hands-free with talk-to-interrupt. All numbers come from TTS clips, and the
+  endpointing thresholds were tuned on them. Speaking back is not interruptible and has no echo cancellation (phase 3).
+  "The other one" isn't resolved against candidates. TinyASR is used through span decodes, not its streaming path.
+  See the voice-ux v1 section.
 
 - **voice-v7:** on PR #50's tiny-grounder (70778a22): Mac 21/30 in both arms, but about 0.9 s slower per request
   (`open` takes twice as long). Win web 7/23 against 6/23, no cascade in either arm, and Windows act latency
