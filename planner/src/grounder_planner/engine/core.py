@@ -538,6 +538,7 @@ class Engine:
 
     async def run_request(self, text: str, source: str, hook: Any, heard: str = "") -> None:
         from ..assistant.cli import outcome_line
+        from .summary import clean, user_summary
 
         rid = self.rid
         self._stop_speaking()
@@ -582,6 +583,7 @@ class Engine:
         steps = [r.get("step") or {} for r in voice.get("steps") or [] if r.get("ok")]
         wall = round((time.perf_counter() - started) * 1000, 1)
         if status == "asked":
+            line = user_summary(status, line, record, text)
             self._ask(line, ask_options(line), rid=rid)
             if lst is not None:
                 lst.ask_open = True
@@ -589,16 +591,17 @@ class Engine:
             if lst is not None:
                 lst.ask_open = False
             result = (record.get("done_args") or {}).get("result") or {}
-            msg: dict[str, Any] = {"summary": line, "verified": status == "done-verified", "outcome": status,
+            msg: dict[str, Any] = {"summary": user_summary(status, line, record, text), "evidence": line,
+                                   "verified": status == "done-verified", "outcome": status,
                                    "rid": rid, "ms": wall, "paths": [s.get("path") for s in voice.get("steps") or []]}
             if "answered" in result:
-                msg["answer"] = str(result["answered"])
+                msg["answer"] = clean(str(result["answered"]))
             self.emit("done", **msg)
             if status.startswith("done"):
                 self.last_steps = steps
         self._log(text, heard, source, status, line, wall)
         if self.settings.voice_replies and status != "stopped":
-            self._speak(line if status == "asked" else f"{'Done' if status.startswith('done') else 'Sorry'}. {line}")
+            self._speak(line if status == "asked" else msg["summary"])
         else:
             self.set_state(self.base_phase())
         if self._clips and self.listen_on:

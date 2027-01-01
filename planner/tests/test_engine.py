@@ -806,3 +806,86 @@ def test_a_speech_backend_exit_is_a_startup_error_not_a_dead_daemon():
             await srv.close()
 
     asyncio.run(go())
+
+
+# ----------------------------------------------------------------------------- done.summary: user-facing sentences
+
+def rec(*steps, result=None, ok=True, error="", evidence="front window 'Untitled - Notepad' (uia-1050430)"):
+    reports = [{"step": {"type": t, "args": a}, "ok": ok, "verified": ok, "path": "rule", "evidence": evidence,
+                "error": error} for t, a in steps]
+    return {"done_args": {"result": result if result is not None else {"completed": True}},
+            "voice": {"steps": reports}}
+
+
+REF_LIKE = ("uia-", "ax-", "web-", ":r", "ref=")
+
+
+@pytest.mark.parametrize("steps,want", [
+    ([("open", {"app": "Notepad"})], "Opened Notepad."),
+    ([("open", {"url": "https://www.bbc.co.uk/news"})], "Opened bbc.co.uk."),
+    ([("quit", {"app": "Calculator"})], "Quit Calculator."),
+    ([("toggle", {"setting": "clipboard history", "on": True})], "Turned on clipboard history."),
+    ([("toggle", {"setting": "dark mode", "on": False})], "Turned off dark mode."),
+    ([("set_value", {"control": "volume", "value": 30, "unit": "%"})], "Set volume to 30%."),
+    ([("set_value", {"control": "volume", "mute": True})], "Muted the sound."),
+    ([("open", {"app": "Notepad"}), ("type", {"text": "buy milk"})], "Opened Notepad and typed 'buy milk'."),
+    ([("go_to", {"place": "youtube"}), ("search", {"query": "lofi"}), ("click", {"target": "first result"})],
+     "Went to youtube, searched for 'lofi' and clicked first result."),
+    ([("rename", {"item": "a.txt", "new_name": "b.txt"})], "Renamed a.txt to b.txt."),
+    ([("new_folder", {"name": "Taxes"})], "Made the folder Taxes."),
+    ([("open_folder", {"folder": "Documents"})], "Opened Documents."),
+    ([("screenshot", {})], "Took a screenshot."),
+    ([("save_as", {"path": "notes.txt"})], "Saved it as notes.txt."),
+    ([("add_reminder", {"text": "call mom"})], "Added the reminder 'call mom'."),
+])
+def test_summary_says_what_the_steps_did(steps, want):
+    from grounder_planner.engine.summary import user_summary
+
+    got = user_summary("done-verified", "front window 'Untitled - Notepad' (uia-1050430)", rec(*steps), "x")
+    assert got == want and not any(r in got for r in REF_LIKE)
+
+
+def test_summary_answers_blocks_and_the_rest():
+    from grounder_planner.engine.summary import clean, user_summary
+
+    weather = rec(("read", {"question": "weather"}), result={"answered": "14°C"})
+    assert user_summary("done-verified", "14°C", weather, "what's the weather in Lisbon") == "It's 14°C in Lisbon."
+    assert user_summary("done-verified", "x", rec(result={"answered": "Paris is the capital (web-1:r2:n5)"}),
+                        "what is the capital of France") == "Paris is the capital."
+    blocked = rec(("go_to", {"place": "example.com"}), ("click", {"target": "the search box"}), ok=False,
+                  error="not found: no control matches", result={"blocked": "click: no match for 'search box' (web-1:r3:n9)"})
+    blocked["voice"]["steps"][0]["ok"] = True
+    assert user_summary("blocked", "click ... (web-1:r3:n9)", blocked, "search example.com") == "Couldn't find the search box."
+    assert user_summary("blocked", "", rec(result={"not_found": "the search box on that page"})) \
+        == "Couldn't find the search box on that page."
+    assert user_summary("blocked", "", rec(("open", {"app": "Paint"}), ok=False, error="timeout",
+                                           result={"blocked": "x"})) == "Couldn't open Paint."
+    assert user_summary("blocked", "", rec(result={"blocked": "Notes has no New Note button (ax-notes:r4:n2)"})) \
+        == "Notes has no New Note button."
+    assert user_summary("done-unverified", "", rec(("open", {"app": "Notepad"}))) \
+        == "Opened Notepad, but I couldn't confirm it worked."
+    assert user_summary("stopped", "Stopped.", {}) == "Stopped."
+    assert user_summary("error", "RuntimeError: MCP closed (uia-1)", {}) == "Something went wrong. Please try again."
+    assert user_summary("blocked", "stopped (wall): no result", {}) == "I couldn't do that."
+    assert user_summary("asked", "Which one do you mean: 'Save' or 'Save as' (uia-55)?", {}) \
+        == "Which one do you mean: 'Save' or 'Save as'?"
+    assert clean("front window 'Untitled - Notepad' (uia-1050430)") == "front window 'Untitled - Notepad'"
+    assert clean("done ax-calculator:r3:n12 and ref=web-1:r2:n5") == "done and"
+
+
+def test_done_event_has_a_user_summary_and_raw_evidence():
+    class NotepadRunner(FakeRunner):
+        async def request(self, text):
+            rec_ = await super().request(text)
+            for r in rec_["voice"]["steps"]:
+                r["evidence"] = "front window 'Untitled - Notepad' (uia-1050430)"
+            return rec_
+
+    async def fn(eng, c):
+        await c.send(type="text", request="open notepad")
+        done = await c.until(lambda m: m["type"] == "done")
+        assert done["summary"] == "Opened Notepad." and done["outcome"] == "done-verified"
+        assert done["evidence"] == "front window 'Untitled - Notepad' (uia-1050430)"
+        assert all(not any(r in s["label"] for r in REF_LIKE) for s in c.of("plan")[0]["steps"])
+
+    run_engine(fn, runner=NotepadRunner(steps=[Step("open", {"app": "Notepad"})]))

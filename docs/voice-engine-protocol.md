@@ -83,7 +83,7 @@ without asking.
 | `plan` | `steps: [{id, label, status}]`, `rid` | a request's plan; sent again whole after a re-plan (correction, addition, recovery) |
 | `step` | `id`, `status: running\|done\|failed\|skipped`, `label`, `evidence`, `rid`, `verified?`, `path?` | a step starts or ends |
 | `ask` | `id`, `question`, `options: [label]`, `rid?` | the agent needs an answer (`options` empty: free text) |
-| `done` | `summary`, `verified: bool`, `answer?`, `outcome`, `rid`, `ms`, `paths` | a request ended |
+| `done` | `summary`, `evidence`, `verified: bool`, `answer?`, `outcome`, `rid`, `ms`, `paths` | a request ended |
 | `error` | `code`, `message`, `command?`, `rid?` | a command was refused or something failed |
 | `level` | `rms` (0..1) | microphone level for the waveform, at most 15 a second, only while the mic is open |
 | `setup` | `item`, `status`, `progress` (0..1 or null), `detail?`, `guide?`, `bytes?`, `total?`, `path?`, ... | first-run checks and downloads, service status |
@@ -112,8 +112,16 @@ crashed), and the engine stays usable.
 - `outcome`: `done-verified` (every step confirmed on screen), `done-unverified` (it did it but could not check),
   `blocked` (it could not do it; `summary` says why), `stopped` (`stop{}` or "stop" said while acting), `error`.
 - `verified` is true only for `done-verified`. `answer` is set for questions ("what's the weather in Lisbon" → `"15°"`).
-- `summary` is the one line to show (and to speak); `ms` is the request's wall time; `paths` is how each step ran
-  (`rule`, `skill`, `url`, `shell`, `planner`, ...), for diagnostics.
+- `summary` is one short sentence for the user, built from what the steps did, the answer or the reason it stopped
+  (`engine/summary.py`). It is what the app shows and what is spoken. Examples: "Opened Notepad.", "Turned on clipboard
+  history.", "Opened Notepad and typed 'buy milk'.", "It's 14°C in Lisbon.", "Couldn't find the search box.",
+  "Opened Notepad, but I couldn't confirm it worked.", "Stopped.". It never contains a ref or a surface id
+  (`uia-…`, `ax-…:r3:n12`, `web-1:r2:n5`).
+- `evidence` is the runner's raw outcome line, for logs and diagnostics only (e.g.
+  `front window 'Untitled - Notepad' (uia-1050430)`). Don't show it to the user. The same goes for `step.evidence`.
+- `answer` has refs stripped too. `ask.question` and `plan`/`step` labels are user-facing and never carry refs.
+- `ms` is the request's wall time; `paths` is how each step ran (`rule`, `skill`, `url`, `shell`, `planner`, ...),
+  for diagnostics.
 
 ### `setup` items and statuses
 

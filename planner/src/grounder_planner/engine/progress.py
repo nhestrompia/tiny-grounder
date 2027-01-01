@@ -20,7 +20,13 @@ VERBS = {
 
 
 def step_label(step: Any) -> str:
-    """A short human label for a step ("Open Notes", "Type 'buy milk'", "Turn on dark mode")."""
+    """A short human label for a step ("Open Notes", "Type 'buy milk'", "Turn on dark mode"); never a ref."""
+    from .summary import clean
+
+    return clean(_label(step))
+
+
+def _label(step: Any) -> str:
     kind = getattr(step, "type", "") or (step.get("type", "") if isinstance(step, dict) else "")
     args = getattr(step, "args", None)
     if args is None and isinstance(step, dict):
