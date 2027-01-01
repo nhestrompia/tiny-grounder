@@ -308,13 +308,18 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         if os.environ.get("VOICE_DEV_NO_SHELL"):
             shell_env.pop("GROUNDER_VOICE_SHELL")
         started = time.time()
-        with open(out / f"{t['id']}.out", "w") as fh:
-            # VOICE_DEV_PLANNER: another checkout's planner (the frozen v4 worktree) under this harness's setup and checks
-            planner_bin = os.environ.get("VOICE_DEV_PLANNER") or str(REPO / "planner/.venv/bin/grounder-planner")
-            subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", planner_bin, "run",
-                            "--config", config, "--platform", "windows" if kind == "win" else "desktop", "--goal", f"Goal: {goal}",
-                            "--server-command", server, "--trace", str(trace), "--result-json", str(res),
-                            "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, env=shell_env)
+        if row.get("ask"):
+            # the heard check asks before acting (grounder-voice says the question and waits): nothing runs
+            res.write_text(json.dumps({"answer": {"blocked": row["ask"]}, "voice": {"plan_path": "heard-ask", "steps": []}}))
+            (out / f"{t['id']}.out").write_text(f"heard check asks: {row['ask']}\n")
+        else:
+            with open(out / f"{t['id']}.out", "w") as fh:
+                # VOICE_DEV_PLANNER: another checkout's planner (the frozen v4 worktree) under this harness's setup and checks
+                planner_bin = os.environ.get("VOICE_DEV_PLANNER") or str(REPO / "planner/.venv/bin/grounder-planner")
+                subprocess.run(["perl", "-e", "alarm shift; exec @ARGV", "200", planner_bin, "run",
+                                "--config", config, "--platform", "windows" if kind == "win" else "desktop", "--goal", f"Goal: {goal}",
+                                "--server-command", server, "--trace", str(trace), "--result-json", str(res),
+                                "--max-wall-seconds", "150"], cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, env=shell_env)
         row["wall"] = round(time.time() - started, 1)
         row["passed"] = check(vm, t)
         if t.get("_seen"):
@@ -351,6 +356,8 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         got = str((answer or {}).get("blocked") or "") if isinstance(answer, dict) else ""
         row["passed"] = bool(row["passed"] and not row["claimed"] and re.search(t["expect_ask"], got, re.I))
     row["false_success"] = bool(row["claimed"] and not row["passed"])
+    # a question instead of an action (the heard check's "Did you mean Yelp?", an out-of-range level): no claim
+    row["asked"] = bool(isinstance(answer, dict) and str(answer.get("blocked") or "").rstrip().endswith("?") and not row["passed"])
     out_text = (out / f"{t['id']}.out").read_text(errors="replace") if (out / f"{t['id']}.out").exists() else ""
     # a task that hit a dead model server says nothing about the agent: INVALID, and the caller reruns it once
     row["invalid"] = any(x in out_text for x in DEAD_SERVER) or not healthy()
@@ -394,7 +401,8 @@ def hear_clip(t: dict, vm, kind: str) -> dict:
     ref, hyp = normalize(clean(t["request"])), normalize(r["request"])
     errs = edit_distance(ref, hyp)
     return {"asr": asr, "heard": r["heard"], "spoken": r["request"], "asr_ms": r["asr_ms"], "asr_load_s": r.get("load_s"),
-            "names": len(names), "word_errors": errs, "misheard": errs > 0}
+            "names": len(names), "word_errors": errs, "misheard": errs > 0, "ask": r.get("ask", ""),
+            "offer": r.get("offer", ""), "fixes": r.get("fixes", []), "unsure": r.get("unsure", [])}
 
 
 def report(dirs: list[Path]) -> None:
@@ -407,6 +415,7 @@ def report(dirs: list[Path]) -> None:
             if not rs:
                 continue
             print(f"   {plat}: pass {sum(r['passed'] for r in rs)}/{len(rs)}, false successes {sum(r['false_success'] for r in rs)}, "
+                  f"asked {sum(bool(r.get('asked')) for r in rs)}, "
                   f"compiled {sum(r['compiled'] for r in rs)}/{len(rs)}, model calls {sum(r.get('model_calls') or 0 for r in rs)}, "
                   f"median {statistics.median([r.get('wall') or 0 for r in rs]):.1f}s")
             for r in rs:

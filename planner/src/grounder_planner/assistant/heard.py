@@ -2,6 +2,7 @@
 
     transcript = asr.transcribe(samples, context=names)        # TinyASR biases toward ``names``; Parakeet ignores them
     request    = clean(resolve_entities(repair_extensions(transcript), names, protect_new_names=True).text)
+    checked    = check_heard(request, names, asr.last_words)   # known-site match, confirm questions (heard_check.py)
 
 ``names`` are the on-screen names for this turn (``ScreenNames``): file names the session's receipts showed, the
 target's running apps, and any the caller adds (a dev task's scratch folder). The resolver and TinyASR's context
@@ -24,6 +25,7 @@ from typing import Any, Iterable
 
 from ..speech.context import dedupe, parse_lsappinfo
 from .cleanup import clean
+from .heard_check import Checked, check_heard
 
 
 class ParakeetTurn:
@@ -89,8 +91,10 @@ def hear(asr: Any, samples: Any, names: Iterable[str] = ()) -> dict[str, Any]:
     started = time.monotonic()
     transcript = asr.transcribe(samples, context=names)
     asr_ms = (time.monotonic() - started) * 1000
-    return {"heard": transcript, "request": resolve_request(transcript, names) if transcript else "",
-            "asr_ms": round(asr_ms, 1), "names": len(names)}
+    request = resolve_request(transcript, names) if transcript else ""
+    checked = check_heard(request, names, getattr(asr, "last_words", None)) if request else Checked("")
+    return {"heard": transcript, "request": checked.request, "ask": checked.ask, "offer": checked.offer, "fixes": checked.fixes,
+            "unsure": checked.unsure, "asr_ms": round(asr_ms, 1), "names": len(names)}
 
 
 # ------------------------------------------------------------------ on-screen names

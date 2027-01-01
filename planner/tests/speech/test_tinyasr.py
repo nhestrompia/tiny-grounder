@@ -4,6 +4,8 @@ A real-helper smoke test runs when the helper is built and the models are fetche
 """
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -191,6 +193,21 @@ def test_real_helper_silence_and_rss():
         asr.close()
 
 
+@pytest.mark.skipif(bool(tinyasr.available()) or not shutil.which("say"), reason="needs the helper, models and macOS say")
+def test_real_helper_reports_word_confidences(tmp_path):
+    clip = tmp_path / "v.wav"
+    subprocess.run(["say", "-v", "Samantha", "--data-format=LEI16@16000", "-o", str(clip),
+                    "set the volume to twenty percent"], check=True)
+    asr = TinyASRSpeechInput()
+    try:
+        utt = asr.transcribe_file(clip, realtime=False)
+        assert "volume" in utt.text.casefold()
+        assert [w for w, _ in utt.words] == utt.text.split() and asr.last_words == utt.words
+        assert all(0.0 <= c <= 1.0 for _, c in utt.words) and max(c for _, c in utt.words) > 0.5
+    finally:
+        asr.close()
+
+
 def test_grounder_voice_audio_clips_stream_through_tinyasr(fake, tmp_path):
     import argparse
     import wave
@@ -204,6 +221,7 @@ def test_grounder_voice_audio_clips_stream_through_tinyasr(fake, tmp_path):
         w.setframerate(16000)
         w.writeframes(np.zeros(4800, dtype="<i2").tobytes())
     args = argparse.Namespace(once="", typed=False, audio=[str(clip)], config="", asr="tinyasr")
-    (heard, _, asr_ms, request), = list(inputs(args, lambda: ["invoice.pdf"]))
+    (heard, _, asr_ms, request, checked), = list(inputs(args, lambda: ["invoice.pdf"]))
+    assert checked is not None and not checked.ask
     # streamed in 0.1 s blocks, the 300 ms pad at finish, the first screen name as context
     assert heard == "heard 4800 pad 300 invoice.pdf" and request == heard and asr_ms >= 0

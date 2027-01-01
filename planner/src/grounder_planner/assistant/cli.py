@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from .cleanup import clean
+from .heard_check import answer_to
 
 PLANNER_DIR = Path(__file__).resolve().parents[3]
 REPO = PLANNER_DIR.parent
@@ -104,17 +105,25 @@ class Transcriber:
         cfg = load_config(args.config, {"speech.asr": args.asr} if getattr(args, "asr", "") else {})
         self.speech = cfg.speech
         self.asr = make_asr(cfg.speech)
+        self.checked: Any = None  # the last turn's heard check (heard_check.Checked)
 
     @property
     def streams(self) -> bool:
         return hasattr(self.asr, "start_turn")
 
+    def _request(self, heard: str, names: list[str]) -> str:
+        """The repair path, then the heard check (heard_check.py): ``self.checked`` holds its question, if any."""
+        from .heard import resolve_request
+        from .heard_check import Checked, check_heard
+
+        request = resolve_request(heard, names) if heard else ""
+        self.checked = check_heard(request, names, getattr(self.asr, "last_words", None)) if request else Checked("")
+        return self.checked.request
+
     def __call__(self, samples, names: list[str] | None = None) -> tuple[str, str]:
         """(what was heard, the request to act on): one decode of the whole span."""
-        from .heard import resolve_request
-
         heard = str(self.asr.transcribe(samples, context=names or [])).strip()
-        return heard, (resolve_request(heard, names or []) if heard else "")
+        return heard, self._request(heard, names or [])
 
     # streaming recognizers (TinyASR): the turn is decoded while it is spoken; only the finish follows speech end
     def begin(self, names: list[str] | None = None) -> None:
@@ -125,10 +134,8 @@ class Transcriber:
         self.asr.feed(samples)
 
     def end(self) -> tuple[str, str]:
-        from .heard import resolve_request
-
         heard = self.asr.finish_turn().text.strip()
-        return heard, (resolve_request(heard, self.names) if heard else "")
+        return heard, self._request(heard, self.names)
 
     def close(self) -> None:
         close = getattr(self.asr, "close", None)
@@ -367,7 +374,7 @@ def inputs(args: argparse.Namespace, names: Any = None):
     ``names()``: the on-screen names for the next spoken turn (recognizer context and resolver candidates)."""
     names = names or (lambda: [])
     if args.once:
-        yield args.once, time.monotonic(), 0.0, ""
+        yield args.once, time.monotonic(), 0.0, "", None
         return
     if args.typed:
         print("grounder-voice (typed). Empty line or Ctrl-D to quit.")
@@ -378,7 +385,7 @@ def inputs(args: argparse.Namespace, names: Any = None):
                 return
             if not text:
                 return
-            yield text, time.monotonic(), 0.0, ""
+            yield text, time.monotonic(), 0.0, "", None
     if args.audio:
         import numpy as np
 
@@ -404,7 +411,7 @@ def inputs(args: argparse.Namespace, names: Any = None):
                 else:
                     heard_at = time.monotonic()  # the clip has ended: speech end
                     text, request = asr(audio, screen)
-                yield text, heard_at, (time.monotonic() - heard_at) * 1000, request
+                yield text, heard_at, (time.monotonic() - heard_at) * 1000, request, asr.checked
         finally:
             asr.close()
         return
@@ -433,7 +440,7 @@ def inputs(args: argparse.Namespace, names: Any = None):
             if not text:
                 print("  (heard nothing)")
                 continue
-            yield text, heard_at, asr_ms, request
+            yield text, heard_at, asr_ms, request, asr.checked
     finally:
         asr.close()
 
@@ -479,6 +486,7 @@ async def session(args: argparse.Namespace, log: Path) -> int:
     spoken = bool(args.audio or not (args.once or args.typed))
     source = inputs(args, screen_names(runner) if spoken else None)
     done = object()
+    pending = None  # a heard check's open question (heard_check.Checked)
     try:
         if spoken and not args.fresh_session:
             await runner.connect()  # the session (and its VM lock) first: the first turn's names come from it
@@ -486,7 +494,25 @@ async def session(args: argparse.Namespace, log: Path) -> int:
             got = await asyncio.to_thread(next, source, done)
             if got is done:
                 return 0
-            text, heard_at, asr_ms, request = got
+            text, heard_at, asr_ms, request, checked = got
+            if pending is not None:
+                # the reply to the last turn's question: a yes runs what it offered, a no drops it, else a new request
+                what, reply = answer_to(pending, request or clean(text))
+                pending = None
+                if what == "drop":
+                    print("  (dropped)", flush=True)
+                    continue
+                if what == "run":
+                    request, checked = reply, None
+            if checked is not None and checked.ask:
+                pending = checked
+                print(f"  heard: {text!r} -> asks: {checked.ask}", flush=True)
+                if args.say:
+                    speak(checked.ask)
+                with log.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"time": time.time(), "heard": text, "request": checked.request, "status": "asked",
+                                         "result": checked.ask, "unsure": checked.unsure}, ensure_ascii=False) + "\n")
+                continue
             await handle(text, runner, heard_at, asr_ms, log, request)
     finally:
         await runner.close()

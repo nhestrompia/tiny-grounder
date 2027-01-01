@@ -1,0 +1,56 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..da2a654 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -199,6 +199,16 @@ impl Models {
+         Ok(())
+     }
+ 
++    /// grounder-voice patch: the n-best lists this thread's beam searches recorded since the last call (TDT models, beam
++    /// > 1), oldest search first, each best first as (words, total log-probability).
++    #[cfg(feature = "std")]
++    pub fn take_nbest(&self) -> Vec<Vec<(Vec<String>, f32)>> {
++        let lists = crate::model::NBEST.with(|n| core::mem::take(&mut *n.borrow_mut()));
++        lists.into_iter().map(|l| l.into_iter().map(|(toks, lp)| {
++            (text::words(&self.asr.pieces, &toks, 0.0).into_iter().map(|w| w.w).collect(), lp)
++        }).collect()).collect()
++    }
++
+     /// Run the bigger steps on up to `threads` threads (1, the default: only the calling one). The extra threads
+     /// start on first use, from the thread that calls in, and inherit its CPU affinity (Linux, Android): pin that
+     /// thread to the cores you want them on. Results are the same for any number of threads.
+diff --git a/src/model.rs b/src/model.rs
+index d9b2588..ecfc84b 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1303,6 +1303,13 @@ impl IhCache {
+ /// Most zero-duration tokens on one frame in TDT greedy before it is forced on (the server scorer's max_sym).
+ const TDT_MAX_SYM: usize = 5;
+ 
++// grounder-voice patch: each TDT beam search records its finished hypotheses (best first, up to 8, total
++// log-probability incl. context bonus) on the calling thread; Models::take_nbest takes them.
++#[cfg(feature = "std")]
++std::thread_local! {
++    pub(crate) static NBEST: core::cell::RefCell<Vec<Vec<(Vec<Token>, f32)>>> = core::cell::RefCell::new(Vec::new());
++}
++
+ /// One beam-search hypothesis: decoder state, total log-probability, tokens, context graph state.
+ #[derive(Clone)]
+ pub struct Hyp {
+@@ -2350,6 +2357,16 @@ impl Model {
+                 h.logp += cg.finalize(h.ctx);
+             }
+         }
++        #[cfg(feature = "std")]
++        NBEST.with(|n| {
++            let mut d: Vec<&Hyp> = done.iter().collect();
++            d.sort_by(|a, b| b.logp.total_cmp(&a.logp));
++            let mut n = n.borrow_mut();
++            n.push(d.iter().take(8).map(|h| (h.toks.clone(), h.logp)).collect());
++            if n.len() > 64 {
++                n.remove(0);  // a long live session keeps only its newest searches
++            }
++        });
+         Model::best(&done)
+     }
+ 

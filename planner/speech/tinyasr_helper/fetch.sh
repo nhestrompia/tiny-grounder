@@ -6,6 +6,7 @@
 #
 # Crate:   github.com/dkaraush/tinyasr @ $CRATE_REV (Apache-2.0), sparse + blobless fetch of Cargo.toml/src/include only,
 #          into vendor/tinyasr (gitignored). Its sha256 is over "sha256  path" lines of those files, sorted.
+#          confidence.patch (ours) is then applied and the result checked against crate.patched.sha256.
 # Weights: huggingface.co/TelegramMessenger/TinyASR @ $HF_REV (Apache-2.0), gzipped files checked before and after
 #          gunzip, into $TINYASR_HOME (default ~/.cache/grounder-voice/tinyasr/$HF_REV). Nothing lands in the repo.
 set -euo pipefail
@@ -33,10 +34,17 @@ if [ ! -d vendor/tinyasr/.git ] || [ "$(git -C vendor/tinyasr rev-parse HEAD 2>/
   git -C vendor/tinyasr checkout -q FETCH_HEAD
 fi
 [ "$(git -C vendor/tinyasr rev-parse HEAD)" = "$CRATE_REV" ] || { echo "crate is not at $CRATE_REV" >&2; exit 1; }
+git -C vendor/tinyasr checkout -q -- .   # the pristine files first (a rerun finds them patched)
 got=$(crate_sha)
 want=$(cat crate.sha256)
 [ "$got" = "$want" ] || { echo "crate sha256 $got != $want (crate.sha256)" >&2; exit 1; }
 echo "crate ok: $CRATE_REV sha256 $got"
+# our one patch: each beam search records its n-best on the calling thread (Models::take_nbest), for word confidences
+git -C vendor/tinyasr apply "$(pwd)/confidence.patch"
+got=$(crate_sha)
+want=$(cat crate.patched.sha256)
+[ "$got" = "$want" ] || { echo "patched crate sha256 $got != $want (crate.patched.sha256)" >&2; exit 1; }
+echo "patched ok: confidence.patch sha256 $got"
 
 # -- weights
 mkdir -p "$HOME_DIR"

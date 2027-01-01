@@ -19,7 +19,8 @@
 //! Output, one JSON object per line:
 //!   {"ev":"ready","load_s":..,"peak_rss":..,"langs":[..]}
 //!   {"ev":"partial","sid":..,"text":..,"audio_s":..}         committed + not-yet-final words, when the text changes
-//!   {"ev":"final","sid":..,"text":..,"audio_s":..,"finish_s":..}   finish_s: wall time of finish() alone
+//!   {"ev":"final","sid":..,"text":..,"audio_s":..,"finish_s":..,"nbest":[..]}   finish_s: wall time of finish()
+//!       alone; nbest: the turn's beam-search n-best lists (confidence.patch on the pinned crate), oldest search first
 //!   {"ev":"interrupt","sid":..,"word":..,"text":..,"stage":S,"audio_s":..}   once per keyword and stage S:
 //!       "partial" (anywhere in the live text), "repeat" (two updates in a row), "open" (committed or full-context
 //!       re-decoded text, which the keyword bias acts on), "final" (after finish)
@@ -75,6 +76,19 @@ fn text_of(words: &[tinyasr::Word]) -> String {
         t.push_str(&w.text);
     }
     t
+}
+
+/// The session's beam-search n-best lists (confidence.patch on the pinned crate), oldest search first, each best
+/// first: [[[["word", ...], logp], ...], ...].
+fn nbest_json(lists: &[Vec<(Vec<String>, f32)>]) -> String {
+    let list = |l: &Vec<(Vec<String>, f32)>| {
+        let hyps: Vec<String> = l.iter().map(|(ws, lp)| {
+            let ws: Vec<String> = ws.iter().map(|w| format!("\"{}\"", esc(w))).collect();
+            format!("[[{}],{:.3}]", ws.join(","), if lp.is_finite() { *lp } else { -1e9 })
+        }).collect();
+        format!("[{}]", hyps.join(","))
+    };
+    format!("[{}]", lists.iter().map(list).collect::<Vec<_>>().join(","))
 }
 
 /// Lower-case letter/apostrophe tokens: what keyword matching compares.
@@ -158,6 +172,7 @@ fn worker(m: &tinyasr::Models, lang: &str, beam: usize, sid: String, rx: std::sy
     for cmd in rx {
         match cmd {
             Cmd::Start { score, kw, phrases } => {
+                let _ = m.take_nbest();  // this thread's searches from an earlier session
                 match tinyasr::Session::new(m, lang, tinyasr::Options { beam, ..Default::default() }) {
                     Ok(mut s) => {
                         let p: Vec<&str> = phrases.iter().map(|x| x.as_str()).filter(|x| !x.trim().is_empty()).collect();
@@ -185,8 +200,8 @@ fn worker(m: &tinyasr::Models, lang: &str, beam: usize, sid: String, rx: std::sy
                     let fin = t.elapsed().as_secs_f64();
                     l.apply(&sid, &out, ev, "final");
                     let text = text_of(&l.committed);
-                    emit(&out, format!("{{\"ev\":\"final\",\"sid\":\"{}\",\"text\":\"{}\",\"audio_s\":{:.3},\"finish_s\":{:.4}}}",
-                                       esc(&sid), esc(&text), l.n as f64 / 16000.0, fin));
+                    emit(&out, format!("{{\"ev\":\"final\",\"sid\":\"{}\",\"text\":\"{}\",\"audio_s\":{:.3},\"finish_s\":{:.4},\"nbest\":{}}}",
+                                       esc(&sid), esc(&text), l.n as f64 / 16000.0, fin, nbest_json(&m.take_nbest())));
                 } else {
                     emit(&out, format!("{{\"ev\":\"final\",\"sid\":\"{}\",\"text\":\"\",\"audio_s\":0,\"finish_s\":0,\"no_session\":true}}", esc(&sid)));
                 }

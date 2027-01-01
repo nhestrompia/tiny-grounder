@@ -22,6 +22,7 @@ Environment: ``TINYASR_HELPER`` (the binary), ``TINYASR_HOME`` (the model folder
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -93,6 +94,36 @@ def to_pcm16(samples: Any) -> bytes:
     if arr.dtype == np.int16:
         return arr.tobytes()
     return (np.clip(np.asarray(arr, dtype=np.float32), -1.0, 32767 / 32768) * 32768.0).astype("<i2").tobytes()
+
+
+def _wkey(w: str) -> str:
+    return re.sub(r"[^\w%']+", "", w.casefold())
+
+
+def word_confidence(text: str, nbest: list) -> list[tuple[str, float]]:
+    """Each final word with the beam's agreement on it (0..1): the newest search whose best hypothesis has the word,
+    and the posterior share (softmax of the total log-probabilities) of that search's hypotheses that have it too.
+    A word no search wrote (a formatter's) is 1.0. ``nbest``: the helper's lists, oldest first, each
+    [[words, logp], ...] best first."""
+    lists = []
+    for lst in nbest:
+        hyps = [([_wkey(w) for w in h[0]], float(h[1])) for h in lst if isinstance(h, list) and len(h) == 2]
+        if not hyps:
+            continue
+        top = max(lp for _, lp in hyps)
+        ps = [math.exp(lp - top) for _, lp in hyps]
+        z = sum(ps) or 1.0
+        lists.append([(set(ws), ws, p / z) for (ws, _), p in zip(hyps, ps)])
+    out = []
+    for w in text.split():
+        k = _wkey(w)
+        conf = 1.0
+        for hyps in reversed(lists):
+            if k and k in hyps[0][0]:
+                conf = sum(p for ws, _, p in hyps if k in ws)
+                break
+        out.append((w, round(min(1.0, conf), 3)))
+    return out
 
 
 @dataclass(frozen=True)
@@ -262,6 +293,7 @@ class TinyASRSpeechInput(SpeechInput):
         self.interrupts: list[InterruptEvent] = []  # hits that fired (one per word, ``fire_stages``)
         self.hits: list[InterruptEvent] = []  # every stage the helper reported (diagnostics)
         self.listener_text = ""
+        self.last_words: list[tuple[str, float]] = []  # the last turn's final words and their confidences
 
     # -- lifecycle ---------------------------------------------------------------------------
     def load(self) -> None:
@@ -333,6 +365,9 @@ class TinyASRSpeechInput(SpeechInput):
             utt.events.append(TranscriptEvent("final", "", time.perf_counter() - self._t0))
         elif utt.final is None:  # the event thread appends it before waking us; this is only a guard
             utt.events.append(TranscriptEvent("final", str(ev.get("text", "")).strip(), ev["_t"] - self._t0))
+        if ev.get("ev") == "final":
+            utt.words = word_confidence(str(ev.get("text", "")), ev.get("nbest") or [])
+        self.last_words = utt.words
         self.helper.on(sid, None)
         self._utt = None
         return utt
