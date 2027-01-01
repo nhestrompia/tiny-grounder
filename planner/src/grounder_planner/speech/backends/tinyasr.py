@@ -21,6 +21,7 @@ Environment: ``TINYASR_HELPER`` (the binary), ``TINYASR_HOME`` (the model folder
 """
 from __future__ import annotations
 
+import collections
 import json
 import math
 import os
@@ -42,6 +43,9 @@ PACK = "en-ru-uk"
 CONTEXT_SCORE = 1.3
 INTERRUPT_SCORE = 1.5
 PAD_MS = 300
+STDERR_LINES = 200  # the helper's stderr tail kept in memory
+STDERR_LINE_CHARS = 500
+RELEASE_TIMEOUT = 2.0  # a close after a failed finish waits this long at most
 # silence the helper can push before each session's first audio (--lead-ms). A turn opened at speech onset starts
 # with a word and the VAD marks speech late; 800 ms of lead fixed more short commands, but it cost 1.4 points e2e on
 # the 150-clip study subset (89.0 -> 87.6), so it's off: the empty-turn span decode, the command context and the
@@ -241,6 +245,20 @@ class Helper:
         self.ready = ready
         self._reader = threading.Thread(target=self._read, name="tinyasr-events", daemon=True)
         self._reader.start()
+        # the crate and onnxruntime may write to stderr at any time: a full 64 KB pipe would block the helper, so it is
+        # drained for the helper's whole life into a bounded tail (``stderr_tail``, for error reports)
+        self._stderr: collections.deque[str] = collections.deque(maxlen=STDERR_LINES)
+        self._err_reader = threading.Thread(target=self._drain_stderr, name="tinyasr-stderr", daemon=True)
+        self._err_reader.start()
+
+    def _drain_stderr(self) -> None:
+        assert self.proc.stderr is not None
+        for line in self.proc.stderr:
+            self._stderr.append(line.decode(errors="replace").rstrip()[:STDERR_LINE_CHARS])
+
+    def stderr_tail(self) -> list[str]:
+        """The helper's last stderr lines (at most ``STDERR_LINES``)."""
+        return list(self._stderr)
 
     def _read(self) -> None:
         assert self.proc.stdout is not None
@@ -447,7 +465,15 @@ class TinyASRSpeechInput(SpeechInput):
         utt.end_audio_t = time.perf_counter() - self._t0
         utt.audio_s = self._n / self.sample_rate
         sid = self._sid
-        ev = self.helper.finish(sid, self.pad_ms if pad_ms is None else pad_ms)
+        try:
+            ev = self.helper.finish(sid, self.pad_ms if pad_ms is None else pad_ms)
+        except BaseException:
+            # a stalled helper (TimeoutError): the turn is over either way, its callback goes
+            self.helper.on(sid, None)
+            self._utt = None
+            if sid == "main":
+                self._turn_open = False
+            raise
         if sid == "main":
             self._turn_open = False
         if ev.get("ev") != "final":
@@ -645,12 +671,18 @@ class TinyASRStream:
         utt = self.utterance
         utt.end_audio_t = time.perf_counter() - self._t0
         utt.audio_s = self._n / 16000
-        ev = self.helper.finish(self.sid, self.speech.pad_ms if pad_ms is None else pad_ms, timeout)
-        if ev.get("ev") != "final":
-            utt.error = str(ev.get("msg") or ev)
-        if utt.final is None:
-            utt.events.append(TranscriptEvent("final", "", time.perf_counter() - self._t0))
-        self._release()
+        try:
+            ev = self.helper.finish(self.sid, self.speech.pad_ms if pad_ms is None else pad_ms, timeout)
+        except BaseException:
+            self._release(quiet=True)  # a stalled helper (TimeoutError): the stream is gone all the same
+            raise
+        try:
+            if ev.get("ev") != "final":
+                utt.error = str(ev.get("msg") or ev)
+            if utt.final is None:
+                utt.events.append(TranscriptEvent("final", "", time.perf_counter() - self._t0))
+        finally:
+            self._release()
         return utt
 
     def close(self) -> None:
@@ -658,10 +690,18 @@ class TinyASRStream:
         if self.open:
             self._release()
 
-    def _release(self) -> None:
+    def _release(self, quiet: bool = False) -> None:
+        """Forget the stream here, then ask the helper to drop the session and end its worker thread. ``quiet``
+        (after a failed finish): the close is still sent, but a helper that doesn't answer doesn't raise."""
         self.open = False
         try:
-            self.helper.close_session(self.sid)
+            if quiet:
+                try:
+                    self.helper.close_session(self.sid, timeout=RELEASE_TIMEOUT)
+                except (TimeoutError, RuntimeError, OSError):
+                    pass
+            else:
+                self.helper.close_session(self.sid)
         finally:
             self.helper.on(self.sid, None)
             self.speech._streams.discard(self.sid)

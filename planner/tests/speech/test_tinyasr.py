@@ -52,12 +52,19 @@ FAKE = textwrap.dedent(r'''
             s = sess.pop(f[1], None)
             if s is None:
                 emit(ev="final", sid=f[1], text="", audio_s=0, finish_s=0, no_session=True); continue
+            if "STALL" in s["phrases"]:
+                sess[f[1]] = s; continue  # a stalled decode: no final, the session stays
+            if "CHATTY" in s["phrases"]:
+                for _ in range(4096): sys.stderr.write("onnxruntime: " + "x" * 120 + "\n")  # ~500 KB, past the pipe
+                sys.stderr.flush()
             names = [x for x in s["phrases"] if x not in COMMANDS]  # the turn's context: short commands, then the names
             text = f"heard {s['n']} pad {f[2]}" + (f" {names[0]}" if names and not s["kw"] else "")
             emit(ev="final", sid=f[1], text=text, audio_s=s["n"] / 16000, finish_s=0.001)
         elif f[0] == "sync":
             emit(ev="synced", sid=f[1])
         elif f[0] == "close":
+            s = sess.get(f[1])
+            if s is not None and "STALL" in s["phrases"]: continue  # stalled: no answer to the close either
             sess.pop(f[1], None); emit(ev="closed", sid=f[1])
         elif f[0] == "rss":
             emit(ev="rss", peak_rss=123456)
@@ -319,3 +326,34 @@ def test_real_helper_hears_short_commands_and_ends_its_threads(tmp_path):
         assert threads <= 8  # main + reader + pool; no worker left per closed stream
     finally:
         asr.close()
+
+
+def test_a_stalled_finish_still_releases_the_stream(fake, monkeypatch):
+    monkeypatch.setattr(tinyasr, "RELEASE_TIMEOUT", 0.2)
+    st = fake.open_stream(["STALL"], on_event=lambda e: None)
+    st.feed(np.zeros(1600, dtype=np.float32))
+    with pytest.raises(TimeoutError):
+        st.finish(timeout=0.3)
+    assert fake.open_streams() == [] and not st.open and st.sid not in fake.helper._listeners
+    with pytest.raises(RuntimeError):
+        st.feed(np.zeros(160, dtype=np.float32))
+    ok = fake.open_stream(["Notes"])  # the helper still serves new streams
+    ok.feed(np.zeros(1600, dtype=np.float32))
+    assert ok.finish().text.endswith("Notes") and fake.open_streams() == []
+
+
+def test_a_stalled_finish_turn_drops_its_callback(fake, monkeypatch):
+    fake.start_turn(["STALL"])
+    fake.feed(np.zeros(1600, dtype=np.float32))
+    monkeypatch.setattr(fake.helper, "_wait", lambda sid, timeout=30.0: (_ for _ in ()).throw(TimeoutError("stalled")))
+    with pytest.raises(TimeoutError):
+        fake.finish_turn()
+    assert fake._utt is None and "main" not in fake.helper._listeners
+
+
+def test_a_chatty_helper_stderr_never_blocks_it(fake):
+    st = fake.open_stream(["CHATTY", "Notes"])
+    st.feed(np.zeros(1600, dtype=np.float32))
+    assert st.finish(timeout=10).text  # without the drain the helper blocks on a full stderr pipe: no final
+    tail = fake.helper.stderr_tail()
+    assert 0 < len(tail) <= tinyasr.STDERR_LINES and tail[-1].startswith("onnxruntime:")

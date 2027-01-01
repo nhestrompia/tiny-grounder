@@ -2232,6 +2232,26 @@ kw = speech.open_stream(keywords=INTERRUPT_WORDS, on_interrupt=cb)   # a keyword
   the question is "What did you mean?", not "Which site".
 - `--names-json` parses inline JSON before it tries a path (a long list raised ENAMETOOLONG).
 - `[speech] interrupts` is gone: grounder-voice is push-to-talk and never read it.
+- A finish that times out (a stalled helper) still releases the stream: `TinyASRStream.finish` drops it from
+  `open_streams()`, removes its callback and sends `close` (waiting 2 s at most). `finish_turn` drops its callback too.
+- The helper's stderr is drained for its whole life on a daemon thread into a bounded tail
+  (`Helper.stderr_tail()`, 200 lines), so a chatty crate or onnxruntime can't fill the 64 KB pipe and freeze it.
+
+Checked after the fixes:
+- Planner tests: 1003 passed, 1 skipped.
+- 495 study clips: e2e 89.3 / 83.0, 0 wrong results (no change).
+- Windows spoken dev set, TinyASR arm only, at 1026b971. Same setup as round 2: shell steps as one-off jobs, the per-task
+  Windows lock, interleaved with voice-v8's run. Results in `runs/tinyasr-dev3/` (gitignored).
+
+| Windows, TinyASR | pass | claimed but failed | asked | median done (noisy) |
+|---|---|---|---|---|
+| round 2 | 29/37 | 2 (w5-quit-1, w5-rename-1) | 1 (w5-site-5) | 11.0 s |
+| after the review fixes | 29/37 | 2 (same) | 1 (w5-site-5, "Did you mean Yelp?") | 10.4 s |
+
+- No task changed result.
+- Misheard and failed: w5-site-5 ("yelled", asked), w6-translate-2 ("what, thank you very much in German"),
+  w6-read-2 ("Lake Beckle").
+- w6-translate-1 ("goodnight" for "good night"), w6-define-1 and w5-open-1 fail with a correct transcript.
 
 ## Known gaps
 
