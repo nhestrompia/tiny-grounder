@@ -393,6 +393,10 @@ class DeviceDuplex(AudioSource):
         self.player, self.aec, self.clock, self.gate, self.device = player, aec, clock, gate, device
         self.stream = None
 
+    @property
+    def mode(self) -> str:
+        return "webrtc" if self.gate is not None else "none"
+
     def start(self, push: Callable[[Any], None], done: Callable[[], None]) -> None:
         import sounddevice as sd
 
@@ -415,6 +419,46 @@ class DeviceDuplex(AudioSource):
             self.stream.close()
             self.stream = None
             self._done()
+
+
+class HelperFailed(RuntimeError):
+    """The OS helper would not start; ``diag`` holds its diagnosis lines (devices, each graph tried)."""
+
+    def __init__(self, msg: str, diag: list[dict[str, Any]] | None = None) -> None:
+        super().__init__(msg)
+        self.diag = list(diag or [])
+
+    def explain(self) -> str:
+        return explain_helper_failure(str(self), self.diag)
+
+
+def _dev(d: dict[str, Any]) -> str:
+    bits = [f"{d['rate']:g} Hz" if isinstance(d.get("rate"), (int, float)) else "",
+            f"{d['channels']} ch" if d.get("channels") else ""]
+    return f"{d.get('name') or 'unknown device'} ({', '.join(b for b in bits if b)})"
+
+
+def explain_helper_failure(msg: str, diag: list[dict[str, Any]]) -> str:
+    """One readable paragraph from a helper's failure and its diag lines: the step and error of each graph tried,
+    and the default devices (macOS voice processing refuses some mic/speaker pairs on different devices)."""
+    parts = [msg]
+    finished = {d.get("graph") for d in diag if d.get("step") == "graph"}
+    for d in diag:
+        if d.get("step") == "graph" and not d.get("ok"):
+            code = f" {d['code']}" if "code" in d else ""
+            parts.append(f"graph {d.get('graph')}: failed at {d.get('failed_step')}{code}"
+                         + (f" ({d['msg']})" if d.get("msg") else ""))
+        elif d.get("step") == "graph-formats" and d.get("graph") not in finished:  # it died in connect/tap/start
+            parts.append(f"graph {d.get('graph')}: the helper exited while starting it (tap {d.get('tap')}, "
+                         f"voice-processed input {d.get('input_client')})")
+    devs = [d for d in diag if d.get("step") == "devices"]
+    if devs:
+        d = devs[-1]
+        parts.append(f"mic: {_dev(d.get('input_device') or {})}; speaker: {_dev(d.get('output_device') or {})}")
+        if d.get("same_device") is False:
+            parts.append("the mic and the speaker are different devices: macOS voice processing often won't start "
+                         "on such a pair (choose the Mac's own speakers as the output to use it)")
+    return "; ".join(parts)
 
 
 class HelperDuplex(AudioSource):
@@ -440,6 +484,7 @@ class HelperDuplex(AudioSource):
 
         self.log: deque[str] = deque(maxlen=200)  # the helper's stderr after the ready line
         self.ready: dict[str, Any] = {}
+        self.diag: list[dict[str, Any]] = []  # the helper's {"ev":"diag"} lines before ready/error
         self.refs: deque[Any] = deque()  # what we sent to play, one tick each, for the gate (and AEC3)
         self._refs_lock = threading.Lock()
         self.mode = "os"
@@ -475,14 +520,19 @@ class HelperDuplex(AudioSource):
 
         self.proc = subprocess.Popen([self.helper, *self.ARGS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
-        line = self.proc.stderr.readline().decode(errors="replace")
-        try:
-            ready = json.loads(line) if line.startswith("{") else {"ev": "error", "msg": line.strip()}
-        except ValueError:
-            ready = {"ev": "error", "msg": line.strip()}
+        self.diag = []
+        while True:  # {"ev":"diag"} lines (devices, each graph tried), then the ready or error line
+            line = self.proc.stderr.readline().decode(errors="replace")
+            try:
+                ready = json.loads(line) if line.startswith("{") else {"ev": "error", "msg": line.strip()}
+            except ValueError:
+                ready = {"ev": "error", "msg": line.strip()}
+            if ready.get("ev") != "diag" or len(self.diag) >= 50:
+                break
+            self.diag.append(ready)
         if ready.get("ev") != "ready":
             self.proc.kill()
-            raise RuntimeError(f"{self.name} helper: {ready.get('msg') or 'exited'}")
+            raise HelperFailed(f"{self.name} helper: {ready.get('msg') or 'exited'}", self.diag)
         self.ready = ready
         self._setup(ready)
         self.t0 = self.clock()
@@ -618,6 +668,7 @@ class OSFirst(AudioSource):
     def __init__(self, primary: Any, fallback: Callable[[], Any], say: Callable[[str], None] = lambda msg: None) -> None:
         self.primary, self.fallback, self.say = primary, fallback, say
         self.active: Any = primary
+        self.failure = ""  # why the OS helper didn't start (with its diagnosis), when it didn't
 
     @property
     def t0(self) -> float | None:
@@ -625,7 +676,9 @@ class OSFirst(AudioSource):
 
     @property
     def mode(self) -> str:
-        return f"os ({getattr(self.active, 'mode', '')})" if self.active is self.primary else "webrtc (the OS helper failed)"
+        if self.active is self.primary:
+            return f"os ({getattr(self.active, 'mode', '')})"
+        return f"{getattr(self.active, 'mode', None) or 'webrtc'} (the OS helper failed)"
 
     @property
     def gate(self) -> Any:
@@ -635,7 +688,8 @@ class OSFirst(AudioSource):
         try:
             self.primary.start(push, done)
         except (RuntimeError, OSError) as exc:
-            self.say(f"{exc}: using WebRTC AEC3")
+            self.failure = exc.explain() if isinstance(exc, HelperFailed) else str(exc)
+            self.say(f"{self.failure}: using WebRTC AEC3")
             self.active = self.fallback()
             self.active.start(push, done)
 

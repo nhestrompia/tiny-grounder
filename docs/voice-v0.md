@@ -2377,6 +2377,37 @@ uv run grounder-voice echo-test --aec webrtc  # the fallback: WebRTC AEC3 + the 
 
 On Windows: `powershell -File planner\speech\wasapi_helper\build.ps1`, then `uv run grounder-voice echo-test`.
 
+If the OS helper won't start, the report says so first (`OS path: FAILED`, with the helper's diagnosis), then the path
+it tested and `the app uses:` (the path a session with spoken replies takes: the same as `echo-test` without `--aec`).
+The talk-over latency is measured from the start of the last stretch where the gate sees both unexplained energy
+(≥ -55 dBFS) and near-end speech, so a late start over the reply's residual doesn't read as slow.
+
+### First run on a real Mac (Jan 1), and the -10875 fix
+
+The user's MacBook Pro: `echo-test` fell back to WebRTC AEC3 because the helper failed with `engine start: ...
+com.apple.coreaudio.avfaudio error -10875` (kAudioUnitErr_FailedInitialization). WebRTC AEC3 + the gate: 0/3
+self-triggers, 3/3 talk-overs caught at 160, 64 and 64 ms (`--aec webrtc`: 0/3, 3/3 at 1248, 96 and 128 ms; the 1248
+ms try was a late start).
+
+Cause: voice processing turns the engine's input and output into one duplex unit, and its client-side input format
+(the input node's output) must match its client-side output format (what the main mixer feeds the output node);
+otherwise the unit fails to initialise with -10875 ("AUVPAggregate: client-side input and output formats do not
+match"). The old helper never connected `mainMixerNode -> outputNode` itself, so the output side took the output
+device's format (stereo) against a mono voice-processed input. That is most likely when the mic and the speaker are
+different devices: the probe on that Mac shows `MacBook Pro Microphone` (48 kHz, 1 ch) in and `Steinberg UR12` (USB,
+48 kHz, 2 ch) out.
+
+The helper now builds Apple's UsingVoiceProcessing graph: the output node and main mixer exist first, voice
+processing is enabled while the engine is stopped, then `mainMixer -> output` and the input tap both get one
+explicit mono float format at the voice-processing rate; `prepare()`, `start()`. If that fails it tries the input
+node's own format on both sides, then the old implicit graph. Every attempt prints an `{"ev":"diag"}` line on stderr
+(formats before and after enabling, the step that failed, the error code), after one line with the default devices
+(names, nominal rates, channel counts, transport, whether they are the same device); `vpio-helper --probe` prints
+only that device line and opens nothing. A device change (`AVAudioEngineConfigurationChange`) rebuilds the graph.
+`HelperDuplex` keeps the diag lines and the echo test prints them when the OS path fails. If voice processing still
+refuses the USB-output pair, the fallback (WebRTC AEC3 + the gate) is what runs, and choosing the Mac's own speakers
+as the output should let voice processing start; the diagnosis says which.
+
 ### For the engine daemon (t3/voice-engine)
 
 `speech.duplex.DuplexFeed` is an `engine.audio.Feed` (`start(push)` / `stop()`) for when `voice_replies` is on:
@@ -2393,8 +2424,8 @@ Nothing on their branch was changed.
 
 ### Left
 
-- Real devices: VPIO and the Windows communications path are built but unmeasured; `grounder-voice echo-test` on the
-  user's Mac is the first check.
+- Real devices: the Windows communications path is unmeasured; on the user's Mac the WebRTC fallback passed (0/3
+  self-triggers, 3/3 caught), and VPIO failed to start (-10875, fixed above, awaiting the user's rerun).
 - Routing of short commands said over the reply (above).
 - The quiet-user stress set: barge-in | set | self-triggers / 50 | barge-ins ≤ 300 ms / 30 | p50 |
 |---|---|---|---|

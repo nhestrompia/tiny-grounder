@@ -246,11 +246,12 @@ def test_the_classifier_ignores_our_own_words_while_and_just_after_we_speak():
 
 # ------------------------------------------------------------------------------------------ the audio layer
 
-def fake_helper(tmp_path, ready: str, name="fake-helper"):
+def fake_helper(tmp_path, ready: str, name="fake-helper", diag: tuple[str, ...] = ()):
     h = tmp_path / name
+    lines = "".join(x + "\n" for x in (*diag, ready))
     h.write_text(f"""#!{sys.executable}
 import sys
-sys.stderr.write({ready!r} + "\\n"); sys.stderr.flush()
+sys.stderr.write({lines!r}); sys.stderr.flush()
 sys.stdout.buffer.write(b"\\x00\\x00" * 1600); sys.stdout.flush()
 """)
     h.chmod(0o755)
@@ -271,6 +272,86 @@ def test_make_duplex_prefers_the_os_helper_and_falls_back_when_it_fails(tmp_path
     src.start(lambda x: None, lambda: None)
     assert started and src.active is started[0] and "no microphone permission" in notes[-1]
     assert src.mode.startswith("webrtc")
+
+
+# what vpio-helper printed on a Mac whose default output is a USB interface (the real -10875 case)
+VPIO_DEVICES = ('{"ev":"diag","step":"devices","same_device":false,'
+                '"input_device":{"id":92,"name":"MacBook Pro Microphone","rate":48000,"channels":1,"transport":"bltn"},'
+                '"output_device":{"id":97,"name":"Steinberg UR12","rate":48000,"channels":2,"transport":"usb "}}')
+VPIO_GRAPHS = tuple('{"ev":"diag","step":"graph","graph":"%s","ok":false,"failed_step":"start","code":-10875,'
+                    '"domain":"com.apple.coreaudio.avfaudio","msg":"The operation couldn\'t be completed."}' % g
+                    for g in ("mono", "implicit"))
+
+
+def test_a_helper_failure_carries_its_diagnosis_into_the_fallback_note(tmp_path, monkeypatch):
+    bad = fake_helper(tmp_path, '{"ev":"error","msg":"engine start: every voice-processing graph failed"}',
+                      diag=(VPIO_DEVICES, *VPIO_GRAPHS))
+    monkeypatch.setattr(D.VPIOSource, "HELPER", bad)
+    monkeypatch.setattr(D.VPIOSource, "available", classmethod(lambda cls: True))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    notes = []
+    src, _ = D.make_duplex(D.ReplyPlayer(), "auto", vad=EnergyVAD(), say=notes.append)
+    monkeypatch.setattr(D.DeviceDuplex, "start", lambda self, push, done: None)
+    src.start(lambda x: None, lambda: None)
+    assert len(src.primary.diag) == 3
+    f = src.failure
+    assert "graph mono: failed at start -10875" in f and "graph implicit: failed at start -10875" in f
+    assert "MacBook Pro Microphone (48000 Hz, 1 ch)" in f and "Steinberg UR12 (48000 Hz, 2 ch)" in f
+    assert "different devices" in f and f in notes[-1]
+    assert src.mode in ("webrtc (the OS helper failed)", "none (the OS helper failed)")
+
+
+def test_a_helper_that_dies_mid_graph_is_explained_from_its_formats_line():
+    fmts = ('{"ev":"diag","step":"graph-formats","graph":"mono","tap":{"rate":48000,"ch":1},'
+            '"input_client":{"rate":48000,"ch":3}}')
+    import json
+
+    text = D.explain_helper_failure("vpio helper: exited", [json.loads(VPIO_DEVICES), json.loads(fmts)])
+    assert "graph mono: the helper exited while starting it" in text and "'ch': 3" in text
+
+
+def test_diag_lines_before_ready_are_kept_and_the_helper_runs(tmp_path):
+    import threading
+
+    ok = VPIO_GRAPHS[0].replace('"ok":false', '"ok":true')
+    h = fake_helper(tmp_path, '{"ev":"ready","aec":"system","graph":"mono"}', diag=(VPIO_DEVICES, VPIO_GRAPHS[0], ok))
+    got, done = [], threading.Event()
+    src = D.VPIOSource(D.ReplyPlayer(), helper=str(h), vad=EnergyVAD())
+    src.start(got.append, done.set)
+    assert done.wait(10)
+    src.stop()
+    assert src.ready["graph"] == "mono" and len(src.diag) == 3 and sum(len(x) for x in got) == 1600
+
+
+def test_the_echo_test_report_says_the_os_path_failed_and_what_the_app_uses(monkeypatch):
+    from grounder_planner.speech import echotest as T
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    r = T.Report(mode="webrtc (the OS helper failed)", requested="auto", quiet_replies=3,
+                 os_failed="vpio helper: engine start; graph mono: failed at start -10875")
+    lines = []
+    T.print_report(r, out=lines.append)
+    text = "\n".join(lines)
+    assert "OS path:        FAILED (macOS voice processing would not start)" in text and "-10875" in text
+    assert "the app uses:   WebRTC AEC3 + the double-talk gate" in text
+    s = r.summary()
+    assert s["os_failed"].endswith("-10875") and s["app_path"] == "WebRTC AEC3 + the double-talk gate"
+    ok = T.Report(mode="os (os)", requested="auto")
+    assert ok.app_path().startswith("macOS voice processing") and "os_failed" not in ok.summary()
+    assert "WebRTC AEC3" in T.Report(mode="os (webrtc)").app_path()
+    assert "without --aec" in T.Report(mode="webrtc", requested="webrtc").app_path()
+
+
+def test_a_late_start_over_echo_residual_is_not_counted_as_slow():
+    from grounder_planner.speech import echotest as T
+
+    # frames 0-39: the reply's residual (the near-end VAD is high on it, the unexplained energy isn't);
+    # frames 40-49: the user, who started late
+    log = [(k, True, -62.0, 0.9, False) for k in range(40)] + [(k, True, -30.0, 0.95, True) for k in range(40, 50)]
+    test = T.EchoTest(D.ReplyPlayer(), [], [], EnergyVAD(), lambda: SimpleNamespace(log=log), out=lambda s: None,
+                      sync=True)
+    test.probs = [0.9] * 50
+    assert test._voice_start(49) == pytest.approx(40 * 512 / SR)
 
 
 def test_make_duplex_without_a_helper_uses_webrtc_with_the_gate_or_none():

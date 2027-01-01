@@ -50,9 +50,24 @@ class Try:
         return round((self.caught_s - self.voice_s) * 1000)
 
 
+def describe_path(mode: str, platform: str | None = None) -> str:
+    """A make_duplex mode ("os (os)", "os (webrtc)", "webrtc (the OS helper failed)", ...) in words."""
+    platform = platform or sys.platform
+    if mode.startswith("os"):
+        if "webrtc" not in mode and "none" not in mode:  # the helper's own canceller ran
+            return ("macOS voice processing (Apple's echo canceller)" if platform == "darwin"
+                    else "Windows communications capture (the system echo canceller)") + " + the level gate"
+        return "the OS capture helper + WebRTC AEC3 + the double-talk gate"
+    if mode.startswith("webrtc"):
+        return "WebRTC AEC3 + the double-talk gate"
+    return "no echo cancelling (use headphones)" if mode.startswith("none") else mode
+
+
 @dataclass
 class Report:
     mode: str = ""
+    requested: str = "auto"  # the --aec asked for
+    os_failed: str = ""  # why the OS helper (macOS voice processing / Windows capture) didn't start, when it didn't
     info: dict[str, Any] = field(default_factory=dict)
     quiet_replies: int = 0
     self_triggers: list[float] = field(default_factory=list)  # stream seconds of each
@@ -61,10 +76,19 @@ class Report:
     def summary(self) -> dict[str, Any]:
         caught = [t for t in self.tries if t.caught_s is not None]
         lat = [t.latency_ms for t in caught if t.latency_ms is not None]
-        return {"mode": self.mode, **({"helper": self.info} if self.info else {}),
+        return {"mode": self.mode, "app_path": self.app_path(), **({"os_failed": self.os_failed} if self.os_failed else {}),
+                **({"helper": self.info} if self.info else {}),
                 "quiet_replies": self.quiet_replies, "self_triggers": len(self.self_triggers),
                 "talk_over_tries": len(self.tries), "caught": len(caught),
                 "latency_ms": lat, "within_300ms": sum(x <= 300 for x in lat)}
+
+
+    def app_path(self) -> str:
+        """The path a session with spoken replies uses (it asks for ``auto``): this test's path when it asked for auto
+        too, else a pointer."""
+        if self.requested in ("auto", ""):
+            return describe_path(self.mode)
+        return "run echo-test without --aec to test the app's path (auto: the OS canceller first)"
 
 
 class EchoTest:
@@ -173,7 +197,8 @@ class EchoTest:
         log = list(getattr(gate, "log", []) or [])
         for row in log:
             if len(row) == 5 and isinstance(row[4], bool):  # EchoGate: (frame, active, unexplained dB, p_ne, near)
-                evidence[row[0]] = row[2] >= -55.0 or row[3] >= 0.5
+                # both: the near-end VAD alone is high on echo residual, so a late start would read as slow
+                evidence[row[0]] = row[2] >= -55.0 and row[3] >= 0.5
             elif len(row) == 5:  # LevelGate: (frame, active, level dB, reference dB, p)
                 evidence[row[0]] = row[4] >= 0.3
         j = k
@@ -251,7 +276,12 @@ def print_report(r: Report, out: Callable[[str], None] = print) -> None:
     s = r.summary()
     out("")
     out("Echo test result")
-    out(f"  audio path:     {s['mode']}" + (f"  {json.dumps(r.info)}" if r.info else ""))
+    if r.os_failed:
+        os_name = "macOS voice processing" if sys.platform == "darwin" else "the Windows communications capture"
+        out(f"  OS path:        FAILED ({os_name} would not start)")
+        out(f"                  {r.os_failed}")
+    out(f"  tested path:    {describe_path(r.mode)}  [{s['mode']}]" + (f"  {json.dumps(r.info)}" if r.info else ""))
+    out(f"  the app uses:   {s['app_path']}")
     out(f"  self-triggers:  {s['self_triggers']} in {s['quiet_replies']} replies (target 0)"
         + ("" if s["self_triggers"] == 0 else "  <- the agent heard itself"))
     if s["talk_over_tries"]:
@@ -296,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"could not open the audio devices: {exc}", file=sys.stderr)
         return 2
     report.mode = getattr(source, "mode", mode)
+    report.requested = args.aec
+    report.os_failed = getattr(source, "failure", "")
     report.info = dict(getattr(getattr(source, "active", source), "ready", {}) or {})
     report.info.pop("ev", None)
     print_report(report)
