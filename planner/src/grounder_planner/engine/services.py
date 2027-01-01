@@ -2,7 +2,8 @@
 
 llama-server: reused when ``reuse_url`` answers /health and serves the same GGUF (never stopped then: it isn't ours);
 otherwise started on a free loopback port and restarted by ``check()`` when it stops answering (at most
-``max_restarts`` in ``restart_window_s``), stopped on shutdown.
+``max_restarts`` in ``restart_window_s``), stopped on shutdown. With ``remote_url`` (engine config ``llm_url``) the
+model runs elsewhere: nothing is started, restarted or stopped here, only its /health is watched.
 """
 from __future__ import annotations
 
@@ -43,11 +44,13 @@ async def http_get_json(url: str, timeout: float = 3.0) -> tuple[int, Any]:
 
 
 class LlamaService:
-    def __init__(self, cfg: Any, model_path: Path, emit: Callable[..., None], *, binary: str = "",
-                 reuse_url: str = "", log_path: Path | None = None, max_restarts: int = 3,
+    def __init__(self, cfg: Any, model_path: Path | None, emit: Callable[..., None], *, binary: str = "",
+                 reuse_url: str = "", remote_url: str = "", remote_timeout: float = 60.0, log_path: Path | None = None, max_restarts: int = 3,
                  restart_window_s: float = 600.0, ready_timeout: float = 240.0) -> None:
         self.cfg = cfg
-        self.model_path = Path(model_path)
+        self.model_path = Path(model_path) if model_path else None
+        self.remote_url = remote_url.rstrip("/")
+        self.remote_timeout = remote_timeout
         self.emit = emit
         self.binary = binary or paths.find_binary("llama-server")
         self.reuse_url = reuse_url.rstrip("/")
@@ -69,9 +72,31 @@ class LlamaService:
         if isinstance(models, dict):
             ids = [str(m.get("id", "")) for m in models.get("data") or [] if isinstance(m, dict)]
             ids += [str(m.get("model", "")) for m in models.get("models") or [] if isinstance(m, dict)]
-        return any(self.model_path.name in i for i in ids)
+        return self.model_path is not None and any(self.model_path.name in i for i in ids)
+
+    async def served_models(self, url: str) -> list[str]:
+        _, models = await http_get_json(f"{url}/v1/models")
+        if not isinstance(models, dict):
+            return []
+        return [str(m.get("id", "")) for m in models.get("data") or [] if isinstance(m, dict)]
 
     async def start(self) -> str:
+        if self.remote_url:
+            self.emit("llm", "starting", None, remote=self.remote_url)
+            deadline = time.monotonic() + self.remote_timeout
+            while True:
+                code, _ = await http_get_json(f"{self.remote_url}/health", 3.0)
+                if code == 200:
+                    break
+                if time.monotonic() > deadline:
+                    self.emit("llm", "failed", None, detail=f"the remote llama-server {self.remote_url} is not answering")
+                    raise RuntimeError(f"remote llama-server {self.remote_url} is not answering")
+                await asyncio.sleep(1.0)
+            self.base_url, self.owned = self.remote_url, False
+            served = await self.served_models(self.remote_url)
+            self.emit("llm", "ok", 1.0, detail=f"remote {self.remote_url}", shared=True, remote=True,
+                      served=[Path(i).name for i in served][:4])
+            return self.base_url
         if self.reuse_url and await self.serves_model(self.reuse_url):
             self.base_url, self.owned = self.reuse_url, False
             self.emit("llm", "ok", 1.0, detail=f"reusing {self.reuse_url}", shared=True)
@@ -87,6 +112,8 @@ class LlamaService:
                                  extra=list(rt.extra_args), slots=rt.slots)
 
     async def _spawn(self) -> None:
+        if self.model_path is None:
+            raise RuntimeError("no local model to serve")
         if not self.binary:
             self.emit("llm", "failed", None, detail="llama-server not found (bundle or PATH)")
             raise RuntimeError("llama-server not found")
@@ -125,6 +152,9 @@ class LlamaService:
         """True when healthy (after a restart if one was needed and allowed)."""
         if await self.healthy():
             return True
+        if self.remote_url:  # not ours to restart
+            self.emit("llm", "failed", None, detail=f"the remote llama-server {self.remote_url} stopped answering")
+            return False
         now = time.monotonic()
         self.restarts = [t for t in self.restarts if now - t < self.restart_window_s]
         if len(self.restarts) >= self.max_restarts:

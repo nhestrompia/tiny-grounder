@@ -63,8 +63,10 @@ class EngineOptions:
     reuse_llama: str = ""  # a running llama-server to reuse when it serves the same GGUF (never stopped)
     llama_server: str = ""
     tinyasr_helper: str = ""
-    model: str = ""  # e4b | e2b: skip the RAM choice
+    model: str = ""  # a catalog key (e4b, e2b, or one from engine.toml): skip the RAM choice
     config: str = ""  # a planner config in place of the chosen one
+    engine_config: str = ""  # engine.toml in place of the per-user one (engine_config.py)
+    llm_url: str = ""  # a llama-server elsewhere: nothing started here, no GGUF download
     download: bool = True
     check_permissions: bool = True
     max_seconds: float = 180.0
@@ -147,6 +149,9 @@ class Engine:
         self.choice: Any = None
         self.config_path = ""
         self.base_url = ""
+        self.engine_cfg: Any = None
+        self.llm_url = ""
+        self.overrides: dict[str, Any] = {}  # planner-config overrides: the model entry and [llama]
         self.speaking: subprocess.Popen | None = None
         self.ready = asyncio.Event()
         self.closed = asyncio.Event()
@@ -225,26 +230,46 @@ class Engine:
         return "windows" if sys.platform == "win32" else "macos"
 
     def setup(self) -> None:
-        """Blocking (runs in a thread): permissions, RAM and the model choice, model files."""
+        """Blocking (runs in a thread): the engine config, permissions, RAM and the model choice, model files."""
+        from ..config import load_config
         from . import setup as su
+        from .engine_config import load_engine_config
 
+        ec = self.engine_cfg = load_engine_config(self.opts.engine_config or None)
         if self.opts.check_permissions:
             su.check_permissions(self.setup_emit)
-        self.choice = su.choose_model(self.setup_emit, force=self.opts.model)
-        self.config_path = self.opts.config or str(self.choice.config)
-        self.models = su.ensure_models(self.choice, self.setup_emit, download=self.opts.download)
+        self.choice = su.choose_model(self.setup_emit, force=self.opts.model, engine_cfg=ec)
+        named = ec.config and Path(ec.config)
+        if named and not named.is_absolute() and not named.exists():
+            named = paths.configs_dir() / named  # a bare name: a shipped config
+        self.config_path = self.opts.config or (str(named) if named else "") or str(self.choice.config)
+        self.llm_url = (self.opts.llm_url or ec.llm_url).rstrip("/")
+        base = load_config(self.config_path, self.choice.overrides)
+        self.overrides = {**self.choice.overrides, **ec.llama.overrides(base.runtime.extra_args)}
+        self.setup_emit("config", "ok", 1.0, model=self.choice.key, sources=ec.sources,
+                        llm=self.llm_url or "local", planner_config=Path(self.config_path).name)
+        self.models = su.ensure_models(self.choice, self.setup_emit, download=self.opts.download,
+                                       llm=not self.llm_url)
+
+    def config_overrides(self) -> dict[str, Any]:
+        return {**self.overrides, **({"runtime.base_url": self.base_url} if self.base_url else {})}
+
+    def load_cfg(self) -> Any:
+        from ..config import load_config
+
+        return load_config(self.config_path, self.overrides)
 
     async def start_llm(self) -> str:
-        from ..config import load_config
         from .services import LlamaService
 
-        cfg = load_config(self.config_path)
-        self.llama = LlamaService(cfg, self.models.llm, self.setup_emit, binary=self.opts.llama_server,
-                                  reuse_url=self.opts.reuse_llama)
+        ec = self.engine_cfg
+        self.llama = LlamaService(self.load_cfg(), self.models.llm, self.setup_emit,
+                                  binary=self.opts.llama_server or (ec.llama.binary if ec else ""),
+                                  reuse_url=self.opts.reuse_llama or (ec.reuse_llama if ec else ""),
+                                  remote_url=self.llm_url)
         return await self.llama.start()
 
     def make_asr(self) -> Any:
-        from ..config import load_config
         from ..speech.asr import listener_asr
 
         os.environ["TINYASR_HOME"] = str(self.models.tinyasr_dir)
@@ -252,8 +277,7 @@ class Engine:
                                    dev=[paths.PLANNER_DIR / "speech" / "tinyasr_helper" / "target" / "release"])
         if helper:
             os.environ["TINYASR_HELPER"] = helper
-        cfg = load_config(self.config_path)
-        return listener_asr(cfg.speech)
+        return listener_asr(self.load_cfg().speech)
 
     def classifier_provider(self) -> Any:
         if self.opts.no_model_turns or not self.base_url:
@@ -281,7 +305,7 @@ class Engine:
         from .services import local_platform, local_server_command
 
         t = self.settings.target
-        overrides = {"runtime.base_url": self.base_url} if self.base_url else {}
+        overrides = self.config_overrides()
         ns = argparse.Namespace(config=self.config_path, no_address_bar=False, no_learn=not self.settings.learn,
                                 max_seconds=self.opts.max_seconds, fresh_session=False, target=t,
                                 server_command="", platform="desktop", server_argv=None, config_overrides=overrides)
@@ -388,12 +412,12 @@ class Engine:
 
     async def check_health(self) -> None:
         if self.llama is not None and not await self.llama.check():
-            self.emit("error", code="llm_down", message="the local model server is not answering")
+            self.emit("error", code="llm_down", message="the model server is not answering")
         elif self.llama is not None and self.llama.base_url != self.base_url:
             self.base_url = self.llama.base_url  # restarted on another port
             self.emit("setup", item="llm", status="restarted", progress=1.0)
             if self.runner is not None:
-                self.runner.args.config_overrides = {"runtime.base_url": self.base_url}
+                self.runner.args.config_overrides = self.config_overrides()
             if self.classifier is not None:
                 self.classifier.provider = self.classifier_provider()
         speech = getattr(getattr(self.listener, "asr", None), "speech", None)

@@ -45,20 +45,25 @@ class ModelFile:
         return [Path(os.path.expanduser(p)) for p in self.dev]
 
 
-E4B = ModelFile(
-    "e4b",
-    f"{HF}/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
-    "gemma-4-E4B-it-Q4_K_M.gguf",
-    "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87", 4977171584,
-    dev=("~/.cache/huggingface/hub/models--unsloth--gemma-4-E4B-it-GGUF/snapshots/"
-         "bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",))
-E2B = ModelFile(
-    "e2b",
-    f"{HF}/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf",
-    "gemma-4-E2B-it-Q4_0.gguf",
-    "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52", 2841481184,
-    dev=("~/.cache/huggingface/hub/models--ggml-org--gemma-4-E2B-it-GGUF/snapshots/"
-         "2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf",))
+def model_file(key: str, entry: dict[str, Any]) -> ModelFile:
+    """A catalog entry (configs/engine/models.toml or the user's engine.toml) as a ModelFile. ``path`` entries are a
+    GGUF already on disk: used in place, checked against ``sha256`` when one is given."""
+    dev = [str(entry["path"])] if entry.get("path") else []
+    dev += [str(d) for d in entry.get("dev") or []]
+    rel = str(entry.get("file") or Path(str(entry.get("path"))).name)
+    return ModelFile(key, str(entry.get("url", "")), rel, str(entry.get("sha256", "")).lower(),
+                     int(entry.get("size", 0) or 0), str(entry.get("gz_sha256", "")), tuple(dev))
+
+
+def _catalog() -> dict[str, dict[str, Any]]:
+    from .engine_config import CATALOG, _read
+
+    return dict(_read(paths.configs_dir() / CATALOG).get("models") or {})
+
+
+_SHIPPED = _catalog()
+E4B = model_file("e4b", _SHIPPED["e4b"])  # the shipped defaults (the catalog is the source of truth)
+E2B = model_file("e2b", _SHIPPED["e2b"])
 TINYASR_PACK = ModelFile(
     "tinyasr",
     f"{HF}/TelegramMessenger/TinyASR/resolve/{TINYASR_REV}/models/en-ru-uk.tzf.gz",
@@ -91,11 +96,12 @@ LOW_RAM_GB = 16.0
 
 @dataclass
 class ModelChoice:
-    key: str  # e4b | e2b
-    config: Path
+    key: str  # a catalog key: e4b | e2b | a user-defined one
+    config: Path  # the planner config it runs with
     model: ModelFile
     ram_gb: float
     low_ram: bool
+    overrides: dict[str, Any] = field(default_factory=dict)  # planner-config overrides from the catalog entry
 
 
 def total_ram_gb() -> float:
@@ -107,24 +113,48 @@ def total_ram_gb() -> float:
     return psutil.virtual_memory().total / 2**30
 
 
-def choose_model(emit: Emit, configs: Path | None = None, force: str = "") -> ModelChoice:
-    """E4B (voice-v6-tinyasr) on 16 GB and up; below that a warning, and E2B (voice-v6-e2b) when its config exists."""
+def _choice(cfg: Any, key: str, configs: Path, ram: float, low: bool) -> ModelChoice:
+    entry = cfg.entry(key)
+    conf = Path(os.path.expanduser(str(entry.get("config") or "voice-v6-tinyasr.toml")))
+    conf = conf if conf.is_absolute() else configs / conf
+    m = model_file(key, entry)
+    overrides = {"model.file": m.rel} if m.rel else {}
+    if m.sha256:
+        overrides["model.sha256"] = m.sha256
+    overrides.update({str(k): v for k, v in (entry.get("overrides") or {}).items()})
+    return ModelChoice(key, conf, m, ram, low, overrides)
+
+
+def choose_model(emit: Emit, configs: Path | None = None, force: str = "", engine_cfg: Any = None) -> ModelChoice:
+    """The engine config's ``model`` (or ``force``) when set; else the RAM rule: the catalog ``default`` at
+    ``low_ram_gb`` and up, below that a warning and ``low_ram_model`` when its planner config exists."""
+    from .engine_config import CATALOG, load_engine_config
+
     configs = configs or paths.configs_dir()
+    cfg = engine_cfg or load_engine_config(catalog=configs / CATALOG
+                                           if (configs / CATALOG).is_file() else None)
     ram = total_ram_gb()
-    low = ram < LOW_RAM_GB
-    e4b = ModelChoice("e4b", configs / "voice-v6-tinyasr.toml", E4B, ram, low)
-    e2b_cfg = configs / "voice-v6-e2b.toml"
-    if force == "e2b" or (low and not force):
-        if e2b_cfg.is_file():
-            if low:
-                emit("ram", "warning", None, ram_gb=round(ram, 1),
-                     detail=f"{ram:.0f} GB of memory: using the smaller Gemma 4 E2B model (less accurate than E4B)")
-            return ModelChoice("e2b", e2b_cfg, E2B, ram, low)
-        emit("ram", "warning", None, ram_gb=round(ram, 1),
-             detail=f"{ram:.0f} GB of memory is under the 16 GB E4B needs; no E2B config, trying E4B anyway")
-        return e4b
-    emit("ram", "ok", None, ram_gb=round(ram, 1))
-    return e4b
+    low = ram < cfg.low_ram_gb
+    key = force or ("" if cfg.model in ("", "auto") else cfg.model)
+    if key:
+        ch = _choice(cfg, key, configs, ram, low)
+        emit("ram", "warning" if low and key == cfg.default else "ok", None, ram_gb=round(ram, 1), model=key,
+             **({"detail": f"{ram:.0f} GB of memory; {key} chosen in the engine config"} if low else {}))
+        return ch
+    main = _choice(cfg, cfg.default, configs, ram, low)
+    if low and cfg.low_ram_model:
+        small = _choice(cfg, cfg.low_ram_model, configs, ram, low)
+        label = cfg.entry(cfg.low_ram_model).get("label") or cfg.low_ram_model
+        if small.config.is_file():
+            emit("ram", "warning", None, ram_gb=round(ram, 1), model=small.key,
+                 detail=f"{ram:.0f} GB of memory: using the smaller {label} model (less accurate)")
+            return small
+        emit("ram", "warning", None, ram_gb=round(ram, 1), model=main.key,
+             detail=f"{ram:.0f} GB of memory is under the {cfg.low_ram_gb:.0f} GB {main.key} needs; "
+                    f"no {small.config.name}, trying {main.key} anyway")
+        return main
+    emit("ram", "ok", None, ram_gb=round(ram, 1), model=main.key)
+    return main
 
 
 # --------------------------------------------------------------------------- permissions
@@ -314,6 +344,13 @@ def ensure_file(m: ModelFile, emit: Emit, root: Path | None = None, verified: Ve
     verified = verified or Verified(root / "verified.json")
     target = root / m.rel
     item = f"model.{m.key}"
+    if not m.sha256:  # a local GGUF named in engine.toml without a pin: used as it is
+        for cand in m.dev_paths():
+            if cand.is_file():
+                emit(item, "ok", 1.0, path=str(cand), pinned=False)
+                return cand
+        emit(item, "missing", None, detail="the engine config's path does not exist")
+        raise SetupError(f"{m.key}: {', '.join(m.dev) or 'no path'} not found")
     for cand in [target, *m.dev_paths()]:
         if cand.is_file():
             emit(item, "verifying", 0.0, path=str(cand))
@@ -323,7 +360,7 @@ def ensure_file(m: ModelFile, emit: Emit, root: Path | None = None, verified: Ve
                 return cand
             if cand == target:
                 target.unlink()  # a bad copy in our own dir: fetch again
-    if not download:
+    if not download or not m.url:
         emit(item, "missing", None)
         raise SetupError(f"{m.key} is not downloaded")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -371,20 +408,20 @@ def ensure_file(m: ModelFile, emit: Emit, root: Path | None = None, verified: Ve
 
 @dataclass
 class Models:
-    llm: Path
+    llm: Path | None  # None: the LLM runs elsewhere (engine config llm_url)
     tinyasr_dir: Path  # holds en-ru-uk.tzf and silero_vad.onnx (the helper's two arguments)
     silero: Path
     smart_turn: Path
 
 
 def ensure_models(choice: ModelChoice, emit: Emit, root: Path | None = None, download: bool = True,
-                  client: Any = None) -> Models:
+                  client: Any = None, llm: bool = True) -> Models:
     root = root or paths.models_dir()
     verified = Verified(root / "verified.json")
     pack = ensure_file(TINYASR_PACK, emit, root, verified, client, download)
     silero = ensure_file(SILERO, emit, root, verified, client, download)
     turn = ensure_file(SMART_TURN, emit, root, verified, client, download)
-    llm = ensure_file(choice.model, emit, root, verified, client, download)
+    gguf = ensure_file(choice.model, emit, root, verified, client, download) if llm else None
     asr_dir = pack.parent
     if not (asr_dir / "silero_vad.onnx").is_file():
         # the helper wants both files in one folder: the pack is in a dev cache and Silero is elsewhere
@@ -394,4 +431,4 @@ def ensure_models(choice: ModelChoice, emit: Emit, root: Path | None = None, dow
             dst = asr_dir / src.name
             if not dst.exists():
                 shutil.copyfile(src, dst)
-    return Models(llm, asr_dir, silero, turn)
+    return Models(gguf, asr_dir, silero, turn)

@@ -525,7 +525,7 @@ def test_ram_choice(monkeypatch, tmp_path):
     assert ch.key == "e4b" and got[-1][1] == "warning"  # no E2B config: a warning, E4B anyway
     (tmp_path / "voice-v6-e2b.toml").write_text("")
     ch = su.choose_model(emit, tmp_path)
-    assert ch.key == "e2b" and ch.model is su.E2B and got[-1][:2] == ("ram", "warning")
+    assert ch.key == "e2b" and ch.model == su.E2B and got[-1][:2] == ("ram", "warning")
 
 
 def test_shipped_e2b_config_pins_the_manifest_model():
@@ -661,3 +661,113 @@ def test_llama_reuse_needs_the_same_model(monkeypatch, tmp_path):
     other = services.LlamaService(cfg, tmp_path / "gemma-4-E2B-it-Q4_0.gguf", emit, binary="",
                                   reuse_url="http://127.0.0.1:8091")
     assert not asyncio.run(other.serves_model("http://127.0.0.1:8091"))
+
+
+# ----------------------------------------------------------------------------- engine config (engine.toml)
+
+def test_engine_config_catalog_is_the_shipped_default(monkeypatch, tmp_path):
+    from grounder_planner.engine.engine_config import load_engine_config
+
+    monkeypatch.setenv("GROUNDER_VOICE_STATE_DIR", str(tmp_path))  # no engine.toml there
+    ec = load_engine_config()
+    assert ec.default == "e4b" and ec.low_ram_model == "e2b" and ec.low_ram_gb == 16 and not ec.llm_url
+    assert su.model_file("e4b", ec.models["e4b"]).sha256 == su.E4B.sha256 and su.E4B.size == 4977171584
+    assert ec.llama.overrides() == {} and len(ec.sources) == 1
+
+
+def test_engine_config_user_file_adds_a_model_and_llama_args(monkeypatch, tmp_path):
+    from grounder_planner.config import load_config
+    from grounder_planner.engine.engine_config import load_engine_config
+
+    gguf = tmp_path / "models" / "gemma-small-q3.gguf"
+    gguf.parent.mkdir()
+    gguf.write_bytes(b"GGUF")
+    (tmp_path / "engine.toml").write_text(f'''
+model = "small"
+llm_url = "http://10.0.0.5:8091/"
+[llama]
+ctx = 8192
+slots = 2
+add_args = ["--cache-type-k", "q8_0"]
+[models.small]
+path = "models/{gguf.name}"
+config = "voice-v6-e2b.toml"
+overrides = {{ "speech.threads" = 2 }}
+[models.e2b]
+size = 1
+''')
+    monkeypatch.setenv("GROUNDER_VOICE_STATE_DIR", str(tmp_path))
+    ec = load_engine_config()
+    assert ec.model == "small" and ec.llm_url == "http://10.0.0.5:8091" and ec.models["small"]["path"] == str(gguf)
+    assert ec.models["e2b"]["size"] == 1 and ec.models["e2b"]["sha256"] == su.E2B.sha256  # merged field by field
+    got, emit = events()
+    ch = su.choose_model(emit, paths.PLANNER_DIR / "configs", engine_cfg=ec)
+    assert ch.key == "small" and ch.config.name == "voice-v6-e2b.toml" and ch.overrides["speech.threads"] == 2
+    assert su.ensure_file(ch.model, emit, tmp_path / "data") == gguf and got[-1][3]["pinned"] is False
+    base = load_config(ch.config, ch.overrides)
+    over = ec.llama.overrides(base.runtime.extra_args)
+    assert over["runtime.ctx"] == 8192 and over["runtime.slots"] == 2
+    assert over["runtime.extra_args"][:2] == ["--spec-type", "ngram-map-k"]  # kept, then appended
+    assert over["runtime.extra_args"][-2:] == ["--cache-type-k", "q8_0"]
+    cfg = load_config(ch.config, {**ch.overrides, **over})
+    assert cfg.runtime.ctx == 8192 and cfg.model.file == gguf.name and cfg.speech.threads == 2
+
+
+def test_engine_config_rejects_bad_files(tmp_path):
+    from grounder_planner.engine.engine_config import EngineConfigError, load_engine_config
+
+    bad = {"typo.toml": 'modle = "e4b"\n', "unpinned.toml": '[models.x]\nurl = "https://h/x.gguf"\nfile = "x.gguf"\n',
+           "unknown.toml": 'model = "nope"\n', "llama.toml": '[llama]\nctxx = 1\n'}
+    for name, text in bad.items():
+        (tmp_path / name).write_text(text)
+        with pytest.raises(EngineConfigError):
+            load_engine_config(tmp_path / name)
+    with pytest.raises(EngineConfigError):
+        load_engine_config(tmp_path / "missing.toml")  # named explicitly: must exist
+
+
+def test_remote_llm_is_watched_never_started(monkeypatch):
+    from grounder_planner.engine import services
+
+    up = [True]
+
+    async def fake_get(url, timeout=3.0):
+        assert url.startswith("http://10.0.0.5:8091/")
+        if url.endswith("/health"):
+            return (200, {"status": "ok"}) if up[0] else (0, None)
+        return 200, {"data": [{"id": "/m/gemma-4-E4B-it-Q4_K_M.gguf"}]}
+
+    monkeypatch.setattr(services, "http_get_json", fake_get)
+    cfg = SimpleNamespace(runtime=SimpleNamespace(ctx=1, gpu_layers=1, extra_args=[], slots=1))
+    got, emit = events()
+    svc = services.LlamaService(cfg, None, emit, binary="", remote_url="http://10.0.0.5:8091/")
+    assert asyncio.run(svc.start()) == "http://10.0.0.5:8091" and not svc.owned and svc.proc is None
+    assert got[-1][:2] == ("llm", "ok") and got[-1][3]["remote"] and got[-1][3]["served"] == ["gemma-4-E4B-it-Q4_K_M.gguf"]
+    up[0] = False
+    assert asyncio.run(svc.check()) is False and svc.proc is None and svc.restarts == []  # no restart, no spawn
+    assert got[-1][:2] == ("llm", "failed")
+
+
+def test_engine_setup_with_remote_llm_downloads_no_gguf(monkeypatch, tmp_path):
+    seen: dict[str, Any] = {}
+
+    def fake_ensure(choice, emit, root=None, download=True, client=None, llm=True):
+        seen["llm"] = llm
+        return su.Models(None, tmp_path, tmp_path / "s.onnx", tmp_path / "t.onnx")
+
+    monkeypatch.setattr(su, "ensure_models", fake_ensure)
+    monkeypatch.setenv("GROUNDER_VOICE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("GROUNDER_VOICE_RAM_GB", "8")
+    (tmp_path / "engine.toml").write_text('llm_url = "http://10.0.0.5:8091"\n[llama]\nctx = 4096\n')
+    eng = core.Engine(core.EngineOptions(check_permissions=False))
+    events_out: list[dict] = []
+    eng.add_sink(events_out.append)
+    eng.setup()
+    assert seen["llm"] is False and eng.llm_url == "http://10.0.0.5:8091" and eng.choice.key == "e2b"
+    assert eng.overrides["runtime.ctx"] == 4096 and eng.overrides["model.file"] == su.E2B.rel
+    eng.base_url = eng.llm_url
+    assert eng.config_overrides()["runtime.base_url"] == "http://10.0.0.5:8091"
+    assert eng.load_cfg().runtime.ctx == 4096
+    eng2 = core.Engine(core.EngineOptions(check_permissions=False, model="e4b", llm_url="http://h:1"))
+    eng2.setup()
+    assert eng2.choice.key == "e4b" and eng2.llm_url == "http://h:1"  # flags win over the file

@@ -184,7 +184,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reuse-llama", default="", help="reuse this llama-server when it serves the same GGUF (never stopped)")
     p.add_argument("--llama-server", default="", help="the llama-server binary (default: the bundle, then PATH)")
     p.add_argument("--tinyasr-helper", default="", help="the tinyasr-helper binary (default: the bundle, then the checkout)")
-    p.add_argument("--model", choices=("", "e4b", "e2b"), default="", help="skip the RAM-based model choice")
+    p.add_argument("--model", default="", help="a model key from the engine config (e4b, e2b, ...): skip the RAM choice")
+    p.add_argument("--engine-config", default="", help="an engine.toml in place of the per-user one (models, llm_url, [llama])")
+    p.add_argument("--llm-url", default="", help="use the llama-server at this URL (another computer): start none here")
     p.add_argument("--config", default="", help="a planner config in place of the chosen voice config")
     p.add_argument("--no-download", action="store_true", help="never download models (fail when one is missing)")
     p.add_argument("--no-permissions", action="store_true", help="skip the permission checks")
@@ -199,16 +201,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def engine_config_summary(args: argparse.Namespace) -> dict:
+    from .engine_config import EngineConfigError, load_engine_config
+
+    try:
+        ec = load_engine_config(args.engine_config or None)
+    except EngineConfigError as exc:
+        return {"error": str(exc)}
+    return {"sources": ec.sources, "models": sorted(ec.models), "model": args.model or ec.model or "auto",
+            "llm_url": args.llm_url or ec.llm_url, "llama": ec.llama.overrides()}
+
+
 def check_bins(args: argparse.Namespace) -> int:
     from .services import local_server_command
 
     out = {
         "engine": sys.executable, "frozen": paths.frozen(), "configs": str(paths.configs_dir()),
-        "configs_ok": (paths.configs_dir() / "voice-v6-tinyasr.toml").is_file(),
+        "configs_ok": all((paths.configs_dir() / n).is_file() for n in ("voice-v6-tinyasr.toml", "engine/models.toml")),
         "llama-server": paths.find_binary("llama-server", args.llama_server),
         "tinyasr-helper": paths.find_binary("tinyasr-helper", args.tinyasr_helper,
                                             dev=[paths.PLANNER_DIR / "speech" / "tinyasr_helper" / "target" / "release"]),
-        "tiny-grounder": local_server_command(), "state_dir": str(paths.state_dir()), "models": str(paths.models_dir()),
+        "tiny-grounder": local_server_command(), "engine_config": engine_config_summary(args), "state_dir": str(paths.state_dir()), "models": str(paths.models_dir()),
     }
     print(json.dumps(out, indent=2))
     return 0 if out["configs_ok"] and out["llama-server"] and out["tinyasr-helper"] else 1
@@ -223,7 +236,7 @@ async def serve(args: argparse.Namespace) -> int:
         return 3
     opts = EngineOptions(target=args.target, audio=list(args.audio), reuse_llama=args.reuse_llama,
                          llama_server=args.llama_server, tinyasr_helper=args.tinyasr_helper, model=args.model,
-                         config=args.config, download=not args.no_download, check_permissions=not args.no_permissions,
+                         config=args.config, engine_config=args.engine_config, llm_url=args.llm_url, download=not args.no_download, check_permissions=not args.no_permissions,
                          max_seconds=args.max_seconds, no_model_turns=args.no_model_turns, allow_local=not args.no_local)
     engine = Engine(opts)
     server = EngineServer(engine, port=args.port)
