@@ -465,13 +465,23 @@ def run_all(tasks: list[dict], out: Path, config: str) -> None:
 
 
 def run_all_one(t: dict, out: Path, config: str) -> None:
-    row = run_task(t, out, config, "t3/voice-v0 dev")
+    label = os.environ.get("VOICE_DEV_LABEL") or "t3/voice-v0 dev"  # the lock owner names the run
+    try:
+        row = run_task(t, out, config, label)
+    except subprocess.TimeoutExpired as exc:  # a VM setup/check/cleanup command hung: retry the task once, then skip it
+        print(json.dumps({"id": t["id"], "retry": f"timeout: {str(exc.cmd)[:80]}"}), flush=True)
+        try:
+            row = run_task(t, out, config, label)
+        except subprocess.TimeoutExpired:
+            print(json.dumps({"id": t["id"], "skipped": "VM command timed out twice"}), flush=True)
+            (out / "skipped.log").open("a").write(t["id"] + "\n")
+            return
     if row.get("invalid"):
         print(json.dumps({"id": t["id"], "invalid": "dead model server; rerunning once"}), flush=True)
         (out / "invalid.log").open("a").write(t["id"] + "\n")
         for f in out.glob(f"{t['id']}.*"):
             f.rename(f.with_name(f.name + ".invalid"))
-        row = run_task(t, out, config, "t3/voice-v0 dev")
+        row = run_task(t, out, config, label)
     keys = ("id", "asr", "spoken", "asr_ms", "passed", "false_success", "compiled", "source", "replans", "model_calls", "wall", "steps")
     print(json.dumps({k: row.get(k) for k in keys if k in row}, ensure_ascii=False, default=str), flush=True)
 
