@@ -661,3 +661,9 @@ def test_v8_stick_on_one_of_those_videos() -> None:
     w = web_intent("can you stick on one of those crackling fireplace videos")
     assert w.address == "youtube.com/results?search_query=crackling+fireplace+videos" and w.play
     assert web_intent("turn on the lights") is None
+
+
+def test_v8_a_quote_page_price_is_the_number_under_its_heading() -> None:
+    text = "Apple Inc. (AAPL) Stock Price, News\nETF\n723.41\n-7.14 -0.98%\nApple Inc. (AAPL)\nStatistics\n337.33\n-2.65 (-0.78%)"
+    assert vs.quote_price(text, ["AAPL"]) == "337.33"
+    assert vs.quote_price(text, ["apple"]) == "" and vs.quote_price("no heading\n12.50", ["AAPL"]) == ""
