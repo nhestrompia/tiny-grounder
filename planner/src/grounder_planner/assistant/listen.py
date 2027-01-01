@@ -101,11 +101,13 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
     from ..speech.audio import read_wav
     from ..speech.earcons import NullPlayer, SoundPlayer
     from ..speech.listener import ListenConfig, Listener, MicSource, StreamSource
+    from .choices import ChoiceLog
     from .interrupts import INTERRUPT_HOOK, InterruptGate
     from .turns import TurnClassifier, complete_request
 
     platform = _platform(args)
-    classifier = TurnClassifier(classifier_provider(args), platform)
+    choices = ChoiceLog()
+    classifier = TurnClassifier(classifier_provider(args), platform, choices=choices)
     clips = [np.asarray(read_wav(Path(c))[0], dtype=np.float32) for c in args.audio]
     use_mic = not clips
     player = SoundPlayer() if (use_mic and not args.no_earcons) else NullPlayer()
@@ -117,7 +119,7 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
     events = listener.subscribe()
     gate = InterruptGate(listener, platform, speech_end_clock=lambda a: (source.t0 or 0.0) + a,
                          on_record=lambda r: print(f"  interrupt: {r.kind} {r.heard!r}"
-                                                   + (f" -> {r.note}" if r.note else ""), flush=True))
+                                                   + (f" -> {r.note}" if r.note else ""), flush=True), choices=choices)
     runner = Runner(args)
     loop = asyncio.get_running_loop()
     state: dict[str, Any] = {"task": None, "quit": False, "started_at": None}
@@ -143,6 +145,7 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
         speech_end = (source.t0 or 0.0) + ev.audio_t
         listener.acting, listener.request = True, text
         gate.drain()
+        choices.begin()
         started = time.perf_counter()
         status, line, record = "blocked", "", {}
         try:
@@ -229,13 +232,24 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
             elif ev.kind == "partial" and use_mic:
                 print(f"  ... {ev.text[-70:]}", end="\r", flush=True)
             elif ev.kind == "ignored":
-                if ev.data.get("heard"):
+                v = ev.data.get("verdict")
+                if str(ev.data.get("reason", "")).startswith("choice: ambiguous") and v is not None and v.choice is not None:
+                    ch = v.choice
+                    opts = [o for o in ch.options if o != ch.chosen][:3] or ch.options[:3]
+                    q = f"Which one do you mean: {' or '.join(repr(o) for o in opts)}?"
+                    print(f"  {q}", flush=True)
+                    if args.say:
+                        speak(q)
+                elif ev.data.get("heard"):
                     print(f"  (not for me: {ev.data['heard']!r}, {ev.data.get('reason')})", flush=True)
             elif ev.kind in ("request", "answer"):
                 if state["task"] is not None:
                     continue  # the gate handles turns while a request runs
                 print(f"  heard: {ev.data.get('heard')!r}" + (f" -> {ev.text!r}" if ev.text != ev.data.get('heard') else ""), flush=True)
-                text = ev.text if ev.kind == "request" else ev.data.get("heard", ev.text)
+                # an answer goes to the session as heard ("yes", "I meant Sound"), except a picked option, which the
+                # classifier already turned into "I meant <label>"
+                choice_answer = str(ev.data.get("reason", "")).startswith("choice:")
+                text = ev.text if ev.kind == "request" or choice_answer else ev.data.get("heard", ev.text)
                 ctx = contextvars.copy_context()
                 ctx.run(INTERRUPT_HOOK.set, gate)
                 state["task"] = asyncio.create_task(run_one(text, ev), context=ctx)

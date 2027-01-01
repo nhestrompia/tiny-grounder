@@ -40,6 +40,7 @@ class Verdict:
     reason: str = ""
     ms: float = 0.0
     steps: list[Any] = field(default_factory=list)
+    choice: Any = None  # choices.Choice the utterance refers to ("the other one", "the second one")
 
     @property
     def directed(self) -> bool:
@@ -191,6 +192,10 @@ def complete_request(text: str, acting: bool = False, platform: str = "macos") -
     t = (text or "").strip()
     if not t:
         return False
+    from .choices import is_selection
+
+    if is_selection(t):
+        return True  # "the second one", "no, the other one": a whole answer to a choice
     if acting:
         # while the agent acts, a whole interrupt phrase ("stop", "wait", "and also mute it", "actually Lisbon") is a
         # finished turn too
@@ -289,8 +294,9 @@ class TurnClassifier:
     rules only, an unplaceable utterance is then ``other``)."""
 
     def __init__(self, provider: Any = None, platform: str = "macos", slot: int | None = 2,
-                 clock: Callable[[], float] = time.perf_counter) -> None:
+                 clock: Callable[[], float] = time.perf_counter, choices: Any = None) -> None:
         self.provider = provider
+        self.choices = choices  # choices.ChoiceLog: the last ask's options and the last silent pick
         self.platform = platform
         self.slot = slot
         self.clock = clock
@@ -298,6 +304,10 @@ class TurnClassifier:
 
     def classify(self, raw: str, acting: bool, ask_open: bool = False, request: str = "") -> Verdict:
         t0 = self.clock()
+        v = self._choice(raw, acting, ask_open, request)
+        if v is not None:
+            v.ms = round((self.clock() - t0) * 1000, 1)
+            return v
         v = rule_kind(raw, acting, self.platform, ask_open)
         if v is None:
             v = self._model(raw, acting, request)
@@ -318,6 +328,35 @@ class TurnClassifier:
             v.steps = steps
         v.ms = round((self.clock() - t0) * 1000, 1)
         return v
+
+    def _choice(self, raw: str, acting: bool, ask_open: bool, request: str = "") -> Verdict | None:
+        """A reply that picks one of the remembered options (choices.py), or None (not a selection: the rules go on).
+        Idle, a silent pick counts only inside the follow-up window (the listener passes ``request`` only then)."""
+        from .choices import corrected_request, is_selection, pick
+
+        ch = self.choices.current(ask_open and not acting) if self.choices is not None else None
+        if ch is not None and ch.source == "pick" and not acting and not request:
+            ch = None
+        p = pick(raw, ch)
+        if p.how == "no" or (ch is not None and ch.source == "pick" and p.label and p.label == ch.chosen):
+            return None
+        if p.how in ("ordinal", "other", "label") and ch is not None and p.label:
+            if ch.source == "ask" and not acting:
+                return Verdict("answer", f"I meant {p.label}", reason=f"choice: {p.how} of the open question", choice=ch)
+            new = corrected_request(ch, p.label)
+            if acting:
+                return Verdict("correction", new, reason=f"choice: {p.how} of the last {ch.source}", choice=ch)
+            ok, steps, _ = looks_like_request(new, self.platform)
+            return Verdict("request", new, reason=f"choice: {p.how} of the last {ch.source}", steps=steps, choice=ch)
+        if p.how == "none":
+            return Verdict("other", "", reason="choice: none of the options", choice=ch)
+        # ambiguous: while acting, the gate asks which one; idle, only a bare selection phrase is held back (it can't
+        # be a request), the rest goes on to the rules
+        if acting:
+            return Verdict("correction", "", reason=f"choice: ambiguous ({p.reason})", choice=ch)
+        if is_selection(_norm(raw)) or ch is not None:
+            return Verdict("other", "", reason=f"choice: ambiguous ({p.reason})", choice=ch)
+        return None
 
     def _model(self, raw: str, acting: bool, request: str) -> Verdict:
         if self.provider is None:

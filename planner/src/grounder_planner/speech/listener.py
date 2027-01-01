@@ -673,4 +673,4 @@ class Listener:
         elif kind == "stop":
             self._emit("ignored", "", ev.audio_t, **{**base, "reason": "stop with nothing running"})
         else:
-            self._emit("ignored", "", ev.audio_t, **{**base, "reason": data.get("reason", kind)})
+            self._emit("ignored", "", ev.audio_t, **{**base, "reason": data.get("reason", kind), "verdict": v})

@@ -61,6 +61,7 @@ class InterruptGate:
     speech_end_clock: Callable[[float], float | None] | None = None
     clock: Callable[[], float] = time.perf_counter
     on_record: Callable[[InterruptRecord], None] | None = None
+    choices: Any = None  # choices.ChoiceLog: watches each session for silent picks
     records: list[InterruptRecord] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -112,6 +113,8 @@ class InterruptGate:
             self.on_record(rec)
 
     async def __call__(self, session: Any, plan: list[Any], done: list[Any], result: Any) -> Any:
+        if self.choices is not None:
+            self.choices.watch(session)
         paused = self.clock()
         ev = self._next_nowait()
         step_running = ev is not None  # it arrived while the step ran
@@ -145,7 +148,22 @@ class InterruptGate:
                     continue
                 continue
             if kind == "correction":
-                new = merge_correction(session.request, ev.text)
+                v = ev.data.get("verdict")
+                if v is not None and str(v.reason).startswith("choice:"):
+                    if not ev.text:  # "the other one" with no single other: ask which
+                        ch = v.choice
+                        opts = [o for o in (ch.options if ch is not None else []) if ch is None or o != ch.chosen][:3]
+                        q = f"Which one do you mean: {' or '.join(repr(o) for o in opts)}?" if opts else "Which one do you mean?"
+                        self._note(ev, arrived, paused, self.clock(), step_running, "asked which one")
+                        if opts and getattr(session, "memory", None) is not None and session.settings.learn:
+                            # the answer ("the second one", "the Sound one") then resolves against these options
+                            session.memory.set_pending_ask({"request": ch.request if ch is not None else session.request,
+                                                            "phrase": ch.want if ch is not None else "", "labels": opts,
+                                                            "app": getattr(session, "current_app", ""), "step": None})
+                        return await session.ask_user(result, q, "choice was ambiguous")
+                    new = ev.text  # the whole corrected request (the step's words replaced by the picked label)
+                else:
+                    new = merge_correction(session.request, ev.text)
                 steps = await compile_text(session, new)
                 if not steps:
                     self._note(ev, arrived, paused, self.clock(), step_running, f"no plan for {new!r}")
