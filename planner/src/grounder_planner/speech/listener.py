@@ -258,7 +258,7 @@ class Listener:
 
     def __init__(self, asr: Any, *, vad: Any = None, turn: Any = None, classify: Callable[..., Any] | None = None,
                  player: Any = None, config: ListenConfig | None = None, clock: Callable[[], float] = time.perf_counter,
-                 text_complete: Callable[[str], bool] | None = None) -> None:
+                 text_complete: Callable[[str, bool], bool] | None = None) -> None:
         from .earcons import NullPlayer
 
         self.asr = asr
@@ -523,7 +523,7 @@ class Listener:
             words = complete
         else:
             try:
-                words = bool(self.text_complete(text))
+                words = bool(self.text_complete(text, self.acting))
             except Exception:
                 words = False
         if words and not complete and u.prob is not None and u.prob < cfg.strong_incomplete:

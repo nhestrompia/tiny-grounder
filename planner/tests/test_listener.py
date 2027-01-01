@@ -110,7 +110,7 @@ def test_complete_turn_commits_after_200_ms_of_silence():
 def test_incomplete_turn_waits_for_more_speech_and_keeps_one_utterance():
     audio = np.concatenate([silence(0.3), tone(1.0), silence(0.9), tone(1.0), silence(3.0)])
     lis = run(audio, turn_p=0.1, asr=FakeASR({1: "open safari and", 2: "open safari and go to the news"}),
-              text_complete=lambda t: t.endswith("news"))
+              text_complete=lambda t, acting: t.endswith("news"))
     commits = [e for e in lis.history if e.kind == "turn_committed"]
     assert [c.text for c in commits] == ["open safari and go to the news"]
     assert commits[0].data["pauses"] == 1
@@ -134,7 +134,7 @@ def test_prosody_alone_waits_through_a_thinking_pause():
     # Smart Turn says done, but the words don't make a request: wait ``prosody_only_s`` before taking it
     audio = np.concatenate([silence(0.3), tone(1.0), silence(1.0), tone(1.0), silence(3.0)])
     lis = run(audio, turn_p=0.9, asr=FakeASR({1: "add a reminder too", 2: "add a reminder to pay the bill"}),
-              text_complete=lambda t: t.endswith("bill"))
+              text_complete=lambda t, acting: t.endswith("bill"))
     assert [e.text for e in lis.history if e.kind == "turn_committed"] == ["add a reminder to pay the bill"]
 
 
@@ -159,6 +159,12 @@ def test_background_talk_is_ignored_while_idle():
               asr=FakeASR(default="So I was talking to my brother about the game."), classify=c.classify)
     assert "request" not in kinds(lis) and "ignored" in kinds(lis)
     assert lis.player.played == []
+
+
+def test_interrupt_phrases_are_complete_turns_while_acting():
+    for t in ("Stop.", "Wait.", "And also mute it.", "Actually, Lisbon."):
+        assert turns.complete_request(t, acting=True), t
+    assert not turns.complete_request("Wait.", acting=False)
 
 
 def test_dangling():
@@ -186,7 +192,7 @@ ACTING = [
     ("Wait, no, I meant Notes.", "correction"), ("Oops, wrong one.", "correction"), ("open notes instead", "correction"),
     ("Wait.", "hold"), ("Hang on.", "hold"), ("One sec.", "hold"), ("Hold on a minute.", "hold"),
     ("And also mute it.", "addition"), ("Then make a note that says done.", "addition"), ("mute it too", "addition"),
-    ("ok go on", "resume"), ("Mm-hmm.", "other"),
+    ("ok go on", "resume"), ("Mm-hmm.", "other"), ("No idea, ask your dad.", "other"), ("No, Lisbon.", "correction"),
 ]
 
 

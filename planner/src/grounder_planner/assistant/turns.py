@@ -185,12 +185,19 @@ def looks_like_request(raw: str, platform: str = "macos") -> tuple[bool, list[An
     return True, [], "unparsed"
 
 
-def complete_request(text: str, platform: str = "macos") -> bool:
+def complete_request(text: str, acting: bool = False, platform: str = "macos") -> bool:
     """The listener's text check: the step rules read all of the transcript as a request with no loose step. "Open Safari and" or "set a timer for" never pass (the listener's dangling-word
     check runs first, and the rules don't parse them)."""
     t = (text or "").strip()
     if not t:
         return False
+    if acting:
+        # while the agent acts, a whole interrupt phrase ("stop", "wait", "and also mute it", "actually Lisbon") is a
+        # finished turn too
+        v = rule_kind(t, True, platform)
+        if v is not None and v.kind in ("stop", "hold", "resume", "addition") or \
+                (v is not None and v.kind == "correction" and v.text):
+            return True
     ok, steps, why = looks_like_request(t, platform)
     return ok and why == "rules" and bool(steps)
 
@@ -214,6 +221,9 @@ def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = 
         if VoiceSession.CONFIRM.match(raw.strip()) or VoiceSession.NAMED.match(raw.strip()):
             return Verdict("answer", raw.strip(), reason="answers the open question")
     m = CORRECTION_HEAD.match(t)
+    if m and m.group("rest") and t[:len(t) - len(m.group("rest"))].split()[-1:] in (["no"], ["nope"], ["nah"], ["noo"]) \
+            and not re.search(r"\bno+(?:pe)?\s*[,.;!?-]|\bnah\s*[,.;!?-]", (raw or "").lower()):
+        m = None  # "no idea", "no problem", "no way": a bare "no" without a pause after it is not a correction
     if m:
         rest = clean(_tail(raw, len(m.group("rest").split())))
         if not acting:

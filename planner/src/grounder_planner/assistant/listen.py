@@ -110,7 +110,7 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
     use_mic = not clips
     player = SoundPlayer() if (use_mic and not args.no_earcons) else NullPlayer()
     listener = Listener(make_asr(args.asr), classify=classifier.classify, player=player,
-                        config=ListenConfig(partials=use_mic), text_complete=lambda t: complete_request(t, platform))
+                        config=ListenConfig(partials=use_mic), text_complete=lambda t, acting: complete_request(t, acting, platform))
     print("loading the listener (VAD, turn model, ASR)...", flush=True)
     await asyncio.to_thread(listener.load)
     source = MicSource() if use_mic else StreamSource()
