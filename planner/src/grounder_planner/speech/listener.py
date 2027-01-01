@@ -58,12 +58,14 @@ class ListenConfig:
     off_threshold: float = 0.35
     onset_frames: int = 2  # speech frames in a row that start an utterance (64 ms)
     resume_frames: int = 2  # speech frames in a row that continue a paused utterance
-    preroll_s: float = 0.5
+    preroll_s: float = 0.6  # ring buffer of audio before the onset: fed to the stream when speech starts
     silence_s: float = 0.2  # trailing silence before Smart Turn runs
     extend_s: float = 2.0  # an incomplete turn waits this much longer for more speech
     strong_incomplete: float = 0.02  # below this Smart Turn probability the words can't end the turn early
     prosody_only_s: float = 1.3  # Smart Turn says done but the words don't make a request: commit at this much silence
-    min_speech_s: float = 0.2  # shorter utterances are noise
+    min_speech_s: float = 0.2  # shorter utterances are noise (span ASR only, unless decode_short is off)
+    decode_short: bool = True  # streaming ASR: decode short utterances anyway ("Stop.", "No." run 0.1-0.2 s of VAD
+    # speech); the stream is already open and mostly decoded, and noise comes back empty ("no words")
     max_turn_s: float = 20.0
     partial_every_s: float = 1.0
     partials: bool = True
@@ -403,8 +405,10 @@ class Listener:
         import numpy as np
 
         buf = np.zeros(0, dtype=np.float32)
-        preroll: list[Any] = []
-        pre_n = int(self.cfg.preroll_s * SAMPLE_RATE / FRAME)
+        from collections import deque
+
+        pre_n = max(1, int(self.cfg.preroll_s * SAMPLE_RATE / FRAME))
+        preroll: deque[Any] = deque(maxlen=pre_n)
         onset = 0
         try:
             while True:
@@ -434,22 +438,22 @@ class Listener:
                     self.sample += FRAME
                     if self.utt is None:
                         preroll.append(frame)
-                        if len(preroll) > pre_n:
-                            preroll.pop(0)
                         onset = onset + 1 if p >= self.cfg.on_threshold else 0
                         if onset >= self.cfg.onset_frames:
                             first = self.sample - len(preroll) * FRAME
                             onset_t = (self.sample - onset * FRAME) / SAMPLE_RATE
-                            self.utt = _Utterance(first, preroll)
+                            pre = list(preroll)
+                            self.utt = _Utterance(first, pre)
                             self.utt.speech_frames = onset
                             self.utt.last_partial = self.sample
                             if self.streaming:
-                                self._open_stream(self.utt, preroll)
-                            preroll, onset = [], 0
+                                self._open_stream(self.utt, pre)
+                            preroll.clear()
+                            onset = 0
                             engaged = self.acting or self.clock() < self.engaged_until
                             if engaged:
                                 self.player.play("heard")
-                            self._emit("speech_started", "", onset_t, engaged=engaged)
+                            self._emit("speech_started", "", onset_t, engaged=engaged, fed_from=first / SAMPLE_RATE)
                         continue
                     self._frame(frame, p, start)
                     self._check()
@@ -610,7 +614,8 @@ class Listener:
         assert u is not None
         self.utt = None
         end = u.pause_sample if u.pause_sample is not None else self.sample
-        if u.speech_frames * FRAME < self.cfg.min_speech_s * SAMPLE_RATE:
+        short = u.speech_frames * FRAME < self.cfg.min_speech_s * SAMPLE_RATE
+        if short and not (self.cfg.decode_short and self.streaming):
             self._abort(u)
             self._emit("ignored", "", end / SAMPLE_RATE, reason="too short", speech_s=u.speech_frames * FRAME / SAMPLE_RATE)
             return
@@ -629,9 +634,9 @@ class Listener:
             text = self._asr(u.audio(end))
         ev = self._emit("turn_committed", text, end / SAMPLE_RATE, why=why, probability=u.prob, pauses=u.pauses, by_text=u.by_text,
                         speech_end_audio_t=end / SAMPLE_RATE, start_audio_t=u.start_sample / SAMPLE_RATE,
-                        final_t=u.final_t, finish_ms=u.finish_ms, streamed=u.final_t is not None)
+                        final_t=u.final_t, finish_ms=u.finish_ms, streamed=u.final_t is not None, short=short)
         if not text.strip():
-            self._emit("ignored", "", end / SAMPLE_RATE, reason="no words")
+            self._emit("ignored", "", end / SAMPLE_RATE, reason="no words", short=short)
             return
         self.pending_classify += 1
         acting, ask_open = self.acting, self.ask_open

@@ -115,6 +115,26 @@ REQUEST_FRAME = re.compile(
     r"i'd\s+like\s+you\s+to|please|let's\s+(?:open|go|check|see|look|play|search|find)|help\s+me|i\s+want\s+to\s+"
     r"(?:open|see|check|find|play|watch|listen|know|read|search|look)|i\s+need\s+to\s+(?:open|see|check|find|know|"
     r"search|look)|remind\s+me|tell\s+me|show\s+me|look\s+up|search\s+for)\b")
+# the opening of a request that isn't the action itself: "can you", "please", "I want you to", ...
+FRAME_LEAD = re.compile(
+    r"^(?:(?:hey|hi|ok(?:ay)?|so|um+|uh+|oh|alright|please|can\s+you|could\s+you|would\s+you(?:\s+mind)?|will\s+you|"
+    r"would\s+you\s+please|i\s+want\s+you\s+to|i\s+need\s+you\s+to|i'd\s+like\s+you\s+to|help\s+me|go\s+ahead\s+and|"
+    r"just|quickly|computer)\b[\s,]*)+")
+# after "I want to" / "I need to" / "let's": the user's own wish ("I want to listen to jazz")
+WISH_LEAD = re.compile(r"^(?:i\s+want\s+to|i\s+wanna|i\s+need\s+to|i'd\s+like\s+to|let's|let\s+me)\s+")
+WISH_VERB = re.compile(r"^(?:listen|watch|hear|see|know|look|learn|check|find|read|open|play|search|go)\b")
+
+
+def names_an_action(text: str) -> bool:
+    """A request from the model path must name something this agent does: an action verb it has steps for, or a
+    question it answers. "Can you hear about the new restaurant…" asks the listener about its own hearing."""
+    t = FRAME_LEAD.sub("", _norm(text)).strip()
+    if COMMAND_VERB.match(t) or ASSISTANT_QUESTION.match(t):
+        return True
+    m = WISH_LEAD.match(t)
+    return bool(m) and bool(WISH_VERB.match(t[m.end():]) or COMMAND_VERB.match(t[m.end():]))
+
+
 # questions the step rules can answer (a web intent with a specific kind), asked directly
 ASSISTANT_QUESTION = re.compile(
     r"^(?:what's|what\s+is|whats|how's|how\s+is|how\s+much|how\s+many|what\s+time|when\s+is|where\s+is|who\s+is|"
@@ -420,6 +440,8 @@ class TurnClassifier:
             ok, steps, why = looks_like_request(raw, self.platform)
             if not ok and why != "unparsed" and not REQUEST_FRAME.search(_norm(raw)):
                 return Verdict("other", "", "e4b", f"model said request, but {why}")
+            if not (ok and steps) and not names_an_action(raw):
+                return Verdict("other", "", "e4b", "model said request, but it names nothing this computer does")
             if BROADCAST.search(_norm(raw)) and not REQUEST_FRAME.search(_norm(raw)):
                 # an instruction to this computer is about the user ("me", "my"), not "we"/"our"/"the show"
                 return Verdict("other", "", "e4b", "model said request, but it talks like a broadcast")

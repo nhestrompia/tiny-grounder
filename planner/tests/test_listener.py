@@ -230,8 +230,19 @@ def test_streaming_pause_reopens_with_the_whole_utterance():
 
 def test_streaming_short_noise_leaves_no_stream_open():
     asr = FakeStreamASR()
-    lis = run(np.concatenate([silence(0.3), tone(0.1), silence(1.0)]), asr=asr, onset_frames=1)
+    lis = run(np.concatenate([silence(0.3), tone(0.1), silence(1.0)]), asr=asr, onset_frames=1, decode_short=False)
     assert "turn_committed" not in kinds(lis) and asr.streams[0].state != "open"  # never left open
+
+
+def test_streaming_decodes_a_short_word_and_drops_empty_noise():
+    asr = FakeStreamASR(default="Stop.")
+    lis = run(np.concatenate([silence(0.3), tone(0.1), silence(1.0)]), asr=asr, onset_frames=1)
+    c = next(e for e in lis.history if e.kind == "turn_committed")
+    assert c.text == "Stop." and c.data["short"] and all(s.state != "open" for s in asr.streams)
+    asr = FakeStreamASR(default="")
+    lis = run(np.concatenate([silence(0.3), tone(0.1), silence(1.0)]), asr=asr, onset_frames=1)
+    assert any(e.kind == "ignored" and e.data.get("reason") == "no words" for e in lis.history)
+    assert "request" not in kinds(lis) and "interrupt" not in kinds(lis)
 
 
 def test_stream_off_uses_span_decodes():
@@ -240,51 +251,86 @@ def test_stream_off_uses_span_decodes():
     assert asr.streams == [] and asr.span_calls == 1
 
 
-class FakeHelper:
-    def __init__(self) -> None:
-        self.log: list[tuple] = []
-        self.fns: dict[str, Any] = {}
+class FakeTinyStream:
+    def __init__(self, log, sid, context, on_event) -> None:
+        self.log, self.sid, self.on_event = log, sid, on_event
+        log.append(("open", sid, tuple(context)))
 
-    def on(self, sid, fn) -> None:
-        self.fns[sid] = fn
+    def feed(self, samples) -> None:
+        self.log.append(("audio", self.sid, len(samples)))
+        self.on_event(SimpleNamespace(kind="partial", text=" so far "))
 
-    def start(self, sid, phrases, score, keywords=False) -> None:
-        self.log.append(("start", sid, tuple(phrases), score))
+    def finish(self, pad_ms=None):
+        self.log.append(("finish", self.sid, pad_ms))
+        return SimpleNamespace(text="Open notes.", error="", short_fix="")
 
-    def audio(self, sid, samples) -> None:
-        self.log.append(("audio", sid, len(samples)))
-        self.fns[sid]({"ev": "partial", "text": " so far "})
-
-    def finish(self, sid, pad_ms) -> dict:
-        self.log.append(("finish", sid, pad_ms))
-        return {"ev": "final", "text": " Open notes. "}
-
-    def close_session(self, sid) -> None:
-        self.log.append(("close", sid))
+    def close(self) -> None:
+        self.log.append(("close", self.sid))
 
 
-def test_tinyasr_streaming_adapter_reuses_session_names(monkeypatch):
+def test_tinyasr_streaming_adapter_uses_the_stream_api():
     from grounder_planner.speech import asr as A
 
-    helper = FakeHelper()
-    speech = SimpleNamespace(helper=helper, load=lambda: None, context_score=1.3, pad_ms=300)
+    log: list[tuple] = []
+    n = [0]
+
+    def open_stream(context, on_event):
+        n[0] += 1
+        return FakeTinyStream(log, f"s{n[0]}", context, on_event)
+
+    speech = SimpleNamespace(open_stream=open_stream, load=lambda: None, context_score=1.3, pad_ms=300)
     turn = SimpleNamespace(name="tinyasr-en-ru-uk", speech=speech, context=["Safari"], load=lambda: None,
                            set_context=lambda names: None, transcribe=lambda x: "span")
-    ts = A.TinyASRStreaming(turn, pad_ms=300)
-    monkeypatch.setattr(ts, "phrases", lambda: ["Safari"])
+    ts = A.TinyASRStreaming(turn, pad_ms=300, recheck_short=False)
     parts: list[str] = []
     s1 = ts.open_stream(parts.append)
-    s2 = ts.open_stream()  # one still open: a second name
+    s2 = ts.open_stream()
     for _ in range(5):
         s1.feed(np.zeros(512, dtype=np.float32))  # 2560 samples: one 2048 push, the rest at finish
     assert s1.finish() == "Open notes." and s1.finish_ms is not None
     s2.abort()
-    s3 = ts.open_stream()
-    assert [e[1] for e in helper.log if e[0] == "start"] == ["ux0", "ux1", "ux1"]  # names come back to the free list
-    assert [e[2] for e in helper.log if e[0] == "audio" and e[1] == "ux0"] == [2048, 512]
-    assert ("finish", "ux0", 300) in helper.log and ("close", "ux1") in helper.log
+    assert [e[1] for e in log if e[0] == "open"] == ["s1", "s2"] and log[0][2] == ("Safari",)
+    assert [e[2] for e in log if e[0] == "audio" and e[1] == "s1"] == [2048, 512]
+    assert ("finish", "s1", 300) in log and ("close", "s2") in log
     assert parts == ["so far", "so far"]
-    assert s1.finish() == "" and s3.sid == "ux1"
+    assert s1.finish() == ""
+
+
+def test_short_turn_recheck_uses_a_keyword_session():
+    from grounder_planner.speech import asr as A
+
+    assert A.needs_recheck("") and A.needs_recheck("Cause...") and A.needs_recheck("Capsule.")
+    assert not A.needs_recheck("Stop.") and not A.needs_recheck("Mm-hmm.") and not A.needs_recheck("Open Safari and go to the news.")
+    opened: list = []
+
+    class Turn:
+        def __init__(self, text): self.text = text
+
+        def feed(self, x): pass
+
+        def finish(self, pad_ms=None): return SimpleNamespace(text=self.text, error="", short_fix="")
+
+        def close(self): pass
+
+    class Kw(Turn):
+        def __init__(self, word):
+            self.text, self.interrupts = "", ([SimpleNamespace(word=word)] if word else [])
+
+    def speech_with(turn_text, kw_word):
+        def open_stream(context=None, on_event=None, *, keywords=None):
+            opened.append(keywords)
+            return Kw(kw_word) if keywords is not None else Turn(turn_text)
+        return SimpleNamespace(open_stream=open_stream)
+
+    for turn_text, kw, want in [("Cause...", "pause", "pause"), ("", "", ""), ("Stop.", "cancel", "Stop."),
+                                ("Open Safari and go to the news.", "stop", "Open Safari and go to the news.")]:
+        opened.clear()
+        turn = SimpleNamespace(name="t", speech=speech_with(turn_text, kw), context=[])
+        s = A.TinyASRStreaming(turn).open_stream()
+        s.feed(np.zeros(4096, dtype=np.float32))
+        assert s.finish() == want, turn_text
+        assert (opened[-1] is not None) == A.needs_recheck(turn_text)
+        assert (s.short_fix.startswith("keyword:")) == (want != turn_text)
 
 
 def test_dangling():

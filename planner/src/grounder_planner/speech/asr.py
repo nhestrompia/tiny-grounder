@@ -85,30 +85,34 @@ def register(name: str, factory: Callable[[], TurnASR]) -> None:
 
 
 class _HelperStream:
-    """A TinyASR helper session (``start`` / ``audio`` / ``finish``) for one utterance. Audio goes out in 128 ms
-    pushes; the helper decodes on its own worker thread, so ``feed`` costs a pipe write."""
+    """One utterance on TinyASR's public stream API (``speech.open_stream``: its own session and worker thread,
+    short-command fallback on the final). Audio goes out in 128 ms pushes; the helper decodes on its own worker
+    thread, so ``feed`` costs a pipe write."""
 
     PUSH = 2048
 
-    def __init__(self, owner: "TinyASRStreaming", sid: str, on_partial: Callable[[str], None] | None) -> None:
-        self.owner, self.sid, self.on_partial = owner, sid, on_partial
-        self.helper = owner.helper
+    def __init__(self, owner: "TinyASRStreaming", on_partial: Callable[[str], None] | None) -> None:
+        self.owner, self.on_partial = owner, on_partial
         self.buf: list[Any] = []
         self.n = 0
         self.finish_ms: float | None = None
+        self.recheck_ms: float | None = None
         self.done = False
-        self.helper.on(sid, self._event)
-        self.helper.start(sid, owner.phrases(), owner.score)
+        self.short_fix = ""
+        self.fed: list[Any] = []  # the utterance's audio, for the keyword recheck of a short turn
+        self.stream = owner.speech.open_stream(owner.turn.context, self._event)
 
-    def _event(self, ev: dict) -> None:
-        if ev.get("ev") == "partial" and self.on_partial is not None and not self.done:
-            self.on_partial(str(ev.get("text", "")).strip())
+    def _event(self, ev: Any) -> None:
+        if getattr(ev, "kind", "") == "partial" and self.on_partial is not None and not self.done:
+            self.on_partial(str(ev.text).strip())
 
     def _flush(self) -> None:
         if self.buf:
             import numpy as np
 
-            self.helper.audio(self.sid, np.concatenate(self.buf))
+            chunk = np.concatenate(self.buf)
+            self.stream.feed(chunk)
+            self.fed.append(chunk)
             self.buf, self.n = [], 0
 
     def feed(self, samples: Any) -> None:
@@ -127,34 +131,66 @@ class _HelperStream:
         self._flush()
         t = time.perf_counter()
         try:
-            ev = self.helper.finish(self.sid, self.owner.pad_ms)
+            utt = self.stream.finish(self.owner.pad_ms)
         finally:
             self.done = True
             self.finish_ms = (time.perf_counter() - t) * 1000
-            self.helper.on(self.sid, None)
-            self.owner.release(self.sid)
-        if ev.get("ev") != "final":
-            raise RuntimeError(f"tinyasr: {ev.get('msg') or ev}")
-        return str(ev.get("text", "")).strip()
+        if utt.error:
+            raise RuntimeError(f"tinyasr: {utt.error}")
+        self.short_fix = getattr(utt, "short_fix", "")
+        text = str(utt.text or "").strip()
+        if self.owner.recheck_short and needs_recheck(text, self.owner.commands):
+            t2 = time.perf_counter()
+            word = self._keyword()
+            self.recheck_ms = (time.perf_counter() - t2) * 1000
+            self.finish_ms += self.recheck_ms
+            if word:
+                self.short_fix, text = f"keyword:{text or '(empty)'}", word
+        return text
+
+    def _keyword(self) -> str:
+        """The utterance again, as a keyword session over the short commands: the word that held (the backend's
+        fire stages, "repeat" or "final"), else ''."""
+        import numpy as np
+
+        if not self.fed:
+            return ""
+        k = self.owner.speech.open_stream(keywords=self.owner.commands)
+        try:
+            k.feed(np.concatenate(self.fed))
+            k.finish(self.owner.pad_ms)
+        finally:
+            k.close()
+        return k.interrupts[-1].word if k.interrupts else ""
 
     def abort(self) -> None:
         if self.done:
             return
         self.done = True
         self.buf = []
-        try:
-            self.helper.close_session(self.sid)
-        finally:
-            self.helper.on(self.sid, None)
-            self.owner.release(self.sid)
+        self.stream.close()
+
+
+SHORT_RECHECK = ("stop", "cancel", "mute", "unmute", "pause", "resume", "wait", "yes", "no", "okay", "mm-hmm",
+                 "never mind", "hold on")
+
+
+def _norm(text: str) -> str:
+    import re
+
+    return " ".join(re.sub(r"[^a-z ]", " ", text.lower().replace("-", " ")).split())
+
+
+def needs_recheck(text: str, commands: Any = SHORT_RECHECK) -> bool:
+    """A turn the keyword recheck looks at: no words, or at most three that aren't already a short command
+    ("Cause..." for "Pause.", "Capsule..." for "Cancel."). Longer turns are left alone."""
+    n = _norm(text)
+    return not n or (len(n.split()) <= 3 and n not in {_norm(c) for c in commands})
 
 
 class TinyASRStreaming:
-    """TinyASR for the listening engine, streaming: ``TinyASRTurn`` (span decodes, context) plus ``open_stream``.
-
-    Uses only the backend's public pieces (``TinyASRTurn.speech.helper``'s ``on`` / ``start`` / ``audio`` /
-    ``finish`` / ``close_session``, ``context_phrases``). The helper keeps a worker thread per session name, so
-    names come from a small free list (``ux0``, ``ux1``, ...) and are reused once their final is in.
+    """TinyASR for the listening engine, streaming: ``TinyASRTurn`` (span decodes, context) plus ``open_stream``
+    on the backend's public stream API (t3/voice-tinyasr ``TinyASRSpeechInput.open_stream``).
 
     ``pad_ms``: silence appended at finish. The engine finishes after two silent frames (64 ms of real silence
     already fed), so 100 ms makes ~164 ms of trailing silence; the backend's 300 ms default cost ~45 ms more per
@@ -162,9 +198,8 @@ class TinyASRStreaming:
 
     PAD_MS = 100
 
-    def __init__(self, turn: Any = None, pad_ms: int | None = None) -> None:
-        import threading
-
+    def __init__(self, turn: Any = None, pad_ms: int | None = None, recheck_short: bool = True,
+                 commands: Any = SHORT_RECHECK) -> None:
         if turn is None:
             from .backends.tinyasr import TinyASRTurn  # type: ignore[import-not-found]
 
@@ -172,31 +207,17 @@ class TinyASRStreaming:
         self.turn = turn
         self.name = f"{turn.name}+stream"
         self._pad_ms = self.PAD_MS if pad_ms is None else pad_ms
-        self._free: list[str] = []
-        self._made = 0
-        self._lock = threading.Lock()
+        # a short or empty turn is decoded again as a keyword session over the short commands (voice-ux v3)
+        self.recheck_short = recheck_short and os.environ.get("VOICE_UX_RECHECK", "1") == "1"
+        self.commands = list(commands)
 
     @property
     def speech(self) -> Any:
         return self.turn.speech
 
     @property
-    def helper(self) -> Any:
-        self.speech.load()
-        return self.speech.helper
-
-    @property
-    def score(self) -> float:
-        return self.speech.context_score
-
-    @property
     def pad_ms(self) -> int:
         return self._pad_ms
-
-    def phrases(self) -> list[str]:
-        from .backends.tinyasr import context_phrases  # type: ignore[import-not-found]
-
-        return context_phrases(self.turn.context)
 
     def load(self) -> None:
         self.turn.load()
@@ -207,17 +228,8 @@ class TinyASRStreaming:
     def transcribe(self, samples: Any) -> str:
         return self.turn.transcribe(samples)
 
-    def release(self, sid: str) -> None:
-        with self._lock:
-            self._free.append(sid)
-
     def open_stream(self, on_partial: Callable[[str], None] | None = None) -> _HelperStream:
-        with self._lock:
-            if self._free:
-                sid = self._free.pop()
-            else:
-                sid, self._made = f"ux{self._made}", self._made + 1
-        return _HelperStream(self, sid, on_partial)
+        return _HelperStream(self, on_partial)
 
 
 def _tinyasr() -> TurnASR:

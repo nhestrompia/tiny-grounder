@@ -136,6 +136,32 @@ INTERRUPT = [
 ]
 
 
+SHORT = ["Stop.", "Cancel.", "Mute.", "Pause.", "Yes.", "No.", "Mm-hmm.", "Okay."]
+
+
+def make_short(out: Path, heldout: bool = False) -> dict[str, int]:
+    """One-word commands, every voice (held out: every voice at every rate), 0.5 s lead, the set's noise."""
+    import numpy as np
+
+    rng = np.random.default_rng(13 if heldout else 5)
+    voices, rates = (HELDOUT_VOICES, HELDOUT_RATES) if heldout else (VOICES, [None])
+    d = out / "short"
+    d.mkdir(parents=True, exist_ok=True)
+    man, k = [], 0
+    for voice in voices:
+        for r in rates:
+            for text in SHORT:
+                sp = say(text, voice, rate_wpm=r)
+                x = np.concatenate([sil(0.5), sp, sil(2.5)])
+                x = room(x, rng, level=(-46.0, -40.0)[k % 2], hum=0.003) if heldout else room(x, rng)
+                write(d / f"s{k:03d}.wav", x)
+                man.append({"file": f"s{k:03d}.wav", "text": text, "voice": voice, "rate": r, "speech_start": 0.5,
+                            "speech_end": round(0.5 + len(sp) / RATE, 3)})
+                k += 1
+    (d / "manifest.json").write_text(json.dumps(man, indent=1))
+    return {"short": len(man)}
+
+
 def say(text: str, voice: str, rate_wpm: int | None = None):
     import numpy as np
 
@@ -329,10 +355,10 @@ def make(out: Path, only: str = "", heldout: bool = False) -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    heldout = "--heldout" in argv
+    heldout, short = "--heldout" in argv, "--short" in argv
     argv = [a for a in argv if not a.startswith("--")]
     out = Path(argv[0]) if argv else REPO / "runs" / "voice-ux" / ("clips-heldout" if heldout else "clips")
-    print(json.dumps(make(out, heldout=heldout)))
+    print(json.dumps(make_short(out, heldout) if short else make(out, heldout=heldout)))
     return 0
 
 

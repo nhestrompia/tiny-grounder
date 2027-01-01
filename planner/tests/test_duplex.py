@@ -217,3 +217,25 @@ def test_words_never_end_a_turn_on_an_unknown_app():
         assert not turns.complete_request(t), t
     for t in ("Open Safari.", "Open Notes.", "Open the calculator.", "Open YouTube.", "Open my Downloads folder."):
         assert turns.complete_request(t), t
+
+
+def test_model_requests_must_name_an_action():
+    ok = ["Bookmark this page.", "Set an alarm for 7 in the morning.", "Could you open the Music app?",
+          "Can you play some jazz please", "I want to listen to music", "What time is it in Tokyo?",
+          "Hey, can you check the weather in Paris", "Remind me to call mom", "Let's check the news"]
+    no = ["Can you hear about the new restaurant that opened by the river?", "Did you hear about the new restaurant?",
+          "Can you believe this weather?", "Could you imagine living there?", "Can you hear me?",
+          "You should open a window when it gets hot."]
+    assert [t for t in ok if not turns.names_an_action(t)] == []
+    assert [t for t in no if turns.names_an_action(t)] == []
+
+
+def test_model_request_about_hearing_is_not_work():
+    class Model:
+        def chat(self, msgs, tools, **kw):
+            return SimpleNamespace(content='{"kind": "request", "words": ""}')
+
+    c = turns.TurnClassifier(Model(), "macos")
+    v = c.classify("Can you hear about the new restaurant that opened by the river?", acting=False)
+    assert v.kind == "other" and "names nothing" in v.reason
+    assert c.classify("Bookmark this page.", acting=False).kind == "request"

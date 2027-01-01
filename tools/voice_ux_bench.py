@@ -181,6 +181,49 @@ async def run_background(shared: Shared, clips: Path, name: str = "background") 
             "wall_s": round(time.perf_counter() - t, 1), "ignored_sample": ignored[:200]}
 
 
+SHORT_OK = {
+    "stop": {"stop"}, "cancel": {"cancel"}, "mute": {"mute"}, "pause": {"pause"}, "yes": {"yes", "yeah"},
+    "no": {"no"}, "mm hmm": {"mm hmm", "mhm", "mm", "hmm", "uh huh", "mm hm", "mmhmm", "mmhm"}, "okay": {"okay", "ok"},
+}
+
+
+def short_norm(text: str) -> str:
+    import re
+
+    return " ".join(re.sub(r"[^a-z ]", " ", text.lower().replace("-", " ")).split())
+
+
+async def run_short(shared: Shared, clips: Path) -> dict:
+    """One-word commands while acting: the first turn's text must be the word (non-empty and correct)."""
+    rows = []
+    for m in load_manifest(clips / "short"):
+        lis, src = await stream(shared, clips / "short" / m["file"], True, acting=True,
+                                request="open Safari and go to the news")
+        commits = [e for e in lis.history if e.kind == "turn_committed"]
+        started = next((e for e in lis.history if e.kind == "speech_started"), None)
+        want = short_norm(m["text"])
+        heard = commits[0].text if commits else ""
+        ok = short_norm(heard) in SHORT_OK[want]
+        rows.append({"file": m["file"], "text": m["text"], "voice": m["voice"], "rate": m.get("rate"), "heard": heard,
+                     "empty": not short_norm(heard), "ok": ok,
+                     "vad_onset_ms": round((started.audio_t - m["speech_start"]) * 1000, 1) if started else None,
+                     "fed_from_ms": round((started.data.get("fed_from", m["speech_start"]) - m["speech_start"]) * 1000, 1)
+                     if started else None,
+                     "ignored": next((e.data.get("reason") for e in lis.history if e.kind == "ignored"), None)})
+        print(json.dumps(rows[-1]), flush=True)
+    by: dict[str, list[int]] = {}
+    for r in rows:
+        k = short_norm(r["text"])
+        by.setdefault(k, [0, 0])
+        by[k][0] += r["ok"]
+        by[k][1] += 1
+    return {"set": "short", "clips": len(rows), "correct": sum(r["ok"] for r in rows),
+            "non_empty": sum(not r["empty"] for r in rows),
+            "accuracy": round(sum(r["ok"] for r in rows) / max(1, len(rows)), 3), "by_word": by,
+            "vad_onset_p50_ms": pct([r["vad_onset_ms"] for r in rows if r["vad_onset_ms"] is not None], 0.5),
+            "vad_onset_p90_ms": pct([r["vad_onset_ms"] for r in rows if r["vad_onset_ms"] is not None], 0.9), "rows": rows}
+
+
 async def run_interrupt(shared: Shared, clips: Path) -> dict:
     rows = []
     for m in load_manifest(clips / "interrupt"):
@@ -269,7 +312,7 @@ async def amain(args: argparse.Namespace) -> dict:
     out: dict = {"model": shared.provider is not None, "asr": shared.asr.name, "clips": str(clips)}
     sets = ["complete", "pause", "interrupt", "background", "background_spaced"] if args.set == "all" else args.set.split(",")
     for s in sets:
-        fn = {"complete": run_complete, "pause": run_pause, "background": run_background, "interrupt": run_interrupt,
+        fn = {"complete": run_complete, "pause": run_pause, "background": run_background, "interrupt": run_interrupt, "short": run_short,
               "background_spaced": lambda sh, c: run_background(sh, c, "background_spaced")}[s]
         out[s] = await fn(shared, clips)
         print(json.dumps({k: v for k, v in out[s].items() if k not in ("rows", "ignored_sample", "started")}), flush=True)

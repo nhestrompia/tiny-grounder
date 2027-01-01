@@ -866,6 +866,22 @@ def extract_typed(request: str, text: str) -> str:
 
 
 URLISH = re.compile(r"(?i)(?!https?://)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#]\S*)?")
+# the browser's own page for an address that did not load (Edge, Chrome, Safari, Firefox): never the asked site
+ERROR_PAGE = re.compile(r"(?i)\b(?:network error|can.t reach this page|this site can.t be reached|server not found|"
+                        r"hmm,? we can.t reach|safari can.t (?:open|find) the (?:page|server)|problem loading page|"
+                        r"err_(?:name_not_resolved|connection_[a-z_]+|address_unreachable|internet_disconnected|timed_out)|"
+                        r"dns_probe_[a-z_]+|inet_e_resource_not_found)\b")
+
+
+def error_page(title: str, receipt: Any) -> str:
+    """The browser's error text when the front page is its own error page for an address that did not load ("" = it
+    is not): the window title, the breadcrumb (Edge: "louvmuseum.com - Network error") and the page's words."""
+    data = getattr(receipt, "data", None)
+    crumbs = " ".join(str(x) for x in (data.get("breadcrumb") or [])) if isinstance(data, dict) else ""
+    m = ERROR_PAGE.search(f"{title} \n {crumbs} \n {page_words(receipt)[:4000]}")
+    return m.group(0) if m else ""
+
+
 PLACEHOLDER_TITLE = re.compile(r"(?i)^(?:new tab|start page|untitled|favorites|loading)\b")
 ADDRESS_LABEL = re.compile(r"(?i)^(?:address and search bar|address bar|search or enter (?:an )?address|"
                            r"smart search field|search or enter website name)$")
@@ -2261,7 +2277,14 @@ class VoiceSession(SkillsSession):
                 title = self.front_title() or title
                 problem = landing_problem(title, page_words(self._last_receipt), where, check)
             self.last_nav_args = dict(step.args)
-        if problem.startswith(ADDRESS_UNKNOWN) and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title) \
+        broken = error_page(title, self._last_receipt) if landing else ""
+        if broken:
+            # the address did not load (a guessed domain, no network): the browser's error page is never the site
+            rep.ok, rep.verified = True, False
+            rep.error = f"the browser shows an error page ({broken}) for {where[:80] or title[:80]!r}"
+            self.refused_landing = True
+            self.trace.write("voice_landing_refused", why=rep.error, title=title)
+        elif problem.startswith(ADDRESS_UNKNOWN) and (hit if expect else True) and not PLACEHOLDER_TITLE.match(title) \
                 and not landing_problem(title, page_words(self._last_receipt), "", {**step.args, "address": ""}):
             # the page shows the request but where it is could not be read: an unverified landing, never a verified one
             rep.ok, rep.verified, rep.soft = True, False, True
@@ -4299,6 +4322,12 @@ class VoiceSession(SkillsSession):
             if not looked and spec is None and steps and not no_look(steps[0]):
                 await self.snap()  # the split's first step is not the open or shell step the rules had: look now
             self.trace.write("voice_plan", path=self.compiled_path, source=self.plan_source, steps=[s.record() for s in steps])
+            from .checks import value_question
+
+            out_of_range = value_question(steps, self.request)
+            if out_of_range:
+                # a level the setting can't take ("220%" for "to twenty percent"): ask, never clamp it into range
+                return await self.ask_user(result, out_of_range, "value out of range")
             plan, done = list(steps), []
             ahead: StepReport | None = None
             if spec is not None and spec_rep is not None:
@@ -4337,6 +4366,8 @@ class VoiceSession(SkillsSession):
                 if self.settings.splitter == "grammar" and self.replans < self.MAX_REPLANS:
                     self.replans += 1
                     more, why = await self.replan(done, step, rep)
+                    if more and value_question(more, self.request):
+                        return await self.ask_user(result, value_question(more, self.request), "value out of range")
                     if more:
                         plan = more
                         continue

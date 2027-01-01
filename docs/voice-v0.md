@@ -1,8 +1,8 @@
 # voice-v0: a fully local voice computer agent on tiny-grounder
 
 You say a request. The agent does it on the computer (one of the benchmark VMs), then prints, and can say, what it
-did and whether it checked the result. No cloud model runs at any point: speech is Parakeet TDT (ONNX, ~100 ms per
-clip on the host), the only language model is Gemma 4 E4B (Q4_K_M, llama.cpp, local; E2B in voice-v0), and every action goes through
+did and whether it checked the result. No cloud model runs at any point: speech is TinyASR (66 M params, int4, one
+resident helper process, ~60 ms from speech end to text; Parakeet TDT stays a config option), the only language model is Gemma 4 E4B (Q4_K_M, llama.cpp, local; E2B in voice-v0), and every action goes through
 tiny-grounder's MCP tools.
 
 ## Run it (current setup: voice-v5, Gemma 4 E4B, `planner/configs/voice-v5.toml`)
@@ -12,11 +12,12 @@ host microphone is used only for push to talk. One shell for the model server, o
 
 ```sh
 cd <repo>                                        # this worktree
-(cd planner && uv sync --extra speech)           # once: sounddevice + Parakeet ONNX
+(cd planner && uv sync --extra speech)           # once: sounddevice (+ Parakeet ONNX, the optional recognizer)
+planner/speech/tinyasr_helper/fetch.sh           # once: TinyASR crate + weights (pinned, sha256-checked), cargo build
 
 # shell 1: the local E4B server on 127.0.0.1:8091. It takes /tmp/tg-llama.lock and refuses to start if another
 # model server holds it; Ctrl-C stops the server and releases the lock. Ready in ~10 s.
-tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v5.toml (-np 3)
+tools/voice_serve.sh                             # = grounder-planner serve --config planner/configs/voice-v5.toml (-np 3); runs fetch.sh first (a no-op when done)
 
 # shell 2: the agent. The VM credentials come from the existing env scripts (MACVM_*, winenv.sh);
 # runs/voice/env.sh (local, not in git) sources them.
@@ -1795,6 +1796,326 @@ Planner tests: 1030 passed, 2 skipped.
 - The Mac live check once the VM's GUI session is back.
 - A correction still doesn't undo a step that already ran. Partial-text speculative start (phase 7). Real voices: all
   numbers still come from TTS clips.
+
+## TinyASR in the agent (Jan 1, 2027; stacks on the ASR study, PR #58)
+
+TinyASR replaces Parakeet as grounder-voice's speech recognizer. The setup is the study's best one-pack setting
+(docs/asr-study.md): the **en-ru-uk pack, streaming, with the on-screen names as context phrases at score 1.3**
+(beam 4, 4 threads). An **always-on interrupt listener** runs as a second `Session` on the same loaded model, biased
+with the interrupt words at 1.5. Parakeet stays available (`[speech] asr = "parakeet"` or `--asr parakeet`). The
+second pack, the fine-tune and the Blood ports aren't used.
+
+### Pieces
+
+- **Resident helper** `planner/speech/tinyasr_helper/`: our own Rust binary (~270 lines) over the `tinyasr` crate,
+  with one small patch (round 2: the beam's n-best per search, for word confidences). It loads the model once and serves sessions by name over stdin/stdout, one worker thread per session, so
+  the listener never delays the turn's final text. The protocol is documented at the top of `src/main.rs`: `start`,
+  `audio` (s16le), `finish` (with `PAD_MS` of silence appended), `sync`, `close`, `rss`. It answers with `partial`,
+  `final` and `interrupt` JSON lines. It writes no logs and keeps no audio after a session closes.
+- **Pins** (`fetch.sh`, a no-op once done):
+  - crate: github.com/dkaraush/tinyasr @ `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, a sparse, blob-less checkout
+    of `Cargo.toml`/`src`/`include` into `vendor/` (gitignored). The sha256 over its files is in `crate.sha256`.
+  - weights: huggingface.co/TelegramMessenger/TinyASR @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`.
+    `en-ru-uk.tzf` and `silero_vad.onnx` are checked by sha256 before and after gunzip, into
+    `~/.cache/grounder-voice/tinyasr/<rev>/`. Nothing lands in the repo.
+  - build: `cargo build --release` into `target/` (gitignored). The dependencies are our code and the crate.
+  - `tools/voice_serve.sh` runs `fetch.sh` before it serves E4B. grounder-voice starts the helper itself when it
+    loads speech, and stops it on exit.
+- **Backend** `planner/src/grounder_planner/speech/backends/tinyasr.py` (`TinyASRSpeechInput`):
+  - the `SpeechInput` interface (`ptt_start`/`push_audio`/`ptt_end`, `transcribe_file`);
+  - one-call `transcribe(samples, context)`;
+  - streaming `start_turn(context, on_event)` / `feed(samples)` / `finish_turn() -> Utterance` (300 ms pad);
+  - the listener: `start_interrupts(on_interrupt)` / `restart_interrupts()` / `stop_interrupts()`.
+  `feed` goes to every open session, so one mic stream serves both the turn and the listener.
+- **Config** `[speech]` (config.py `SpeechConfig`): `asr` (default `tinyasr`), `tinyasr_pack`, `context_score` 1.3,
+  `interrupts`, `interrupt_score` 1.5, `pad_ms` 300, `beam`, `threads`. `planner/configs/voice-v6-tinyasr.toml` is
+  voice-v6 with the section spelled out. I named it after v6 because the t3/voice-v8 branch owns `voice-v8*`.
+- **Where the names come from** (assistant/heard.py, shared by every backend): the same source the resolver
+  already used, the file names in the session's receipts (`voice.known_names` → `TrackedClient.labels`), plus the
+  target's windowed apps. The apps come from one call through the target shell: `lsappinfo` on the Mac, processes
+  with a window title on Windows. The first turn waits for that list; later turns refresh it in the background. The
+  recognizer gets the list as context phrases, and `repair_extensions` → `resolve_entities` → `clean` runs on every
+  transcript against the same list. Parakeet now goes through that resolver too (before, grounder-voice only
+  cleaned its transcript).
+- **grounder-voice** streams while you talk: push-to-talk audio goes into the turn session as it is recorded, so only
+  the finish runs after you let go. `--audio` clips are fed the same way. The MCP session (and its VM lock) now
+  opens before the first spoken turn, so the first turn's names can come from it.
+
+### For the listening engine (t3/voice-ux)
+
+The engine's `speech.asr.TurnASR` (`name`, `load()`, `transcribe(samples)`) plugs in as is:
+
+```python
+from grounder_planner.speech.asr import register
+from grounder_planner.speech.backends.tinyasr import TinyASRSpeechInput, TinyASRTurn
+speech = TinyASRSpeechInput()                      # one helper, one loaded model
+register("tinyasr", lambda: TinyASRTurn(speech))   # transcribe() decodes a whole span; set_context(names) per turn
+```
+
+For lower latency and for interrupts, use the streaming calls on the same `speech` object:
+- On `speech_started`, call `start_turn(names, on_event)`. Partials arrive as `TranscriptEvent`s.
+- Call `feed(frame)` for every mic frame. The frame also reaches the listener when one is open.
+- On `turn_committed`, call `finish_turn()`. It returns the `Utterance`, final text about 60 ms after the call.
+- `start_interrupts(on_interrupt)` keeps a keyword session open. An `InterruptEvent(word, text, stage, audio_s, t)`
+  fires once per word. It fires when the word is in two live updates in a row (`repeat`) or in the final text
+  (`final`). The helper also reports `partial`/`open` hits, kept in `speech.hits` for diagnostics.
+- Call `restart_interrupts()` at a pause to start a fresh span. The Session keeps audio since its last sentence
+  end, so don't leave one open for minutes. Whether a hit means stop is the caller's call (`base.is_stop_intent`,
+  `StopController`).
+
+I didn't edit the engine's files. The one-call `transcribe` path has no streaming benefit: the whole span decodes
+after speech end (218 ms p50 on the 495 clips).
+
+### The study's 495 held-out clips through the new backend
+
+`planner/speech/asr_study/agent_eval.py` runs the clips through `TinyASRSpeechInput` with the study's per-clip
+screen names (`ctx-screen.tsv`), and `score.py` scores the output as in the study.
+
+| run | raw crit / all-crit | **e2e crit / all-crit** | speech end → final text, p50 / p95 | helper peak RSS |
+|---|---|---|---|---|
+| study, one pack, offline (target) | 88.0 / 80.8 | 88.5 / 81.8 | 25 / 52 ms (decode) | 109 MB |
+| study, one pack, streaming (target) | 88.2 / 80.8 | 89.0 / 82.4 | 33 / 62 ms | 161 MB |
+| **agent, streaming turn, 300 ms pad** | 88.3 / 81.0 | **89.1 / 82.6** | **55 / 113 ms** | **141 MB** |
+| agent, + interrupt listener | 88.3 / 81.0 | 89.1 / 82.6 | 53 / 94 ms | 154 MB |
+| agent, + listener, fed in real time (first 60 clips) | same text on 60/60 | | 66 / 144 ms | 165 MB |
+| agent, no pad | 88.2 / 80.8 | 89.0 / 82.4 | 35 / 71 ms | 140 MB |
+| agent, one-call `transcribe` | 88.3 / 81.0 | 89.1 / 82.6 | 218 / 396 ms (whole decode) | 158 MB |
+| info only: + the en-es-it-pt pack loaded in the same process | | | | 226 MB (135 MB after load) |
+
+- **Both targets met.** The 300 ms pad costs ~20 ms at p50 and gains +0.1 crit / +0.2 all-crit. The listener
+  changes no main transcript.
+- **Latency** is from the `finish_turn` call (end of the clip's audio) to the final text in Python. It includes
+  the 300 ms pad and the pipe. The clips are pushed in 0.64 s blocks faster than real time, so the backlog is
+  drained before timing, as a live mic never queues. The real-time run checks this.
+- The host was shared with the voice-v8 and voice-ux runs (load 5–9). The study's 33 ms was the crate's `finish()`
+  alone at similar load; ours adds the pad, a thread hop and JSON.
+- **RSS** is `getrusage` peak of the helper: 79 MB after load, 141 MB peak with the turn alone, 154–165 MB with the
+  listener. That matches the study's 161–165 MB.
+- **The second pack (not shipped)** in the same process peaks at 226 MB: +72 MB over the one-pack listener run.
+
+### Interrupt listener (45 stop clips, 441 other commands, 9 commands that use a keyword in another sense)
+
+| firing rule | stops caught | false fires on the 441 | when (audio after speech end) |
+|---|---|---|---|
+| keyword in the final listener text (the study's rule) | 42/45 | 0 | at finish |
+| in any one live update (`partial`) | 42/45 | 6 | |
+| in the full-context text (`open`) | 42/45 | 6 | |
+| **in two live updates in a row (`repeat`), or final: shipped** | **42/45** | **0** | p50 +0.39 s, p95 +0.87 s |
+
+- Study reproduced: 42/45, 0 false fires. The misses are the same three: a noisy, reverberant "Stop" and a
+  reverberant "Pause" come back empty, and "That's enough, stop" comes back as "stopping".
+- The 6 single-update false fires were transient keyword guesses that the next update dropped. For example,
+  "Find the cancelled invoice" briefly showed "cancel", and "Start a 90 second countdown" briefly showed "stop".
+- The 9 keyword-in-a-command clips ("Stop the timer at 10 minutes", "Cancel the alarm …") all fire, as in the
+  study. Telling those apart is for `is_stop_intent`, not acoustics.
+- The firing times are quantized by the 0.64 s pushes.
+
+### The spoken dev set on the VMs: Parakeet vs TinyASR
+
+Setup:
+- **Tasks:** the dev set (v5's 60 requests + v6's 12), each synthesized once with macOS `say` (six voices in turn;
+  `tools/voice_dev_clips.py`, into gitignored `runs/`).
+- **Harness:** run through `tools/voice_dev.py` in its new spoken mode. After setup, the clip goes through the
+  recognizer and `heard.py`'s repair path, with the task's scratch-folder names and the VM's windowed apps as the
+  names. The agent then runs on what was heard.
+- **Planner:** `voice-v6-tinyasr.toml`, identical to voice-v6 in both arms, on the shared E4B server.
+- **Pairing:** per task, the two recognizers ran back to back, the order alternating, each under its own VM lock
+  hold.
+- **Windows ran without the agent's shell skills in both arms** (`VOICE_DEV_NO_SHELL`). The other agent's run shares
+  the default resident-PowerShell state, and I wasn't going to start or stop its shell. So Windows volume, dark mode
+  and screenshots fail in both arms: not comparable to the v6 dev row above.
+- **Excluded:** m5-sticky-2 in both arms. Its setup or cleanup ssh command hung past 60 s twice; the VM had no
+  leftover sticky.
+
+| | Mac pass | Mac claimed but failed | Mac median done | Win pass | Win claimed but failed | Win median done |
+|---|---|---|---|---|---|---|
+| Parakeet | 25/34 | 1 | 12.0 s | **23/37** | **2** | **12.0 s** |
+| TinyASR | **28/34** | 1 | **10.5 s** | 21/37 | 4 | 14.0 s |
+
+- *Median done* is ASR time plus the planner run (process start to result).
+- The dev runs' ASR time was the one-call decode. TinyASR's streaming path, which grounder-voice now uses, was
+  measured apart on the same 72 clips: finish p50 140 / p95 247 ms, against Parakeet's decode at 156 / 263 ms, at
+  host load 11 (other agents' runs).
+- The done medians move by 1–2 s on planner and VM timing at this load, so they don't separate the recognizers.
+
+**Failures that come from mishearing.** Host transcripts of the 72 clips: TinyASR 45 exact after cleanup, Parakeet 60.
+- **TinyASR misheard and Parakeet passed: 4 tasks, all claimed but failed.** The agent did what it heard and
+  verified it:
+  - "hop over to craigslist" → "Craig's list": a Bing search;
+  - "look up tacos on yelp" → "on yelled": a web search, not Yelp;
+  - "go to the louvre museum website" → "Louvmuseum": opened louvmuseum.com;
+  - "drop the sound level to twenty percent or so" → "220% or so": volume set to the maximum.
+- **Misheard in both arms, failed in both:**
+  - "chill lofi" → "lofy" / "loafy";
+  - "called the plumber so tick that reminder off" → "Plamasotic that reminder of" (both);
+  - "lake baikal" → "Beckle" / "Bekal".
+- **TinyASR misheard, but the task also failed with Parakeet's correct transcript:** "rain" → "range",
+  "gregarious" → "Gregarius", "good night" → "goodnight", "what's" → "what,". Those failures are the agent's.
+- **Parakeet misheard and TinyASR passed:**
+  - "in textedit" → "and texted it" (TinyASR: "in texted it", which the rules still took);
+  - "shh, silence …" → "Sh, silence …".
+- **Other differences are run-to-run agent noise on identical requests:** Mac folder-1, weather-1; Win read-2,
+  quit-1.
+
+**Reading it.** On Mac, TinyASR's extra mishearings didn't cost a task. On Windows web, rare site names are its weak
+spot, and a misheard site becomes a confident wrong result rather than a question. Levers, not shipped:
+- **Named sites as context:** adding the 101 named sites from `assistant/steps.py` as context phrases on the host fixes
+  "Craigslist" only. The crate drops single-token phrases, so "yelp" can't be biased, and "Louvre" isn't a named site.
+- **Check the site name:** have the web step check a heard site name against the named-site list and ask when it is
+  close but not equal.
+- **"220%":** a spoken percentage over 100 should be an ask, not a clamp.
+
+Tests: planner 944 passed, 1 skipped (`cd planner && .venv/bin/pytest -q`).
+- `tests/speech/test_tinyasr.py` drives the backend against a scripted fake helper: the protocol, pad, separate
+  sessions, interrupt stages, the `--audio` streaming path and the config default.
+- It also runs a smoke test on the real helper when it is built.
+
+VM state after the run:
+- **Windows:** w5-vol-2's cleanup was rerun after the interrupted run: volume 0.70, unmuted.
+- **Mac:** no leftover sticky or scratch folder.
+- **Host:** my helper processes exit with their runs. The E4B server (t3/voice-v8's) was reused and left running.
+  No VM lock of mine remains.
+
+### Round 2: checks before acting (no claimed-but-failed results from a mishearing)
+
+Four round-1 failures were claimed but failed, all from a TinyASR mishearing that the agent acted on. One set the
+volume to maximum. Round 2 adds checks that turn those into a fix or a question:
+
+- **Known-site check** (`assistant/heard_check.py`, after cleanup, every backend):
+  - A name in site position ("… on X", "go to X", "X website") is scored against the 106 named sites
+    (`steps.SITES`) and the screen's names, over joined, split and sound forms.
+  - A clear, unique match (≥ 0.85, ahead of the next by ≥ 0.15) replaces the heard words: "Craig's list" →
+    craigslist.
+  - A close match (≥ 0.55) asks through grounder-voice's voice ("Did you mean Yelp?"), and a "yes" runs the offered
+    request.
+  - Spans that name local things ("this PC", "a map", "the archive folder") are skipped.
+- **Never a guessed domain** (`split.web_steps`): when the E4B split emits a site domain that isn't a known site's and
+  wasn't said as a domain ("louvmuseum.com", Parakeet's "louvre.org"), the agent searches for the said name and
+  follows the first result, whose host must show the name. A joined name is split at generic words ("louvmuseum" →
+  "louv museum"; host word "louv").
+- **Browser error pages never verify** (`session.error_page`): Edge's "Network error" breadcrumb, Chrome's "can't
+  be reached", Safari's "can't find the server" and similar. Round 1 verified louvmuseum.com on its own address
+  title.
+- **Value sanity** (`assistant/checks.py`): a level outside 0–100 for volume or brightness, or for any percent
+  value, asks before anything runs, in the first plan and in every recovery plan. It never clamps. A merged number
+  with an in-range reading asks for that reading: "220%" → "Did you mean 20 percent?".
+- **Uncertainty:** the crate exposes no word confidences.
+  - Token probabilities aren't usable: a TDT token is often right at a frame where blank dominates.
+  - So `confidence.patch` (+25 lines in two files, applied and sha-checked by `fetch.sh`, `crate.patched.sha256`) records each
+    beam search's n-best on the calling thread. The helper sends them with the final text.
+  - `word_confidence` is the posterior share of the newest search's hypotheses that agree on each word.
+  - On the 72 dev clips, misheard key words score 0.49–0.87 ("220%" 0.65, "Kilimangero" 0.49). Correctly heard
+    words are almost all ≥ 0.88.
+  - Below 0.7, a setting's value, an unplaced site name or a message's text gets a confirm question.
+  - On the 72 clips the checks give 3 actions in all: the Craigslist fix, the Yelp question and the 20 percent
+    question. No correctly heard clip gets a question, and no Parakeet transcript does.
+- **Tests:** `tests/test_heard_check.py` (the matcher, offers and answers, the domain guard, error pages, value
+  questions, word confidence), two session-loop tests in `test_assistant.py` (an out-of-range plan and a recovery
+  plan ask before running), and a real-helper confidence test (macOS `say` clip). Planner: 971 passed, 1 skipped.
+
+**Two-pack pick (measured only, not shipped).** On the same 72 clips, host only, each pack runs with the task's
+names, then the study's pick rule (`pack_pick.py`) and the checks:
+
+| | exact after checks | questions |
+|---|---|---|
+| en-ru-uk (shipped) | 46/72 | 2 |
+| en-es-it-pt alone | 46/72 | 1 |
+| pick | 47/72 | 2 |
+
+- The pick fixes 1 of the 26 misheard transcripts (w5-move-1, "Remove" → "move") and breaks none.
+- It fixes none of the four round-1 claimed-but-failed tasks.
+- en-es-it-pt alone hears "to 20%" on m5-vol-1, but the rule keeps en-ru-uk there, because both score the same on its
+  features. It also hears "Louv Museum", and "Hawk over to Craigslist".
+- Peak 226 MB, as above.
+
+**Spoken dev set, round 2, shell skills on.** Same clips and harness; results in `runs/tinyasr-dev2/` (gitignored).
+A heard-check question counts as asked, not passed, and never as a claim.
+
+| Mac | pass | claimed but failed | asked | median done |
+|---|---|---|---|---|
+| Parakeet | 25/34 | 1 (m5-folder-1) | 2 | 10.5 s |
+| **TinyASR** | **28/34** | **0** | 1 (m5-vol-1: "Did you mean 20 percent?") | **7.0 s** |
+
+- **Misheard and failed with TinyASR:**
+  - remdone-1 ("Plamasotic") and play-1 ("lofy") fail in both arms.
+  - m5-vol-1 now asks instead of maxing the volume.
+  - define-2 ("Gregarius") fails with Parakeet's correct transcript too.
+  - play-2 ("range" for "rain").
+- **Misheard and failed with Parakeet:** remdone-1, play-1, textedit-1 ("and texted it"; TinyASR passed) and vol-2
+  ("Sh, silence").
+**Windows, round 2, shell skills on in both arms.**
+- The resident PowerShell belonged to voice-v8's run, so both arms ran shell steps as one-off scheduled-task jobs
+  (`TG_VOICESHELL_OFF=1`), with their own state dir. That makes each shell step about 2 s slower than usual.
+- 37 tasks in 10-task chunks, each task under the Windows lock, interleaved with voice-v8's tasks. 0 invalid or
+  skipped. **Timings are noisy** (shared VM, two agents).
+
+| Windows | pass | claimed but failed | asked | median done (noisy) |
+|---|---|---|---|---|
+| Parakeet | 30/37 | 2 (w5-quit-1, w5-rename-1) | 0 | 11.0 s |
+| TinyASR | 29/37 | 2 (same two tasks) | 1 (w5-site-5: "Did you mean Yelp?") | 11.0 s |
+
+- The two claimed-but-failed tasks are the same in both arms: they come from the agent, not the recognizer.
+- The one task between them is w5-site-5: TinyASR hears "yelled" and asks rather than acts. Craigslist and the
+  Louvre site (round-1 TinyASR failures) now pass.
+- **Misheard and failed with TinyASR:** w6-translate-1, w5-site-5 (asked), w6-read-2, w6-translate-2.
+- **Misheard and failed with Parakeet:** w6-read-2.
+
+### Round 3: short commands heard, a public stream API
+
+**Why "Stop.", "Mute the sound" and "Mm-hmm" came back empty.** The engine opens a turn at speech onset, so the
+audio starts with a word. The crate's Silero VAD marks speech about 0.5 s late, and the session drops what comes
+before the mark. A one-word turn is mostly gone. It was not the pad, the beam or `finish` itself: on 162 clips
+(9 commands × 6 natural `say` voices × 3 rates: 150, 200, 260 wpm), the old backend got 63 right and 85 empty, and a
+pad from 0 to 1500 ms barely moved that.
+
+Fixes (helper + backend):
+- **Span fallback.** When a turn's text is empty, it's ≤ 4 s and it has sound (rms ≥ 0.004), the helper decodes
+  the turn's audio again as one span with no VAD (`Models::decode_span`, in `confidence.patch`) with the turn's
+  phrases plus the short commands (stop, cancel, pause, mute, mute the sound, yes, no, okay, mm-hmm and the rest of
+  `SHORT_COMMANDS`, passed once as `--fallback-phrases`). It sends the n-best even when the top is still empty.
+- **Tried and narrowed: the short commands as every turn's context.** That heard one more clip (152/162), but on the
+  495 study clips it turned "Move Tax Documents 2025 to trash" into "Mute Tax Documents…" (a wrong result) and
+  "Dragon" into "Track hold on". Only the empty-turn decode gets them now.
+- **Short-turn picks** (turns of ≤ 3 words, `short_turn`): a command with ≥ 15% of the n-best's posterior replaces
+  a best hypothesis that isn't one; a command plus an ending the recognizer added ("Mutes." → "Mute."); a clear
+  near miss ("Mute the sand" → "Mute the sound."); humming → "Mm-hmm.". `Utterance.short_fix` says which.
+- **Tried and dropped: 800 ms of silence before each session (`--lead-ms 800`).** It got 154/162 on the tuned
+  voices, but it cost 1.4 points e2e on 150 of the study's clips (89.0 → 87.6). With it off and the rest on, that
+  subset scores the same as before (89.0 / 82.7). The flag stays, default 0. A 0.8 s fallback pad instead of 0.5 s
+  was worse too.
+
+| short commands (host, WAV clips) | before | after |
+|---|---|---|
+| 6 natural voices × 3 rates, 162 clips (tuned on) | 63 right, 85 empty | **151 (93.2%)**, 7 empty |
+| held out: 6 Eloquence voices × 2 rates, 108 | 38, 58 empty | 90 (83%), 8 empty |
+| held out: 4 robotic voices (Fred, Ralph, …), 72 | 17 | 33 |
+| 9 noise clips (silence, breath, clicks, hum, tone, white noise) | all empty | all empty |
+
+- **Below the 95% target:** 151/162 on the tuned voices, 83% held out. Mostly left empty: Daniel's "Mm-hmm" at all
+  three rates and "Pause" at two or three; Tessa's "Mute" at 150 wpm. No noise clip becomes a command.
+- **The 495 held-out study clips, with these settings: e2e 89.3 / 83.0** (crit / all-crit; was 89.1 / 82.6), 0 wrong
+  results, final p50 62 ms (53 before; the span decode runs only on empty turns). Only 2 of 495 transcripts
+  changed, both fixes: "" → "Stop!" and "Muse the sound." → "Mute the sound.". The listener's transcripts are
+  identical on all 495 clips, so it stays at 42/45 stops and 0/441 false fires.
+
+**Streams: one session per turn, closed when done.** `open_stream` replaces reusing names from a free list:
+
+```python
+speech = TinyASRSpeechInput()                          # one helper, one model
+with speech.open_stream(names, on_event) as turn:      # a turn: screen names as context
+    for frame in mic: turn.feed(frame)
+    utt = turn.finish()                                # final Utterance; the session and its thread are gone
+kw = speech.open_stream(keywords=INTERRUPT_WORDS, on_interrupt=cb)   # a keyword listener span
+...; kw.close()                                        # or kw.finish() for the final-stage hits
+```
+
+- Each stream gets its own ID (`s1`, `s2`, …). `feed` on a finished or closed stream raises. `drain()` waits until
+  the audio fed so far is decoded (for files).
+- `finish()` and `close()` end the helper's worker thread for that session. `speech.open_streams()` lists the ones
+  still open (a leak check). After 60 streams on the real helper, it still had 4 threads and no open streams.
+- `start_turn`/`finish_turn` and `start_interrupts` keep working as before.
+- Helper protocol changes are additive: `--lead-ms` (default 0); `--fallback-phrases` (U+001F-joined); `close SID` now also ends the worker thread (a close
+  for an unknown ID answers "closed"); the final event has `"fallback"` and may have empty text with an n-best.
 
 ## Known gaps
 

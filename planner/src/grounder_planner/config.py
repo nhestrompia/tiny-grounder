@@ -107,6 +107,22 @@ class PlannerConfig:
 
 
 @dataclass(frozen=True)
+class SpeechConfig:
+    """grounder-voice speech input. ``asr``: "tinyasr" (the default: TinyASR en-ru-uk through the resident helper, the
+    on-screen names as context phrases; docs/voice-v0.md, "TinyASR in the agent") or "parakeet" (Parakeet TDT 0.6B v2
+    int8, no biasing)."""
+
+    asr: str = "tinyasr"
+    tinyasr_pack: str = "en-ru-uk"
+    context_score: float = 1.3  # on-screen names (the study's best one-pack setting)
+    interrupts: bool = True  # tinyasr: the always-on interrupt listener, a second session on the same model
+    interrupt_score: float = 1.5
+    pad_ms: int = 300  # silence appended before a turn is finished
+    beam: int = 4
+    threads: int = 4
+
+
+@dataclass(frozen=True)
 class ServerConfig:
     command: tuple[str, ...] = ()  # empty: the installed tiny-grounder executable
     profile: str = "small"
@@ -120,6 +136,7 @@ class RunConfig:
     sampling: SamplingConfig = field(default_factory=SamplingConfig)
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    speech: SpeechConfig = field(default_factory=SpeechConfig)
     hardware: str = ""
     tool_commit: str = ""
     source: str = ""
@@ -156,6 +173,7 @@ def load_config(path: str | Path | None, overrides: dict[str, Any] | None = None
         sampling=_section(SamplingConfig, data.get("sampling", {})),
         planner=_section(PlannerConfig, data.get("planner", {})),
         server=_section(ServerConfig, data.get("server", {})),
+        speech=_section(SpeechConfig, data.get("speech", {})),
         hardware=str(data.get("hardware", "")),
         tool_commit=str(data.get("tool_commit", "")),
         source=str(path or ""),
