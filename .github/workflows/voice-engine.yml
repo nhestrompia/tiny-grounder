@@ -1,0 +1,53 @@
+name: voice-engine sidecar
+
+# Builds the grounder-voice engine sidecar for Windows x64 (PyInstaller onedir + static llama-server + tinyasr-helper,
+# laid out for Tauri: planner/packaging/build_engine.py) and uploads it as a workflow artifact. No secrets, no
+# signing, no release.
+
+on:
+  pull_request:
+    paths:
+      - "planner/**"
+      - ".github/workflows/voice-engine.yml"
+  push:
+    branches: [t3/voice-engine]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+        working-directory: planner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+      - name: Install Python
+        run: uv python install 3.12
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable && cargo --version
+      - name: Engine tests (Windows paths, protocol, setup; fakes only)
+        run: uv run --extra speech --extra engine pytest -q tests/test_engine.py
+      - name: Build the sidecar
+        run: uv run --extra speech --extra engine python packaging/build_engine.py --out dist/tauri
+      - name: Check the bundle layout
+        run: |
+          set -euo pipefail
+          ENGINE=dist/tauri/resources/engine/grounder-engine.exe
+          "$ENGINE" serve --help
+          GROUNDER_VOICE_BIN_DIR="$PWD/dist/tauri/binaries" "$ENGINE" serve --check-bins
+          dist/tauri/binaries/llama-server-x86_64-pc-windows-msvc.exe --version
+          cat dist/tauri/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grounder-engine-x86_64-pc-windows-msvc
+          path: planner/dist/tauri
+          if-no-files-found: error
+          retention-days: 14

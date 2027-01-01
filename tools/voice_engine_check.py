@@ -41,17 +41,18 @@ async def session(args: argparse.Namespace, clip: Path, state: Path) -> dict:
     from websockets.asyncio.client import connect
 
     log = open(state / "daemon.log", "ab")
-    argv = [str(VOICE), "serve", "--target", args.target, "--audio", str(clip), "--no-local", "--state-dir", str(state),
+    argv = [args.engine or str(VOICE), "serve", "--target", args.target, "--audio", str(clip), "--no-local", "--state-dir", str(state),
             "--reuse-llama", args.reuse_llama, "--max-seconds", str(args.max_seconds)]
     if args.data_dir:
         argv += ["--data-dir", args.data_dir]
     if args.model:
         argv += ["--model", args.model]
-    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    env = {**os.environ, "GROUNDER_VOICE_REPO": str(REPO)}  # a packaged engine finds tools/vm_mcp.py here
+    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
     t0 = time.monotonic()
     seen: list[dict] = []
     checks: dict[str, bool] = {}
-    out: dict = {"target": args.target, "clip": str(clip)}
+    out: dict = {"target": args.target, "clip": str(clip), "engine": argv[0]}
     try:
         file = state / "engine.json"
         while not file.exists():
@@ -146,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--start-timeout", type=float, default=900.0, help="includes waiting for the VM lock")
     p.add_argument("--want-verified", action="store_true")
     p.add_argument("--out", default="", help="append the JSON line here too")
+    p.add_argument("--engine", default="", help="the engine executable (e.g. the packaged grounder-engine); "
+                                               "default: planner/.venv/bin/grounder-voice")
     args = p.parse_args(argv)
     if not (args.say or args.clip):
         p.error("--say or --clip")

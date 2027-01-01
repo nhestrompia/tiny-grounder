@@ -34,7 +34,8 @@ from .cleanup import clean
 from .heard_check import answer_to
 
 PLANNER_DIR = Path(__file__).resolve().parents[3]
-REPO = PLANNER_DIR.parent
+# the checkout that holds tools/vm_mcp.py (the VM targets); a packaged engine is pointed at one with GROUNDER_VOICE_REPO
+REPO = Path(os.environ.get("GROUNDER_VOICE_REPO") or PLANNER_DIR.parent)
 SAMPLE_RATE = 16000
 STATE_DIR = Path(os.environ.get("GROUNDER_VOICE_HOME", Path.home() / ".grounder-voice"))
 
