@@ -1703,7 +1703,7 @@ volume to maximum. Round 2 adds checks that turn those into a fix or a question:
   with an in-range reading asks for that reading: "220%" → "Did you mean 20 percent?".
 - **Uncertainty:** the crate exposes no word confidences.
   - Token probabilities aren't usable: a TDT token is often right at a frame where blank dominates.
-  - So `confidence.patch` (+27 lines in two files, applied and sha-checked by `fetch.sh`, `crate.patched.sha256`) records each
+  - So `confidence.patch` (+25 lines in two files, applied and sha-checked by `fetch.sh`, `crate.patched.sha256`) records each
     beam search's n-best on the calling thread. The helper sends them with the final text.
   - `word_confidence` is the posterior share of the newest search's hypotheses that agree on each word.
   - On the 72 dev clips, misheard key words score 0.49–0.87 ("220%" 0.65, "Kilimangero" 0.49). Correctly heard
