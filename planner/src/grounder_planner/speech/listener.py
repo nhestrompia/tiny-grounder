@@ -1,11 +1,13 @@
 """The hands-free listening engine: audio in, turns out. Headless: the CLI hosts it today, a menu-bar app later.
 
     source (mic / WAV stream) -> 32 ms frames -> Silero VAD -> utterance with 500 ms pre-roll
-        at the first silent frame: decode the utterance so far (ASR runs while we wait)
+        streaming ASR (TinyASR): the utterance's audio is fed as it arrives; partials come from the decoder
+        at the second silent frame: finish the stream (or, span ASR: decode the utterance so far) while we wait
         at 200 ms of silence: Smart Turn on the turn's audio + a text guard on the transcript
             complete -> turn_committed
             incomplete -> wait up to 2 s more for speech; then turn_committed anyway
-        speech again before that -> the same utterance goes on (a mid-sentence pause)
+        speech again before that -> the same utterance goes on (a mid-sentence pause); a finished stream is
+            reopened and refed the utterance's audio, so the final text always comes from one whole-span session
     turn_committed -> classifier (assistant/turns.py) -> request / answer / interrupt(kind) / ignored
 
 Events (``ListenEvent.kind``), delivered on the asyncio loop to every ``subscribe()`` queue and callback:
@@ -67,6 +69,7 @@ class ListenConfig:
     partials: bool = True
     spec_frames: int = 2  # silent frames (64 ms) before the early decode starts
     follow_up_s: float = 8.0  # after a directed turn, onsets are "engaged" (the heard-you earcon) this long
+    stream: bool = True  # use the ASR's open_stream when it has one
 
 
 # A transcript that ends in one of these is not a finished sentence, whatever the prosody says.
@@ -244,6 +247,10 @@ class _Utterance:
         self.by_text = False
         self.last_partial = 0
         self.partial: Future | None = None
+        self.stream: Any = None  # the open ASR stream (streaming backends)
+        self.spec_streamed = False
+        self.final_t: float | None = None  # clock time the final text of the spec arrived
+        self.finish_ms: float | None = None
 
     def audio(self, upto: int | None = None):
         import numpy as np
@@ -295,6 +302,7 @@ class Listener:
         self.stopped = threading.Event()
         self.cpu = {"vad_s": 0.0, "turn_s": 0.0, "asr_s": 0.0, "vad_frames": 0, "turn_calls": 0, "asr_calls": 0}
         self._sync = False
+        self.streaming = False
 
     # ------------------------------------------------------------------ lifecycle
     def load(self) -> None:
@@ -319,6 +327,7 @@ class Listener:
         self._loop = asyncio.get_running_loop()
         self.source = source
         self._sync = not source.realtime
+        self.streaming = self.cfg.stream and hasattr(self.asr, "open_stream")
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="listener-asr")
         self._turn_pool = ThreadPoolExecutor(1, thread_name_prefix="listener-turn")
         self._classify_pool = ThreadPoolExecutor(1, thread_name_prefix="listener-classify")
@@ -407,6 +416,13 @@ class Listener:
                 if kind == "wake":
                     self._check()
                     continue
+                if kind == "partial":
+                    u = self.utt
+                    if u is not None and item[0] is u and item[1] and self.cfg.partials \
+                            and self.sample - u.last_partial >= self.cfg.partial_every_s * SAMPLE_RATE / 2:
+                        u.last_partial = self.sample
+                        self._emit("partial", item[1], self.sample / SAMPLE_RATE)
+                    continue
                 buf = np.concatenate([buf, item]) if len(buf) else np.asarray(item, dtype=np.float32)
                 while len(buf) >= FRAME:
                     frame, buf = buf[:FRAME], buf[FRAME:]
@@ -427,6 +443,8 @@ class Listener:
                             self.utt = _Utterance(first, preroll)
                             self.utt.speech_frames = onset
                             self.utt.last_partial = self.sample
+                            if self.streaming:
+                                self._open_stream(self.utt, preroll)
                             preroll, onset = [], 0
                             engaged = self.acting or self.clock() < self.engaged_until
                             if engaged:
@@ -444,10 +462,31 @@ class Listener:
                 self._classify_pool.shutdown(wait=True)
             self.stopped.set()
 
+    def _open_stream(self, u: _Utterance, audio: list[Any]) -> None:
+        try:
+            u.stream = self.asr.open_stream(on_partial=lambda text, u=u: self._q.put(("partial", (u, text))))
+            for chunk in audio:
+                u.stream.feed(chunk)
+        except Exception:
+            u.stream = None  # the span decode is the fallback
+
+    def _finish(self, stream: Any, u: _Utterance) -> str:
+        t = time.process_time()
+        try:
+            return stream.finish()
+        finally:
+            u.final_t = self.clock()
+            u.finish_ms = stream.finish_ms
+            self.cpu["asr_s"] += time.process_time() - t
+            self.cpu["asr_calls"] += 1
+            self.cpu.setdefault("finish_ms", []).append(stream.finish_ms)
+
     def _frame(self, frame: Any, p: float, start: int) -> None:
         u = self.utt
         assert u is not None
         u.chunks.append(frame)
+        if u.stream is not None:
+            u.stream.feed(frame)
         cfg = self.cfg
         if p >= cfg.on_threshold:
             u.resume_run += 1
@@ -457,7 +496,7 @@ class Listener:
             if p >= cfg.off_threshold:
                 u.speech_frames += 1
                 if cfg.partials and self.sample - u.last_partial >= cfg.partial_every_s * SAMPLE_RATE \
-                        and (u.partial is None or u.partial.done()) and not self._sync:
+                        and (u.partial is None or u.partial.done()) and not self._sync and not self.streaming:
                     u.last_partial = self.sample
                     audio = u.audio()
                     u.partial = self._submit(lambda a=audio: self._asr(a))
@@ -470,17 +509,25 @@ class Listener:
             # speech again: the same utterance goes on (a mid-sentence pause), the early decode is stale
             u.pauses += 1 if u.turn is not None else 0
             for f in (u.spec, u.turn):
-                if f is not None:
-                    f.cancel()
+                if f is not None and not (f is u.spec and u.spec_streamed):
+                    f.cancel()  # a stream's finish always runs: it hands its session back to the ASR
             u.pause_sample, u.spec, u.spec_sample, u.turn, u.waiting_until, u.silent = None, None, None, None, None, 0
+            u.spec_streamed, u.final_t, u.finish_ms = False, None, None
             u.speech_frames += u.resume_run
+            if self.streaming and u.stream is None:
+                self._open_stream(u, [u.audio()])  # the early finish closed it: reopen with the whole utterance so far
             return
         u.silent += 1
         if u.spec is None and u.silent >= cfg.spec_frames:
             # a real pause, not a gap between words: decode the utterance up to where speech stopped while we wait
-            audio = u.audio(u.pause_sample)
             u.spec_sample = u.pause_sample
-            u.spec = self._submit(lambda a=audio: self._asr(a))
+            if u.stream is not None:
+                stream, u.stream = u.stream, None
+                u.spec = self._submit(lambda s=stream, u=u: self._finish(s, u))
+                u.spec_streamed = True
+            else:
+                audio = u.audio(u.pause_sample)
+                u.spec = self._submit(lambda a=audio: self._asr(a))
 
     def _check(self) -> None:
         """Decide whether the utterance's turn is over (called after every frame and when a worker call finishes)."""
@@ -543,6 +590,15 @@ class Listener:
             u.waiting_until = u.pause_sample + int((cfg.silence_s + cfg.extend_s) * SAMPLE_RATE)
 
     @staticmethod
+    def _abort(u: _Utterance) -> None:
+        if u.stream is not None:
+            stream, u.stream = u.stream, None
+            try:
+                stream.abort()
+            except Exception:
+                pass
+
+    @staticmethod
     def _spec_text(u: _Utterance) -> str:
         try:
             return (u.spec.result() if u.spec is not None else "") or ""
@@ -555,16 +611,25 @@ class Listener:
         self.utt = None
         end = u.pause_sample if u.pause_sample is not None else self.sample
         if u.speech_frames * FRAME < self.cfg.min_speech_s * SAMPLE_RATE:
+            self._abort(u)
             self._emit("ignored", "", end / SAMPLE_RATE, reason="too short", speech_s=u.speech_frames * FRAME / SAMPLE_RATE)
             return
         if u.spec is not None and u.spec_sample == end:
             if not u.spec.done():
                 u.spec.result()  # end of stream / max length while decoding: wait for it
             text = self._spec_text(u)
+        elif u.stream is not None:
+            stream, u.stream = u.stream, None
+            try:
+                text = self._finish(stream, u)
+            except Exception:
+                text = self._asr(u.audio(end))
         else:
+            self._abort(u)
             text = self._asr(u.audio(end))
         ev = self._emit("turn_committed", text, end / SAMPLE_RATE, why=why, probability=u.prob, pauses=u.pauses, by_text=u.by_text,
-                        speech_end_audio_t=end / SAMPLE_RATE, start_audio_t=u.start_sample / SAMPLE_RATE)
+                        speech_end_audio_t=end / SAMPLE_RATE, start_audio_t=u.start_sample / SAMPLE_RATE,
+                        final_t=u.final_t, finish_ms=u.finish_ms, streamed=u.final_t is not None)
         if not text.strip():
             self._emit("ignored", "", end / SAMPLE_RATE, reason="no words")
             return

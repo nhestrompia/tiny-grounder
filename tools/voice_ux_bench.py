@@ -91,6 +91,28 @@ async def stream(shared: Shared, path: Path, realtime: bool, acting: bool = Fals
     return lis, src
 
 
+def text_timing(commit, end_wall: float) -> dict:
+    """Streaming ASR: the finish call's wall time, when the final text arrived against speech end, and how long the
+    commit waited on it (0 when the text was in before the turn decision)."""
+    if commit is None or not commit.data.get("streamed"):
+        return {"streamed": False}
+    ft = commit.data["final_t"]
+    return {"streamed": True, "finish_ms": round(commit.data["finish_ms"], 1),
+            "final_after_speech_end_ms": round((ft - end_wall) * 1000, 1),
+            "commit_to_final_ms": round(max(0.0, ft - commit.t) * 1000, 1),
+            "final_before_commit_ms": round((commit.t - ft) * 1000, 1)}
+
+
+def timing_summary(rows: list[dict]) -> dict:
+    s = [r for r in rows if r.get("streamed")]
+    if not s:
+        return {"streamed_turns": 0}
+    return {"streamed_turns": len(s), "finish_p50_ms": pct([r["finish_ms"] for r in s], 0.5),
+            "finish_p90_ms": pct([r["finish_ms"] for r in s], 0.9),
+            "commit_to_final_p50_ms": pct([r["commit_to_final_ms"] for r in s], 0.5),
+            "final_after_speech_end_p50_ms": pct([r["final_after_speech_end_ms"] for r in s], 0.5)}
+
+
 def load_manifest(d: Path) -> list[dict]:
     return json.loads((d / "manifest.json").read_text())
 
@@ -109,11 +131,12 @@ async def run_complete(shared: Shared, clips: Path) -> dict:
                      "commit_ms": round((first.t - end_wall) * 1000, 1) if first else None,
                      "vad_end_ms": round((first.audio_t - m["speech_end"]) * 1000, 1) if first else None,
                      "request": bool(reqs), "got_it_ms": round((reqs[0].t - end_wall) * 1000, 1) if reqs else None,
-                     "classify": reqs[0].data.get("source") if reqs else (lis.history[-2].data.get("reason") if len(lis.history) > 1 else "")})
+                     "classify": reqs[0].data.get("source") if reqs else (lis.history[-2].data.get("reason") if len(lis.history) > 1 else ""),
+                     **text_timing(first, end_wall)})
         print(json.dumps(rows[-1]), flush=True)
     lat = [r["commit_ms"] for r in rows if r["commit_ms"] is not None]
     got = [r["got_it_ms"] for r in rows if r["got_it_ms"] is not None]
-    return {"set": "complete", "clips": len(rows), "one_turn": sum(r["turns"] == 1 for r in rows),
+    return {"set": "complete", "clips": len(rows), "one_turn": sum(r["turns"] == 1 for r in rows), **timing_summary(rows),
             "commit_p50_ms": pct(lat, 0.5), "commit_p90_ms": pct(lat, 0.9), "commit_max_ms": max(lat) if lat else None,
             "within_350": sum(x <= 350 for x in lat), "timeouts": sum(r["why"] == "timeout" for r in rows),
             "requests": sum(r["request"] for r in rows), "got_it_p50_ms": pct(got, 0.5), "rows": rows}
@@ -129,10 +152,11 @@ async def run_pause(shared: Shared, clips: Path) -> dict:
         rows.append({"file": m["file"], "text": m["text"], "gaps": m["gaps"], "turns": len(commits),
                      "cut_early": bool(early), "heard": [e.text for e in commits],
                      "why": [e.data.get("why") for e in commits], "p": [e.data.get("probability") for e in commits],
-                     "commit_ms": round((last.t - (src.t0 + m["speech_end"])) * 1000, 1) if last and not early else None})
+                     "commit_ms": round((last.t - (src.t0 + m["speech_end"])) * 1000, 1) if last and not early else None,
+                     **text_timing(last, src.t0 + m["speech_end"])})
         print(json.dumps(rows[-1]), flush=True)
     lat = [r["commit_ms"] for r in rows if r["commit_ms"] is not None]
-    return {"set": "pause", "clips": len(rows), "cut_early": sum(r["cut_early"] for r in rows),
+    return {"set": "pause", "clips": len(rows), "cut_early": sum(r["cut_early"] for r in rows), **timing_summary(rows),
             "commit_p50_ms": pct(lat, 0.5), "commit_p90_ms": pct(lat, 0.9), "rows": rows}
 
 
@@ -168,7 +192,8 @@ async def run_interrupt(shared: Shared, clips: Path) -> dict:
                      "verdict_ms": round((ints[0].t - end_wall) * 1000, 1) if ints else None,
                      "commit_ms": round((commits[0].t - end_wall) * 1000, 1) if commits else None,
                      "onset_ms": round((next(e for e in lis.history if e.kind == "speech_started").t - (src.t0 + m["speech_start"])) * 1000, 1)
-                     if any(e.kind == "speech_started" for e in lis.history) else None})
+                     if any(e.kind == "speech_started" for e in lis.history) else None,
+                     **text_timing(commits[0] if commits else None, end_wall)})
         print(json.dumps(rows[-1]), flush=True)
     lat = [r["verdict_ms"] for r in rows if r["verdict_ms"] is not None]
     rules_lat = [r["verdict_ms"] for r in rows if r["verdict_ms"] is not None and r["source"] == "rules"]
@@ -177,7 +202,7 @@ async def run_interrupt(shared: Shared, clips: Path) -> dict:
         by.setdefault(r["want"], [0, 0])
         by[r["want"]][0] += r["ok"]
         by[r["want"]][1] += 1
-    return {"set": "interrupt", "clips": len(rows), "correct": sum(r["ok"] for r in rows),
+    return {"set": "interrupt", "clips": len(rows), "correct": sum(r["ok"] for r in rows), **timing_summary(rows),
             "accuracy": round(sum(r["ok"] for r in rows) / max(1, len(rows)), 3), "by_kind": by,
             "verdict_p50_ms": pct(lat, 0.5), "verdict_p90_ms": pct(lat, 0.9), "verdict_max_ms": max(lat) if lat else None,
             "rules_verdict_p50_ms": pct(rules_lat, 0.5), "model_calls": shared.classifier.model_calls,
@@ -237,7 +262,7 @@ async def amain(args: argparse.Namespace) -> dict:
         return run_ram(clips)
     shared = Shared(not args.no_model)
     shared.no_text = args.no_text_check
-    out: dict = {"model": shared.provider is not None}
+    out: dict = {"model": shared.provider is not None, "asr": shared.asr.name, "clips": str(clips)}
     sets = ["complete", "pause", "interrupt", "background", "background_spaced"] if args.set == "all" else args.set.split(",")
     for s in sets:
         fn = {"complete": run_complete, "pause": run_pause, "background": run_background, "interrupt": run_interrupt,

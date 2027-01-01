@@ -167,6 +167,126 @@ def test_interrupt_phrases_are_complete_turns_while_acting():
     assert not turns.complete_request("Wait.", acting=False)
 
 
+# ----------------------------------------------------------------------------- streaming ASR
+
+class FakeStream:
+    def __init__(self, owner, on_partial) -> None:
+        self.owner, self.on_partial, self.chunks, self.finish_ms = owner, on_partial, [], None
+        self.state = "open"
+
+    def feed(self, samples) -> None:
+        assert self.state == "open"
+        self.chunks.append(np.asarray(samples))
+        if self.on_partial and len(self.chunks) % 20 == 0:
+            self.on_partial("partial text")
+
+    def finish(self) -> str:
+        assert self.state == "open"
+        self.state, self.finish_ms = "finished", 5.0
+        return self.owner.transcribe_fed(np.concatenate(self.chunks))
+
+    def abort(self) -> None:
+        self.state = "aborted"
+
+
+class FakeStreamASR(FakeASR):
+    def __init__(self, *a, **k) -> None:
+        super().__init__(*a, **k)
+        self.streams: list[FakeStream] = []
+        self.span_calls = 0
+
+    def transcribe(self, audio) -> str:
+        self.span_calls += 1
+        return super().transcribe(audio)
+
+    def transcribe_fed(self, audio) -> str:
+        return super().transcribe(audio)
+
+    def open_stream(self, on_partial=None) -> FakeStream:
+        self.streams.append(FakeStream(self, on_partial))
+        return self.streams[-1]
+
+
+def test_streaming_asr_gets_the_audio_as_it_arrives_and_finishes_once():
+    asr = FakeStreamASR()
+    lis = run(np.concatenate([silence(0.5), tone(1.0), silence(1.0)]), asr=asr)
+    c = next(e for e in lis.history if e.kind == "turn_committed")
+    assert c.text == "open notes" and c.data["streamed"] and c.data["finish_ms"] == 5.0
+    assert asr.span_calls == 0 and len(asr.streams) == 1 and asr.streams[0].state == "finished"
+    fed = np.concatenate(asr.streams[0].chunks)
+    assert len(fed) >= SR * 1.0  # the preroll and the whole utterance, then two silent frames
+
+
+def test_streaming_pause_reopens_with_the_whole_utterance():
+    asr = FakeStreamASR({1: "open safari and", 2: "open safari and go to the news"})
+    audio = np.concatenate([silence(0.3), tone(1.0), silence(0.9), tone(1.0), silence(3.0)])
+    lis = run(audio, turn_p=0.1, asr=asr, text_complete=lambda t, acting: t.endswith("news"))
+    assert [e.text for e in lis.history if e.kind == "turn_committed"] == ["open safari and go to the news"]
+    assert len(asr.streams) == 2 and all(s.state == "finished" for s in asr.streams)
+    # the second stream was refed the first second of speech, so its final covers the whole span
+    assert int(round(float((np.abs(np.concatenate(asr.streams[1].chunks)) > 0.05).sum()) / SR)) == 2
+    assert asr.span_calls == 0
+
+
+def test_streaming_short_noise_leaves_no_stream_open():
+    asr = FakeStreamASR()
+    lis = run(np.concatenate([silence(0.3), tone(0.1), silence(1.0)]), asr=asr, onset_frames=1)
+    assert "turn_committed" not in kinds(lis) and asr.streams[0].state != "open"  # never left open
+
+
+def test_stream_off_uses_span_decodes():
+    asr = FakeStreamASR()
+    run(np.concatenate([silence(0.5), tone(1.0), silence(1.0)]), asr=asr, stream=False)
+    assert asr.streams == [] and asr.span_calls == 1
+
+
+class FakeHelper:
+    def __init__(self) -> None:
+        self.log: list[tuple] = []
+        self.fns: dict[str, Any] = {}
+
+    def on(self, sid, fn) -> None:
+        self.fns[sid] = fn
+
+    def start(self, sid, phrases, score, keywords=False) -> None:
+        self.log.append(("start", sid, tuple(phrases), score))
+
+    def audio(self, sid, samples) -> None:
+        self.log.append(("audio", sid, len(samples)))
+        self.fns[sid]({"ev": "partial", "text": " so far "})
+
+    def finish(self, sid, pad_ms) -> dict:
+        self.log.append(("finish", sid, pad_ms))
+        return {"ev": "final", "text": " Open notes. "}
+
+    def close_session(self, sid) -> None:
+        self.log.append(("close", sid))
+
+
+def test_tinyasr_streaming_adapter_reuses_session_names(monkeypatch):
+    from grounder_planner.speech import asr as A
+
+    helper = FakeHelper()
+    speech = SimpleNamespace(helper=helper, load=lambda: None, context_score=1.3, pad_ms=300)
+    turn = SimpleNamespace(name="tinyasr-en-ru-uk", speech=speech, context=["Safari"], load=lambda: None,
+                           set_context=lambda names: None, transcribe=lambda x: "span")
+    ts = A.TinyASRStreaming(turn, pad_ms=300)
+    monkeypatch.setattr(ts, "phrases", lambda: ["Safari"])
+    parts: list[str] = []
+    s1 = ts.open_stream(parts.append)
+    s2 = ts.open_stream()  # one still open: a second name
+    for _ in range(5):
+        s1.feed(np.zeros(512, dtype=np.float32))  # 2560 samples: one 2048 push, the rest at finish
+    assert s1.finish() == "Open notes." and s1.finish_ms is not None
+    s2.abort()
+    s3 = ts.open_stream()
+    assert [e[1] for e in helper.log if e[0] == "start"] == ["ux0", "ux1", "ux1"]  # names come back to the free list
+    assert [e[2] for e in helper.log if e[0] == "audio" and e[1] == "ux0"] == [2048, 512]
+    assert ("finish", "ux0", 300) in helper.log and ("close", "ux1") in helper.log
+    assert parts == ["so far", "so far"]
+    assert s1.finish() == "" and s3.sid == "ux1"
+
+
 def test_dangling():
     assert L.dangling("open safari and")
     assert L.dangling("Set a timer for")
