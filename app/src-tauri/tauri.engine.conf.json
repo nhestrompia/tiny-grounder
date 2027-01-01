@@ -1,5 +1,6 @@
 {
   "bundle": {
-    "externalBin": ["binaries/grounder-voice"]
+    "externalBin": ["binaries/llama-server", "binaries/tinyasr-helper"],
+    "resources": { "resources/engine/": "engine/" }
   }
 }

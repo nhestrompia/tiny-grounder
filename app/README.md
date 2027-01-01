@@ -72,39 +72,65 @@ against the Node mock. All other network requests are aborted. Screenshots land 
 
 ## Engine protocol v1 and lifecycle
 
-Coded against the brief's v1; where docs/voice-engine-protocol.md (engine branch) differs, that doc wins.
+Follows `docs/voice-engine-protocol.md` (branch `t3/voice-engine`, PR #63). The protocol tests include frames
+copied from that doc, and the packaged engine was smoke-tested against this app's client (see below).
 
-- Engine → app: `hello{protocol, engine_version}`, `state{phase, detail}`, `partial{text}`, `turn{text}`,
-  `plan{steps:[{id,label}]}`, `step{id,status,label,evidence}`, `ask{id,question,options}`,
-  `done{summary,verified,answer?}`, `error{code,message}`, `level{rms}`, `setup{item,status,progress}`; and, as
-  the reply to `settings`, `settings{values}` (assumed, not in the brief).
+- Engine → app: `hello{protocol, engine_version, settings, model}`, `state{phase, detail}`, `partial{text}`,
+  `turn{text}`, `plan{steps:[{id,label,status}]}`, `step{id,status,label,evidence}`, `ask{id,question,options}`,
+  `done{summary,verified,answer?,outcome}`, `error{code,message,command?}`, `level{rms}`,
+  `setup{item,status,progress,detail?,guide?}`, `settings{values,options}`. Extra fields (`rid`, `ms`, `paths`, ...) are ignored.
 - App → engine: `listen{on}`, `ptt{down}`, `text{request}`, `answer{id, option|text}`, `stop{}`, `undo{}`,
   `settings{get|set}`, `shutdown{}`.
 - The client ignores unknown or malformed frames, waits 3 s for `hello`, refuses a protocol other than 1, and
   reconnects with 250 ms → 5 s backoff, re-reading engine.json each time. While offline it keeps only the latest
-  `listen` and any `settings`; a late `stop` or `answer` is never replayed.
-- Assumed layout, to check against the engine doc:
-  - sidecar `grounder-voice[.exe]` next to the app binary (Tauri externalBin), started as `grounder-voice serve`;
-    `GROUNDER_VOICE_ENGINE` overrides the path;
-  - engine.json in `$GROUNDER_VOICE_HOME`, else `~/Library/Application Support/grounder-voice/` (macOS) or
-    `%LOCALAPPDATA%\grounder-voice\` (Windows), with `port`, `token`, optional `pid`, `protocol`, `url`
-    (loopback URLs only);
-  - the token goes in the WebSocket URL as `?token=`.
+  `listen` and any `settings`; a late `stop` or `answer` is never replayed. The token goes in the URL as
+  `?token=` (a webview can't set headers); the webview's origin `tauri://localhost` is on the engine's allowlist.
+- engine.json is read from the engine's state dir: `$GROUNDER_VOICE_STATE_DIR`, else
+  `~/Library/Application Support/GrounderVoice/` (macOS) or `%APPDATA%\GrounderVoice\` (Windows).
 - On launch the app reuses a live engine (engine.json's port accepts TCP), else deletes a stale engine.json and
-  starts the sidecar. A sidecar that dies is restarted up to 3 times. On Quit the panel sends `shutdown{}`; the
-  app waits 1.5 s, then kills the sidecar it started. It never kills an engine it did not start.
-- Setup items the first-run window knows: `microphone`, `accessibility`, `screen_recording` (with buttons that
-  open the matching System Settings or Windows privacy pane), and `model:*` download progress. Other items are
-  listed as they come. It warns when the machine has less than 16 GB of RAM.
+  starts `<resources>/engine/grounder-engine serve --parent-pid <app pid>`. The engine's output goes to
+  `<state dir>/logs/engine.log`. On macOS the app adds `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` to
+  the engine's PATH, because apps opened from the Finder get a bare PATH and the local target runs `uvx tiny-grounder`.
+  An engine that dies is restarted up to 3 times. On Quit the panel sends `shutdown{}`; the app waits 1.5 s, then
+  kills the engine it started. It never kills an engine it did not start.
+- First-run shows the engine's `setup` items:
+  - `permission.*`, with the engine's `guide` and buttons that open the matching pane;
+  - `model.*` checks and downloads;
+  - `ram`, `llm`, `speech` and `target`.
+  It also warns when the machine has less than 16 GB of RAM.
+- Settings uses the engine's keys: `target` (`local`, `mac-vm`, `win-vm`), `mic_device` (null = system default;
+  options come as `{index, name, default}`), `voice_replies` (off by default until echo cancellation lands) and `learn`.
+
+### Developer builds
+
+A developer build drives a VM and refuses this computer until the user confirms. Two things make a build a
+developer build, and either is enough:
+- `GROUNDER_VOICE_DEV_TARGET=win-vm` (or `mac-vm`) at build time, baked into the binary;
+- `app-dev.json` in the engine's state dir, written by `scripts/dev-config.sh <checkout> [win-vm|mac-vm]`: the
+  default target, the engine's environment for the VM relay (`GROUNDER_VOICE_REPO`, `WINVM_*`, `MACVM_*`; paths and
+  hosts only), extra engine args, or another engine argv (e.g. a venv's `grounder-voice`).
+
+In a developer build:
+- The engine starts with `--target <vm> --no-local`.
+- Picking "This computer" in Settings shows a warning. Only **Use this computer** saves the confirmation. The
+  app then restarts the engine with `--target local`, and after that without `--no-local`.
+- Picking a VM again clears the confirmation.
+- The island adds "· Windows VM" while a request runs.
+
+`grounder-voice-app --print-engine-command` prints the resolved engine command and exits without opening a window.
+How to try the app: `docs/voice-app-try-it.md`.
 
 ## Build
 
-**Engine sidecar.** Put the engine binary at `src-tauri/binaries/grounder-voice-<target-triple>[.exe]` (for
-example `grounder-voice-aarch64-apple-darwin`). The build scripts then add `src-tauri/tauri.engine.conf.json`
-(`externalBin`). Without it the app builds and runs, and shows "Engine offline".
+**Engine.** Build it on the engine branch (`planner/packaging/build_engine.py` → `planner/dist/tauri/`), then
+`scripts/fetch-engine.sh <that folder>`. This copies `llama-server-<triple>` and `tinyasr-helper-<triple>` to
+`src-tauri/binaries/` and the `grounder-engine` onedir to `src-tauri/resources/engine/`; both are gitignored. The
+build scripts then add `src-tauri/tauri.engine.conf.json` (`externalBin` + `resources`). Without the engine the app
+builds and runs, and shows "Engine offline". The macOS arm64 bundle with the engine is about 160 MB (71 MB DMG).
 
 **macOS, unsigned (dev).** `scripts/build-macos-dev.sh` → `src-tauri/target/aarch64-apple-darwin/release/bundle/`
-`macos/Grounder Voice.app` and `dmg/Grounder-Voice_<v>_aarch64_unsigned.dmg`. `cargo tauri build --target
+`macos/Grounder Voice.app` and `dmg/Grounder-Voice_<v>_aarch64_unsigned.dmg`
+(`GROUNDER_VOICE_DEV_TARGET=win-vm` → `..._dev-win-vm.dmg`, a developer build). `cargo tauri build --target
 aarch64-apple-darwin` also works (set `CI=true` so Tauri's DMG step does not script Finder).
 
 **macOS, signed and notarized.** Needs an Apple Developer ID. Credentials stay in your keychain:
@@ -164,6 +190,10 @@ These checks found one real bug, now fixed: Esc Esc never armed during a task.
   Control Center). The Windows icon sits in the notification-area overflow. Neither menu was opened.
 - **Full-screen apps and other Spaces.** Also: an IME clash with Ctrl+Alt+Space, and capture exclusion on macOS.
   On Windows, display affinity 17 (excluded) was confirmed.
-- **The real engine.** Everything used `--mock-engine`: no sidecar start, restart or Quit with a real
-  `grounder-voice` process.
+- **The real engine inside the running app.** The packaged engine was checked headless, as the app starts it:
+  - the same command, args, env and origin;
+  - protocol events, refusing `local` under `--no-local`, and a clean shutdown;
+  - a typed "open notepad" on the Windows VM, done-verified.
+  The app windows were never opened with the real engine on any machine: the restart after confirming "This
+  computer", Quit, and the microphone prompt are unchecked.
 - **Signed and notarized builds.** No signing identity was available; only the unsigned dev DMG was built.

@@ -31,6 +31,8 @@ export interface AppSettings {
   launch_at_login: boolean;
   first_run_done: boolean;
   developer: boolean;
+  /** Read-only here: only the confirm_local_target command changes it. */
+  local_confirmed?: boolean;
 }
 
 export const DEFAULT_HOTKEY = /Win/i.test(typeof navigator !== "undefined" ? navigator.userAgent : "")
@@ -70,6 +72,11 @@ async function browserInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
         /* ignore */
       }
       return next as T;
+    }
+    case "app_boot": {
+      // ?dev=win-vm previews a developer build (VM target by default, "This computer" needs a confirmation).
+      const dev = new URLSearchParams(location.search).get("dev");
+      return { mock_engine: true, engine: { kind: "mock" }, dev_target: dev, local_confirmed: false, log_dir: null } as T;
     }
     case "system_info":
       return { os: /Win/i.test(navigator.userAgent) ? "windows" : "macos", total_ram_gb: 16, arch: "aarch64" } as T;

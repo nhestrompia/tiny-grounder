@@ -1,18 +1,23 @@
-// Demo session in protocol v1. Hand-written in the shape the engine emits; replace with a capture from the
-// real engine once `grounder-voice serve` lands (one {"t": ms, "ev": event} per line).
+// Demo session in protocol v1, hand-written in the shape docs/voice-engine-protocol.md specifies
+// (one {"t": ms, "ev": event} per line).
 {"section": "boot"}
-{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "loading models"}}
-{"t": 80, "ev": {"type": "setup", "item": "microphone", "status": "ok"}}
-{"t": 80, "ev": {"type": "setup", "item": "accessibility", "status": "missing"}}
-{"t": 80, "ev": {"type": "setup", "item": "screen_recording", "status": "missing"}}
-{"t": 80, "ev": {"type": "setup", "item": "model:asr", "status": "downloading", "progress": 0.35}}
-{"t": 80, "ev": {"type": "setup", "item": "model:planner", "status": "downloading", "progress": 0.1}}
-{"t": 80, "ev": {"type": "setup", "item": "model:grounder", "status": "ready", "progress": 1}}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "setup"}}
+{"t": 80, "ev": {"type": "setup", "item": "permission.microphone", "status": "granted"}}
+{"t": 0, "ev": {"type": "setup", "item": "permission.windows_microphone", "status": "granted"}}
+{"t": 0, "ev": {"type": "setup", "item": "permission.accessibility", "status": "denied", "guide": "System Settings > Privacy & Security > Accessibility"}}
+{"t": 0, "ev": {"type": "setup", "item": "permission.screen_recording", "status": "not_determined", "guide": "System Settings > Privacy & Security > Screen Recording"}}
+{"t": 0, "ev": {"type": "setup", "item": "llm", "status": "starting"}}
+{"t": 80, "ev": {"type": "setup", "item": "model.tinyasr", "status": "downloading", "progress": 0.35}}
+{"t": 80, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.1}}
+{"t": 80, "ev": {"type": "setup", "item": "model.silero", "status": "ok", "progress": 1}}
 {"mark": "setup"}
-{"t": 300, "ev": {"type": "setup", "item": "model:asr", "status": "downloading", "progress": 0.8}}
-{"t": 300, "ev": {"type": "setup", "item": "model:planner", "status": "downloading", "progress": 0.6}}
-{"t": 300, "ev": {"type": "setup", "item": "model:asr", "status": "ready", "progress": 1}}
-{"t": 300, "ev": {"type": "setup", "item": "model:planner", "status": "ready", "progress": 1}}
+{"t": 300, "ev": {"type": "setup", "item": "model.tinyasr", "status": "downloading", "progress": 0.8}}
+{"t": 300, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.6}}
+{"t": 300, "ev": {"type": "setup", "item": "model.tinyasr", "status": "ok", "progress": 1}}
+{"t": 300, "ev": {"type": "setup", "item": "model.e4b", "status": "ok", "progress": 1}}
+{"t": 0, "ev": {"type": "setup", "item": "llm", "status": "ok"}}
+{"t": 0, "ev": {"type": "setup", "item": "speech", "status": "ok"}}
+{"t": 0, "ev": {"type": "setup", "item": "target", "status": "ok", "ms": 840}}
 {"t": 50, "ev": {"type": "state", "phase": "idle"}}
 {"mark": "idle"}
 

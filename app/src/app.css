@@ -199,6 +199,14 @@ input:focus-visible {
 .warn strong {
   color: var(--c-ask);
 }
+.warn .actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.status.attention {
+  color: var(--c-ask);
+}
 footer {
   margin-top: 24px;
   display: flex;

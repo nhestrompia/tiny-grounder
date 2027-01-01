@@ -14,6 +14,8 @@ export interface SetupItem {
   item: string;
   status: string;
   progress?: number;
+  detail?: string;
+  guide?: string;
 }
 
 export interface IslandState {
@@ -29,12 +31,16 @@ export interface IslandState {
   steps: StepView[];
   currentStepId?: string;
   ask?: { id: string; question: string; options: string[] };
-  result?: { summary: string; verified: boolean; answer?: string; at: number };
+  result?: { summary: string; verified: boolean; answer?: string; outcome?: string; at: number };
   error?: { code: string; message: string; at: number };
   /** Last ~48 rms samples, newest last. */
   levels: number[];
   setup: Record<string, SetupItem>;
   engineSettings: Record<string, unknown>;
+  /** Allowed values per engine setting (from the `settings` reply), e.g. `mic_device`. */
+  engineOptions: Record<string, unknown[]>;
+  /** The planner model the engine runs ("e4b" / "e2b"), once known. */
+  model?: string;
 }
 
 export const LEVEL_SAMPLES = 48;
@@ -51,13 +57,19 @@ export function initialState(): IslandState {
     levels: new Array(LEVEL_SAMPLES).fill(0),
     setup: {},
     engineSettings: {},
+    engineOptions: {},
   };
 }
 
 export function reduce(s: IslandState, ev: EngineEvent, now: number): IslandState {
   switch (ev.type) {
     case "hello":
-      return { ...s, engineVersion: ev.engine_version };
+      return {
+        ...s,
+        engineVersion: ev.engine_version,
+        engineSettings: ev.settings ? { ...s.engineSettings, ...ev.settings } : s.engineSettings,
+        model: ev.model ?? s.model,
+      };
     case "state": {
       const next: IslandState = { ...s, phase: ev.phase, detail: ev.detail };
       if (ev.phase !== "asking") next.ask = undefined;
@@ -79,7 +91,7 @@ export function reduce(s: IslandState, ev: EngineEvent, now: number): IslandStat
     case "plan":
       return {
         ...s,
-        steps: ev.steps.map((p) => ({ id: p.id, label: p.label, status: "pending" as StepStatus })),
+        steps: ev.steps.map((p) => ({ id: p.id, label: p.label, status: p.status ?? ("pending" as StepStatus) })),
         currentStepId: undefined,
       };
     case "step": {
@@ -99,7 +111,7 @@ export function reduce(s: IslandState, ev: EngineEvent, now: number): IslandStat
         ...s,
         ask: undefined,
         currentStepId: undefined,
-        result: { summary: ev.summary, verified: ev.verified, answer: ev.answer, at: now },
+        result: { summary: ev.summary, verified: ev.verified, answer: ev.answer, outcome: ev.outcome, at: now },
         error: undefined,
       };
     case "error":
@@ -110,9 +122,16 @@ export function reduce(s: IslandState, ev: EngineEvent, now: number): IslandStat
       return { ...s, levels };
     }
     case "setup":
-      return { ...s, setup: { ...s.setup, [ev.item]: { item: ev.item, status: ev.status, progress: ev.progress } } };
+      return {
+        ...s,
+        setup: { ...s.setup, [ev.item]: { item: ev.item, status: ev.status, progress: ev.progress, detail: ev.detail, guide: ev.guide } },
+      };
     case "settings":
-      return { ...s, engineSettings: { ...s.engineSettings, ...ev.values } };
+      return {
+        ...s,
+        engineSettings: { ...s.engineSettings, ...ev.values },
+        engineOptions: ev.options && Object.keys(ev.options).length ? { ...s.engineOptions, ...ev.options } : s.engineOptions,
+      };
   }
 }
 

@@ -224,6 +224,32 @@ for (const scheme of ["light", "dark"]) {
     await page.screenshot({ path: join(shots, `setup-windows-lowram-${scheme}.png`), fullPage: true });
     await ctx.close();
   });
+  if (scheme === "light") await check("developer build: switching to This computer needs a confirmation", async () => {
+    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: { width: 600, height: 820 } });
+    await page.goto(`${origin}/settings.html?mock=1&seek=boot:idle&dev=win-vm`);
+    await page.getByText("connected (mock)").waitFor();
+    await page.locator("#dev").waitFor({ state: "visible" });
+    const target = page.locator("#target");
+    await target.selectOption("win-vm");
+    await page.getByText("The agent acts on the Windows VM, not on this computer.").waitFor();
+    // Pick "This computer", then cancel: nothing changes.
+    await target.selectOption("local");
+    await page.locator("#local-confirm").waitFor({ state: "visible" });
+    await page.getByText("Not switched yet: confirm below.").waitFor();
+    await page.screenshot({ path: join(shots, "settings-dev-confirm-light.png"), fullPage: true });
+    await page.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(await target.inputValue(), "win-vm");
+    assert.equal(await page.locator("#local-confirm").isHidden(), true);
+    const confirms = () => page.evaluate(() => (window.__invokes ?? []).filter((i) => i.cmd === "confirm_local_target").map((i) => i.args.confirmed));
+    assert.deepEqual(await confirms(), [false], "cancel sends no confirmation");
+    // Pick it again and confirm.
+    await target.selectOption("local");
+    await page.getByRole("button", { name: "Use this computer" }).click();
+    await page.getByText("The agent acts on this computer.").waitFor();
+    assert.deepEqual(await confirms(), [false, true]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
   await check(`webkit ${scheme} settings`, async () => {
     const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: { width: 600, height: 720 } });
     await page.goto(`${origin}/settings.html?mock=1&seek=boot:idle`);

@@ -6,12 +6,14 @@ PRODUCT="Grounder Voice"
 VERSION="$(node -p "require('$APP_DIR/src-tauri/tauri.conf.json').version")"
 BUNDLE_DIR="$APP_DIR/src-tauri/target/$TARGET/release/bundle"
 
-# Bundle the engine sidecar only when it has been built/copied in (see app/README.md, "Engine sidecar").
+# Bundle the engine only when scripts/fetch-engine.sh has copied it in (see app/README.md, "Engine").
 tauri_config_args() {
-  if [ -e "$APP_DIR/src-tauri/binaries/grounder-voice-$TARGET" ] || [ -e "$APP_DIR/src-tauri/binaries/grounder-voice-$TARGET.exe" ]; then
+  local exe=""
+  case "$TARGET" in *windows*) exe=".exe" ;; esac
+  if [ -e "$APP_DIR/src-tauri/binaries/llama-server-$TARGET$exe" ] && [ -e "$APP_DIR/src-tauri/resources/engine/grounder-engine$exe" ]; then
     echo "--config src-tauri/tauri.engine.conf.json"
   else
-    echo "note: no engine sidecar at src-tauri/binaries/grounder-voice-$TARGET; building the app without it" >&2
+    echo "note: no engine in src-tauri/binaries + src-tauri/resources/engine (scripts/fetch-engine.sh); building the app without it" >&2
   fi
 }
 

@@ -27,7 +27,21 @@ unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE
 cd "$APP_DIR"
 [ -d node_modules ] || npm ci
 export APPLE_SIGNING_IDENTITY
-# Tauri signs the app and the engine sidecar with the hardened runtime and src-tauri/Entitlements.plist.
+# The engine's onedir (Python, onnxruntime, ...) is copied into Contents/Resources as is; Tauri signs only the main
+# binary and externalBin. Sign every Mach-O in it first, with the hardened runtime, so the app
+# signature and notarization accept it.
+ENGINE_RES="$APP_DIR/src-tauri/resources/engine"
+if [ -d "$ENGINE_RES" ]; then
+  echo "signing the engine's binaries in $ENGINE_RES"
+  find "$ENGINE_RES" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
+    while IFS= read -r -d '' f; do
+      if file -b "$f" | grep -q "Mach-O"; then
+        codesign --force --options runtime --timestamp --entitlements "$APP_DIR/src-tauri/Entitlements.plist" \
+          --sign "$APPLE_SIGNING_IDENTITY" "$f" >/dev/null
+      fi
+    done
+fi
+# Tauri signs the app, llama-server and tinyasr-helper with the hardened runtime and src-tauri/Entitlements.plist.
 # shellcheck disable=SC2046
 CI=true npx tauri build --target "$TARGET" --bundles app $(tauri_config_args)
 APP="$BUNDLE_DIR/macos/$PRODUCT.app"

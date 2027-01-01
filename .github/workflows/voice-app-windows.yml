@@ -62,8 +62,9 @@ jobs:
             "present=false" >> $env:GITHUB_OUTPUT
           }
 
-      # The engine sidecar is bundled only if a build step put it at
-      # src-tauri/binaries/grounder-voice-x86_64-pc-windows-msvc.exe (see the engine's docs/voice-engine-protocol.md).
+      # The engine is bundled only if a step put it in place (scripts/fetch-engine.sh from the engine's
+      # grounder-engine-x86_64-pc-windows-msvc artifact): src-tauri/binaries/llama-server-<triple>.exe,
+      # tinyasr-helper-<triple>.exe and src-tauri/resources/engine/grounder-engine.exe.
       - name: Build NSIS installer
         shell: pwsh
         env:
@@ -72,10 +73,10 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $cfg = @()
-          if (Test-Path src-tauri/binaries/grounder-voice-x86_64-pc-windows-msvc.exe) {
+          if ((Test-Path src-tauri/binaries/llama-server-x86_64-pc-windows-msvc.exe) -and (Test-Path src-tauri/resources/engine/grounder-engine.exe)) {
             $cfg += @('--config', 'src-tauri/tauri.engine.conf.json')
           } else {
-            Write-Host "::notice::No engine sidecar; the installer contains the app only."
+            Write-Host "::notice::No engine; the installer contains the app only."
           }
           if ($env:SIGN -eq 'true') {
             # Absolute path: Tauri runs signCommand from its own working directory.

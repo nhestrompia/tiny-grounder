@@ -25,7 +25,7 @@
           <select id="mic"></select>
         </div>
         <div class="row">
-          <label class="name" for="voice">Voice replies<small>Speak short answers and questions aloud.</small></label>
+          <label class="name" for="voice">Voice replies<small>Speak short answers and questions aloud. Off by default for now: without headphones the microphone hears the reply (echo cancellation is coming). Answers always show in the island.</small></label>
           <input type="checkbox" class="switch" id="voice" />
         </div>
       </div>
@@ -60,6 +60,15 @@
         <div class="row">
           <label class="name" for="login">Open at login</label>
           <input type="checkbox" class="switch" id="login" />
+        </div>
+      </div>
+      <div class="warn" id="local-confirm" role="alertdialog" aria-labelledby="local-confirm-title" hidden>
+        <strong id="local-confirm-title">This lets the agent control this computer.</strong>
+        <span id="local-confirm-body">It will open apps, click and type on this computer, with your mouse and keyboard, while a request runs.
+          Press Esc twice to stop it at any time.</span>
+        <div class="actions">
+          <button class="primary" id="local-yes">Use this computer</button>
+          <button id="local-no">Cancel</button>
         </div>
       </div>
 

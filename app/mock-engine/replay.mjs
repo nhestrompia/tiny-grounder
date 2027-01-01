@@ -62,11 +62,16 @@ export class MockEngine {
     this.run = 0; // bumps to cancel the running section
     this.waiting = null;
     this.listening = false;
-    this.settings = {
-      mic_device: "default",
-      mic_devices: ["default", "MacBook Pro Microphone", "USB Headset"],
-      voice_replies: true,
-      target: "local",
+    // Engine settings as the real engine keeps them (docs/voice-engine-protocol.md → Settings).
+    this.settings = { target: "local", mic_device: null, voice_replies: false, learn: true };
+    this.options = {
+      target: ["local", "mac-vm", "win-vm"],
+      mic_device: [
+        { index: 0, name: "MacBook Pro Microphone", default: true },
+        { index: 1, name: "USB Headset", default: false },
+      ],
+      voice_replies: [true, false],
+      learn: [true, false],
     };
     this.commands = [];
     this.rand = rng(7);
@@ -74,7 +79,7 @@ export class MockEngine {
 
   /** Send hello and run the boot section. */
   connect() {
-    this.emit({ type: "hello", protocol: 1, engine_version: this.engineVersion });
+    this.emit({ type: "hello", protocol: 1, engine_version: this.engineVersion, settings: { ...this.settings }, model: "e4b" });
     return this.play("boot");
   }
 
@@ -116,7 +121,7 @@ export class MockEngine {
 
   /** Jump straight to a named mark (no delays) and freeze there. For screenshots and tests. */
   seek(section, mark) {
-    this.emit({ type: "hello", protocol: 1, engine_version: this.engineVersion });
+    this.emit({ type: "hello", protocol: 1, engine_version: this.engineVersion, settings: { ...this.settings }, model: "e4b" });
     if (section !== "boot") {
       // Boot state first so setup items and idle are in place.
       void this.play("boot", { instant: true });
@@ -170,7 +175,7 @@ export class MockEngine {
         return;
       case "settings":
         if (cmd.set && typeof cmd.set === "object") Object.assign(this.settings, cmd.set);
-        this.emit({ type: "settings", values: { ...this.settings } });
+        this.emit({ type: "settings", values: { ...this.settings }, options: this.options });
         return;
       case "shutdown":
         this.cancel();

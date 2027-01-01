@@ -25,9 +25,23 @@ async function stateAt(section: string, mark: string, now = 1000): Promise<Islan
 
 test("setup: boot shows permissions and downloads", async () => {
   const s = await stateAt("boot", "setup");
-  assert.equal(s.setup.accessibility.status, "missing");
-  assert.equal(s.setup["model:asr"].progress, 0.35);
+  assert.equal(s.setup["permission.accessibility"].status, "denied");
+  assert.match(s.setup["permission.accessibility"].guide ?? "", /Accessibility/);
+  assert.equal(s.setup["model.tinyasr"].progress, 0.35);
   assert.equal(s.phase, "starting");
+});
+
+test("hello carries the engine settings and model; settings replies carry options", async () => {
+  const s = await stateAt("boot", "setup");
+  assert.equal(s.engineSettings.target, "local");
+  assert.equal(s.engineSettings.voice_replies, false);
+  assert.equal(s.model, "e4b");
+});
+
+test("done keeps the outcome", () => {
+  let s = initialState();
+  s = reduce(s, { type: "done", summary: "Stopped.", verified: false, outcome: "stopped" }, 1);
+  assert.equal(s.result?.outcome, "stopped");
 });
 
 test("collapsed while listening, expanded while hearing", async () => {

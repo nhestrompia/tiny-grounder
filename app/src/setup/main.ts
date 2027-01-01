@@ -18,27 +18,41 @@ interface Perm {
   os: Array<SystemInfo["os"]>;
 }
 
+// Item names and statuses: docs/voice-engine-protocol.md → "setup items and statuses".
 const PERMS: Perm[] = [
-  { item: "microphone", name: "Microphone", why: "To hear you.", pane: "microphone", os: ["macos", "windows"] },
-  { item: "accessibility", name: "Accessibility", why: "To click and type for you.", pane: "accessibility", os: ["macos"] },
-  { item: "screen_recording", name: "Screen Recording", why: "To read what is on screen.", pane: "screen_recording", os: ["macos"] },
+  { item: "permission.microphone", name: "Microphone", why: "To hear you.", pane: "microphone", os: ["macos"] },
+  { item: "permission.windows_microphone", name: "Microphone", why: "To hear you. Also allow desktop apps.", pane: "microphone", os: ["windows"] },
+  { item: "permission.accessibility", name: "Accessibility", why: "To click and type for you.", pane: "accessibility", os: ["macos"] },
+  { item: "permission.screen_recording", name: "Screen Recording", why: "To read what is on screen.", pane: "screen_recording", os: ["macos"] },
 ];
 
 const MODEL_NAMES: Record<string, string> = {
-  "model:asr": "Speech recognition",
-  "model:planner": "Planner",
-  "model:grounder": "Screen model",
-  "model:vad": "Voice detection",
-  "model:tts": "Voice",
+  "model.e4b": "Planner model (Gemma 4 E4B)",
+  "model.e2b": "Planner model (Gemma 4 E2B)",
+  "model.tinyasr": "Speech recognition (TinyASR)",
+  "model.silero": "Voice detection",
+  "model.smart-turn": "Turn detection",
+};
+
+const OTHER_NAMES: Record<string, string> = {
+  ram: "Memory",
+  llm: "Model server",
+  speech: "Speech engine",
+  target: "Computer connection",
 };
 
 const OK = new Set(["ok", "granted", "ready", "done"]);
-const BAD = new Set(["missing", "denied", "error", "failed"]);
+const BAD = new Set(["missing", "denied", "restricted", "error", "failed"]);
+const BUSY = new Set(["downloading", "verifying", "loading", "starting", "connecting", "restarted"]);
 
 function statusHtml(it: SetupItem | undefined, kind: "perm" | "model"): string {
   if (!it) return `<span class="status">Checking…</span>`;
   if (OK.has(it.status)) return `<span class="status ok">${kind === "perm" ? "Allowed" : "Ready"}</span>`;
-  if (it.status === "downloading" || it.status === "loading") {
+  if (it.status === "not_determined") return `<span class="status">Not asked yet</span>`;
+  if (it.status === "warning") return `<span class="status attention">${esc(it.detail ?? "Warning")}</span>`;
+  if (BUSY.has(it.status) && it.progress == null)
+    return `<span class="status busy">${esc(it.status === "verifying" ? "Checking…" : it.status === "connecting" ? "Connecting…" : it.status === "restarted" ? "Restarted" : "Starting…")}</span>`;
+  if (BUSY.has(it.status)) {
     const p = it.progress ?? 0;
     return `<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p * 100)}"><i style="transform:scaleX(${p.toFixed(3)})"></i></div>
       <span class="status busy">${Math.round(p * 100)}%</span>`;
@@ -68,23 +82,27 @@ async function main(): Promise<void> {
         const btn = needs
           ? `<button data-pane="${esc(p.pane)}">${os === "macos" ? "Open System Settings" : "Open privacy settings"}</button>`
           : "";
-        return `<div class="row"><div class="name">${esc(p.name)}<small>${esc(p.why)}</small></div>${statusHtml(it, "perm")}${btn}</div>`;
+        const why = needs && it?.guide ? `${p.why} ${it.guide}` : p.why;
+        return `<div class="row"><div class="name">${esc(p.name)}<small>${esc(why)}</small></div>${statusHtml(it, "perm")}${btn}</div>`;
       })
       .join("");
     const items = Object.values(s.setup);
-    const models = items.filter((i) => i.item.startsWith("model:"));
+    const models = items.filter((i) => i.item.startsWith("model."));
     if (models.length)
       $("models").innerHTML = models
         .map(
           (m) =>
-            `<div class="row"><div class="name">${esc(MODEL_NAMES[m.item] ?? m.item.slice(6))}</div>${statusHtml(m, "model")}</div>`,
+            `<div class="row"><div class="name">${esc(MODEL_NAMES[m.item] ?? m.item.slice(6))}${m.status === "failed" && m.detail ? `<small>${esc(m.detail)}</small>` : ""}</div>${statusHtml(m, "model")}</div>`,
         )
         .join("");
     const known = new Set(PERMS.map((p) => p.item));
-    const other = items.filter((i) => !i.item.startsWith("model:") && !known.has(i.item));
+    const other = items.filter((i) => !i.item.startsWith("model.") && !i.item.startsWith("permission.") && !known.has(i.item));
     $("other-wrap").hidden = other.length === 0;
     $("other").innerHTML = other
-      .map((o) => `<div class="row"><div class="name">${esc(o.item)}</div>${statusHtml(o, "model")}</div>`)
+      .map((o) => {
+        const note = o.status === "failed" && o.detail ? `<small>${esc(o.detail)}</small>` : "";
+        return `<div class="row"><div class="name">${esc(OTHER_NAMES[o.item] ?? o.item)}${note}</div>${statusHtml(o, "model")}</div>`;
+      })
       .join("");
 
     const pending = perms.filter((p) => !OK.has(s.setup[p.item]?.status ?? "")).length + models.filter((m) => !OK.has(m.status)).length;

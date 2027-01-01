@@ -42,7 +42,7 @@ test("connects, handshakes and replays boot", async () => {
   assert.equal(h.events[0].type, "hello");
   assert.equal(h.client.connState, "open");
   assert.equal(h.client.engineVersion, "mock-0.1");
-  assert.ok(h.events.some((e) => e.type === "setup" && e.item === "model:asr"));
+  assert.ok(h.events.some((e) => e.type === "setup" && e.item === "model.tinyasr"));
   h.client.stop();
   await srv.close();
 });
@@ -80,9 +80,9 @@ test("stop cancels the task and settings round-trip", async () => {
   h.client.send({ type: "stop" });
   const d = await waitFor(() => h.events.find((e) => e.type === "done"));
   assert.ok(d.type === "done" && d.summary === "Stopped." && !d.verified);
-  h.client.send({ type: "settings", set: { voice_replies: false } });
+  h.client.send({ type: "settings", set: { voice_replies: true } });
   const st = await waitFor(() => h.events.find((e) => e.type === "settings"));
-  assert.ok(st.type === "settings" && st.values.voice_replies === false);
+  assert.ok(st.type === "settings" && st.values.voice_replies === true);
   h.client.stop();
   await srv.close();
 });

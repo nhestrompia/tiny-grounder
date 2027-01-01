@@ -82,16 +82,29 @@ function bodyHtml(s: IslandState): string {
   return parts.join("");
 }
 
+const VM_LABEL: Record<string, string> = { "win-vm": "Windows VM", "mac-vm": "Mac VM" };
+
+function resultLabel(r: NonNullable<IslandState["result"]>): string {
+  if (r.outcome === "stopped") return "Stopped";
+  if (r.outcome === "blocked") return "Couldn’t do it";
+  if (r.outcome === "error") return "Couldn’t finish";
+  return r.verified ? "Done" : "Finished";
+}
+
 function labelHtml(s: IslandState): string {
   let sub = "";
+  // On a VM target (developer builds), say so while a request runs: nothing happens on this computer.
+  const vm = VM_LABEL[String(s.engineSettings.target ?? "")];
+  const onVm = (text: string) => (vm && isBusy(s) ? (text ? `${text} · ${vm}` : vm) : text);
   if (s.conn === "closed") sub = s.connInfo ?? "";
-  else if (s.result) return s.result.verified ? "Done" : "Finished";
+  else if (s.result) return esc(resultLabel(s.result));
   else if (s.error) return "Couldn’t finish";
   else if (s.phase === "acting") {
     const total = s.steps.length;
     const done = s.steps.filter((st) => st.status === "done").length;
     if (total) sub = `${Math.min(done + 1, total)} of ${total}`;
   } else if (s.detail && s.phase !== "idle") sub = s.detail;
+  sub = onVm(sub);
   return `${esc(phaseLabel(s))}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}`;
 }
 
@@ -107,7 +120,7 @@ function render(state: IslandState): void {
   island.classList.toggle("has-error", !!s.error);
   island.setAttribute("aria-label", phaseLabel(s));
 
-  const key = JSON.stringify([s.error, s.result, s.partial, s.turn, s.steps, s.ask, s.phase, s.conn, s.connInfo, s.detail]);
+  const key = JSON.stringify([s.error, s.result, s.partial, s.turn, s.steps, s.ask, s.phase, s.conn, s.connInfo, s.detail, s.engineSettings.target]);
   if (key !== lastBodyKey) {
     lastBodyKey = key;
     label.innerHTML = labelHtml(s);

@@ -13,9 +13,21 @@ interface SystemInfo {
   default_hotkey?: string;
 }
 
+interface Boot {
+  mock_engine: boolean;
+  dev_target: string | null;
+  local_confirmed: boolean;
+  log_dir: string | null;
+}
+
+const VM_NAMES: Record<string, string> = { "mac-vm": "Mac VM (developer)", "win-vm": "Windows VM (developer)" };
+
 const src = viewerSource();
 let app: AppSettings;
 let sys: SystemInfo;
+let boot: Boot = { mock_engine: false, dev_target: null, local_confirmed: false, log_dir: null };
+/** The select shows "This computer" but the user has not confirmed yet. */
+let confirming = false;
 let recording = false;
 let versionClicks = 0;
 
@@ -32,15 +44,31 @@ function renderApp(): void {
   ($("position") as HTMLSelectElement).value = app.panel_position;
   for (const r of document.querySelectorAll<HTMLInputElement>('input[name="idle"]')) r.checked = r.value === app.idle_mode;
   ($("login") as HTMLInputElement).checked = app.launch_at_login;
-  $("dev").hidden = !app.developer;
+  const dev = app.developer || boot.dev_target != null;
+  $("dev").hidden = !dev;
   const target = $("target") as HTMLSelectElement;
   const hasVm = target.options.length > 1;
-  if (app.developer && !hasVm) {
-    target.add(new Option("Mac VM (developer)", "mac-vm"));
-    target.add(new Option("Windows VM (developer)", "windows-vm"));
-  } else if (!app.developer && hasVm) {
+  if (dev && !hasVm) {
+    for (const [v, name] of Object.entries(VM_NAMES)) target.add(new Option(name, v));
+  } else if (!dev && hasVm) {
     while (target.options.length > 1) target.remove(1);
   }
+}
+
+/** Show the engine's target in the select, unless the user is in the middle of confirming "This computer". */
+function syncTarget(es: Record<string, unknown>): void {
+  const target = $("target") as HTMLSelectElement;
+  if (!confirming && document.activeElement !== target && typeof es.target === "string") {
+    if ([...target.options].some((o) => o.value === es.target)) target.value = es.target;
+  }
+  $("local-confirm").hidden = !confirming;
+  const v = confirming ? "local" : target.value;
+  $("target-note").textContent =
+    v === "local"
+      ? confirming
+        ? "Not switched yet: confirm below."
+        : "The agent acts on this computer."
+      : `The agent acts on the ${VM_NAMES[v]?.replace(" (developer)", "") ?? "VM"}, not on this computer.`;
 }
 
 function renderEngine(): void {
@@ -53,26 +81,72 @@ function renderEngine(): void {
 
   const es = s.engineSettings;
   const mic = $("mic") as HTMLSelectElement;
-  const devices = Array.isArray(es.mic_devices) ? (es.mic_devices as string[]) : ["default"];
-  const want = typeof es.mic_device === "string" ? es.mic_device : "default";
-  const key = devices.join("\n");
+  const devices = micDevices(s.engineOptions.mic_device);
+  const key = devices.map((d) => d.value).join("\n");
   if (mic.dataset.key !== key) {
     mic.dataset.key = key;
-    mic.replaceChildren(...devices.map((d) => new Option(d === "default" ? "System default" : d, d)));
+    mic.replaceChildren(...devices.map((d) => new Option(d.label, d.value)));
   }
-  if (document.activeElement !== mic) mic.value = want;
+  if (document.activeElement !== mic) mic.value = micValue(es.mic_device, devices);
   const voice = $("voice") as HTMLInputElement;
-  if (document.activeElement !== voice) voice.checked = es.voice_replies !== false;
-  const target = $("target") as HTMLSelectElement;
-  if (document.activeElement !== target && typeof es.target === "string") {
-    if ([...target.options].some((o) => o.value === es.target)) target.value = es.target;
+  if (document.activeElement !== voice) voice.checked = es.voice_replies === true;
+  syncTarget(es);
+}
+
+interface MicOption {
+  /** The select's value: "" for the OS default, else the device name (stable across restarts). */
+  value: string;
+  label: string;
+  /** What to send as settings.mic_device. */
+  send: string | number | null;
+  index?: number;
+}
+
+/** options.mic_device: null (the OS default) and devices as {index, name, default}, names or indexes. */
+function micDevices(raw: unknown[] | undefined): MicOption[] {
+  const out: MicOption[] = [{ value: "", label: "System default", send: null }];
+  for (const d of raw ?? []) {
+    if (d === null) continue;
+    if (typeof d === "string" || typeof d === "number") out.push({ value: String(d), label: String(d), send: d });
+    else if (typeof d === "object") {
+      const o = d as { index?: unknown; name?: unknown; default?: unknown };
+      if (typeof o.name !== "string") continue;
+      const label = o.default === true ? `${o.name} (current default)` : o.name;
+      out.push({ value: o.name, label, send: o.name, index: typeof o.index === "number" ? o.index : undefined });
+    }
   }
-  $("target-note").textContent =
-    target.value === "local" ? "The agent acts on this computer." : `The agent acts on the ${target.selectedOptions[0]?.text ?? "VM"}.`;
+  return out;
+}
+
+function micValue(cur: unknown, devices: MicOption[]): string {
+  if (cur == null) return "";
+  const hit = devices.find((d) => d.value === String(cur) || (typeof cur === "number" && d.index === cur));
+  return hit?.value ?? "";
+}
+
+/** Resolves after the connection dropped and came back (the engine restarted), or after `ms`. */
+function reconnected(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    let dropped = false;
+    const t = setTimeout(done, ms);
+    const un = src.subscribe((s) => {
+      if (s.conn !== "open") dropped = true;
+      else if (dropped) done();
+    });
+    function done() {
+      clearTimeout(t);
+      un();
+      resolve();
+    }
+  });
 }
 
 async function main(): Promise<void> {
-  [app, sys] = await Promise.all([invoke<AppSettings>("get_app_settings"), invoke<SystemInfo>("system_info")]);
+  [app, sys, boot] = await Promise.all([
+    invoke<AppSettings>("get_app_settings"),
+    invoke<SystemInfo>("system_info"),
+    invoke<Boot>("app_boot").catch(() => boot),
+  ]);
   $("version").textContent = `Grounder Voice ${sys.app_version ?? ""}`.trim();
   renderApp();
   src.subscribe(renderEngine);
@@ -104,14 +178,47 @@ async function main(): Promise<void> {
     void saveApp({ hotkey: accel });
   });
 
-  $("mic").addEventListener("change", (e) =>
-    src.send({ type: "settings", set: { mic_device: (e.target as HTMLSelectElement).value } }),
-  );
+  $("mic").addEventListener("change", (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    const opt = micDevices(src.get().engineOptions.mic_device).find((d) => d.value === v);
+    src.send({ type: "settings", set: { mic_device: opt ? opt.send : null } });
+  });
   $("voice").addEventListener("change", (e) =>
     src.send({ type: "settings", set: { voice_replies: (e.target as HTMLInputElement).checked } }),
   );
+  // Picking "This computer" never switches at once: the user confirms that the agent may drive this computer.
+  // A developer build's engine also runs with --no-local until then, so confirming restarts it without that flag.
   $("target").addEventListener("change", (e) => {
-    src.send({ type: "settings", set: { target: (e.target as HTMLSelectElement).value } });
+    const v = (e.target as HTMLSelectElement).value;
+    if (v === "local") {
+      confirming = true;
+      renderEngine();
+      ($("local-yes") as HTMLButtonElement).focus();
+      return;
+    }
+    confirming = false;
+    void invoke("confirm_local_target", { confirmed: false }).catch(() => {});
+    src.send({ type: "settings", set: { target: v } });
+    renderEngine();
+  });
+  $("local-yes").addEventListener("click", async () => {
+    confirming = false;
+    renderEngine();
+    let restarted = false;
+    try {
+      await invoke("confirm_local_target", { confirmed: true });
+      restarted = boot.dev_target != null && !boot.mock_engine;
+    } catch {
+      /* saving failed; the engine still decides */
+    }
+    // A developer build restarts the engine on this computer (--target local); save the choice once the new
+    // engine is connected, so it sticks across restarts.
+    if (restarted) await reconnected(20000);
+    src.send({ type: "settings", set: { target: "local" } });
+  });
+  $("local-no").addEventListener("click", () => {
+    confirming = false;
+    ($("target") as HTMLSelectElement).value = String(src.get().engineSettings.target ?? boot.dev_target ?? "local");
     renderEngine();
   });
   $("position").addEventListener("change", (e) =>

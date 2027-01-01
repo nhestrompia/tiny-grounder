@@ -1,6 +1,6 @@
 // Protocol v1 between the app and `grounder-voice serve`.
-// Source of truth: docs/voice-engine-protocol.md on the engine branch. Until that lands this file follows the
-// v1 spec in the app brief. Every frame is one JSON object with a `type` field.
+// Source of truth: docs/voice-engine-protocol.md (t3/voice-engine). Every frame is one JSON object with a `type`
+// field; unknown fields are ignored, unknown types are dropped.
 
 export const PROTOCOL_VERSION = 1;
 
@@ -18,26 +18,31 @@ export const PHASES = [
 export type Phase = (typeof PHASES)[number];
 
 export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped";
+const STEP_STATUSES: readonly StepStatus[] = ["pending", "running", "done", "failed", "skipped"];
+const OUTCOMES: readonly string[] = ["done-verified", "done-unverified", "blocked", "stopped", "error"];
 
 export interface PlanStep {
   id: string;
   label: string;
+  status?: StepStatus;
 }
 
+export type Outcome = "done-verified" | "done-unverified" | "blocked" | "stopped" | "error";
+
 export type EngineEvent =
-  | { type: "hello"; protocol: number; engine_version: string }
+  | { type: "hello"; protocol: number; engine_version: string; settings?: Record<string, unknown>; model?: string | null }
   | { type: "state"; phase: Phase; detail?: string }
   | { type: "partial"; text: string }
   | { type: "turn"; text: string }
   | { type: "plan"; steps: PlanStep[] }
   | { type: "step"; id: string; status: StepStatus; label?: string; evidence?: string }
   | { type: "ask"; id: string; question: string; options: string[] }
-  | { type: "done"; summary: string; verified: boolean; answer?: string }
+  | { type: "done"; summary: string; verified: boolean; answer?: string; outcome?: Outcome }
   | { type: "error"; code: string; message: string }
   | { type: "level"; rms: number }
-  | { type: "setup"; item: string; status: string; progress?: number }
-  // Reply to settings{get|set}. Not in the brief's list; the engine doc decides its final shape.
-  | { type: "settings"; values: Record<string, unknown> };
+  | { type: "setup"; item: string; status: string; progress?: number; detail?: string; guide?: string }
+  // Reply to every settings{get|set}: current values and the allowed options per key.
+  | { type: "settings"; values: Record<string, unknown>; options?: Record<string, unknown[]> };
 
 export type EngineCommand =
   | { type: "listen"; on: boolean }
@@ -66,7 +71,13 @@ export function parseEvent(raw: string): EngineEvent | null {
   switch (v.type) {
     case "hello":
       return isNum(v.protocol)
-        ? { type: "hello", protocol: v.protocol, engine_version: isStr(v.engine_version) ? v.engine_version : "?" }
+        ? {
+            type: "hello",
+            protocol: v.protocol,
+            engine_version: isStr(v.engine_version) ? v.engine_version : "?",
+            settings: isObj(v.settings) ? v.settings : undefined,
+            model: isStr(v.model) ? v.model : null,
+          }
         : null;
     case "state":
       return isStr(v.phase) && (PHASES as readonly string[]).includes(v.phase)
@@ -80,7 +91,8 @@ export function parseEvent(raw: string): EngineEvent | null {
       const steps: PlanStep[] = [];
       for (const s of v.steps) {
         if (!isObj(s) || !(isStr(s.id) || isNum(s.id)) || !isStr(s.label)) return null;
-        steps.push({ id: String(s.id), label: s.label });
+        const st = isStr(s.status) && STEP_STATUSES.includes(s.status as StepStatus) ? (s.status as StepStatus) : undefined;
+        steps.push(st ? { id: String(s.id), label: s.label, status: st } : { id: String(s.id), label: s.label });
       }
       return { type: "plan", steps };
     }
@@ -108,6 +120,7 @@ export function parseEvent(raw: string): EngineEvent | null {
             summary: v.summary,
             verified: v.verified === true,
             answer: isStr(v.answer) && v.answer !== "" ? v.answer : undefined,
+            outcome: isStr(v.outcome) && OUTCOMES.includes(v.outcome) ? (v.outcome as Outcome) : undefined,
           }
         : null;
     case "error":
@@ -121,9 +134,15 @@ export function parseEvent(raw: string): EngineEvent | null {
         item: v.item,
         status: v.status,
         progress: isNum(v.progress) ? Math.max(0, Math.min(1, v.progress)) : undefined,
+        detail: isStr(v.detail) ? v.detail : undefined,
+        guide: isStr(v.guide) ? v.guide : undefined,
       };
     case "settings":
-      return { type: "settings", values: isObj(v.values) ? v.values : {} };
+    {
+      const options: Record<string, unknown[]> = {};
+      if (isObj(v.options)) for (const [k, o] of Object.entries(v.options)) if (Array.isArray(o)) options[k] = o;
+      return { type: "settings", values: isObj(v.values) ? v.values : {}, options };
+    }
     default:
       return null;
   }

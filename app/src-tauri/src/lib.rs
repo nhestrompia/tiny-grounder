@@ -36,11 +36,46 @@ fn esc_shortcut() -> Shortcut {
 struct Boot {
     mock_engine: bool,
     engine: EngineStatus,
+    /// A developer build (app-dev.json): the VM target is the default and this computer needs a confirmation.
+    dev_target: Option<String>,
+    local_confirmed: bool,
+    log_dir: Option<String>,
 }
 
 #[tauri::command]
 fn app_boot(state: tauri::State<AppState>, engine: tauri::State<Engine>) -> Boot {
-    Boot { mock_engine: state.mock_engine, engine: engine.status.lock().unwrap().clone() }
+    Boot {
+        mock_engine: state.mock_engine,
+        engine: engine.status.lock().unwrap().clone(),
+        dev_target: engine.dev.as_ref().map(|d| d.default_target.clone().unwrap_or_else(|| "win-vm".into())),
+        local_confirmed: state.settings.lock().unwrap().local_confirmed,
+        log_dir: engine::log_dir().map(|p| p.display().to_string()),
+    }
+}
+
+/// Settings → Control → "This computer", after the user confirmed the warning (or went back to a VM).
+/// In a developer build the engine runs with `--no-local` until then, so it is restarted without it.
+#[tauri::command]
+fn confirm_local_target(app: AppHandle, state: tauri::State<AppState>, confirmed: bool) -> Result<(), String> {
+    let next = {
+        let mut s = state.settings.lock().unwrap();
+        if s.local_confirmed == confirmed {
+            return Ok(());
+        }
+        s.local_confirmed = confirmed;
+        s.clone()
+    };
+    next.save(&state.settings_path).map_err(|e| format!("Could not save settings: {e}"))?;
+    let engine = app.state::<Engine>();
+    engine.set_local_confirmed(confirmed);
+    if confirmed && engine.dev.is_some() && !state.mock_engine {
+        let h = app.clone();
+        std::thread::spawn(move || {
+            let st = h.state::<Engine>().restart(std::time::Duration::from_millis(1500));
+            eprintln!("engine restarted for the local target: {st:?}");
+        });
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -55,8 +90,9 @@ fn get_app_settings(state: tauri::State<AppState>) -> AppSettings {
 
 #[tauri::command]
 fn set_app_settings(app: AppHandle, state: tauri::State<AppState>, settings: AppSettings) -> Result<AppSettings, String> {
-    let next = settings.sanitized();
+    let mut next = settings.sanitized();
     let prev = state.settings.lock().unwrap().clone();
+    next.local_confirmed = prev.local_confirmed; // only confirm_local_target changes it
     if next.hotkey != prev.hotkey {
         register_hotkey(&app, &state, &next.hotkey).map_err(|e| format!("That shortcut is not available: {e}"))?;
     }
@@ -221,7 +257,43 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// `grounder-voice-app --print-engine-command`: print how the engine would be started (no windows, no engine) and
+/// exit. For checking a developer build from a terminal.
+fn print_engine_command() {
+    let dev = engine::load_dev_config();
+    let exe = std::env::current_exe().ok();
+    // The bundle's resources: Contents/Resources on macOS, the install dir on Windows.
+    let res = exe.as_ref().and_then(|e| e.parent()).map(|d| {
+        if cfg!(target_os = "macos") {
+            d.join("../Resources")
+        } else {
+            d.to_path_buf()
+        }
+    });
+    let settings = dirs::config_dir()
+        .map(|d| settings::settings_path(d.join("dev.tinygrounder.voice")))
+        .map(|p| AppSettings::load(&p))
+        .unwrap_or_default();
+    let argv = engine::engine_command(res.as_deref(), dev.as_ref(), std::env::var_os("GROUNDER_VOICE_ENGINE"));
+    let args = engine::serve_args(std::process::id(), dev.as_ref(), settings.local_confirmed, false);
+    let out = serde_json::json!({
+        "engine": argv,
+        "serve_args": args,
+        "developer_build": dev.is_some(),
+        "default_target": dev.as_ref().and_then(|d| d.default_target.clone()),
+        "env_keys": dev.as_ref().map(|d| d.env.keys().cloned().collect::<Vec<_>>()),
+        "local_confirmed": settings.local_confirmed,
+        "state_dir": engine::state_dir(),
+        "engine_log": engine::log_dir().map(|d| d.join("engine.log")),
+    });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+}
+
 pub fn run() {
+    if std::env::args().any(|a| a == "--print-engine-command") {
+        print_engine_command();
+        return;
+    }
     let mock_engine =
         std::env::args().any(|a| a == "--mock-engine") || std::env::var("GROUNDER_VOICE_MOCK").as_deref() == Ok("1");
 
@@ -256,6 +328,7 @@ pub fn run() {
         .manage(HitRects::default())
         .invoke_handler(tauri::generate_handler![
             app_boot,
+            confirm_local_target,
             engine_endpoint,
             get_app_settings,
             set_app_settings,
@@ -287,6 +360,7 @@ pub fn run() {
             app.manage(state);
 
             let engine = app.state::<Engine>();
+            engine.configure(app.path().resource_dir().ok(), s.local_confirmed);
             if mock_engine {
                 engine.set_mock();
             } else {
