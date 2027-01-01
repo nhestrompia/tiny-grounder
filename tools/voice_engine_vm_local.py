@@ -148,17 +148,16 @@ class MacVM:
                                 stderr=subprocess.PIPE)
 
     def engine_info(self) -> dict | None:
-        r = self.run(f"cat ~/{self.scratch}/state/engine.json 2>/dev/null; "
-                     f"stat -f %Lp ~/{self.scratch}/state/engine.json 2>/dev/null", 20)
-        lines = r.stdout.decode().strip().splitlines()
-        if len(lines) < 2:
+        r = self.run(f"f=~/{self.scratch}/state/engine.json; [ -s $f ] && cat $f && echo && echo MODE=$(stat -f %Lp $f)", 20)
+        text, _, mode = r.stdout.decode().rpartition("MODE=")
+        if not text.strip():
             return None
-        info = json.loads("\n".join(lines[:-1]))
-        info["_mode"] = lines[-1].strip()
+        info = json.loads(text)
+        info["_mode"] = mode.strip()
         return info
 
     def probe(self) -> tuple[float, float, dict]:
-        r = self.run("ps -axo pid=,ppid=,rss=,comm= ; echo ---; vm_stat; sysctl -n hw.pagesize", 20)
+        r = self.run("ps -axo pid=,ppid=,rss=,comm= ; echo ---; memory_pressure | tail -1; sysctl -n hw.memsize vm.swapusage", 30)
         text = r.stdout.decode()
         ps, _, vm = text.partition("---")
         procs = {}
@@ -179,10 +178,12 @@ class MacVM:
         for p in tree:
             name = Path(procs[p][2]).name
             parts_mb[name] = round(parts_mb.get(name, 0) + procs[p][1] / 1024)
+        # "System-wide memory free percentage: N%" (free + reclaimable) of hw.memsize; swap used alongside
         lines = vm.strip().splitlines()
-        page = int(lines[-1])
-        stats = {ln.split(":")[0]: int(ln.split(":")[1].strip().rstrip(".")) for ln in lines[1:-1] if ":" in ln}
-        free = (stats.get("Pages free", 0) + stats.get("Pages speculative", 0)) * page / 2**20
+        pct = float(lines[0].rsplit(":", 1)[1].strip().rstrip("%"))
+        free = pct / 100 * int(lines[1]) / 2**20
+        swap = lines[2].split("used = ")[1].split()[0] if len(lines) > 2 and "used = " in lines[2] else "?"
+        parts_mb["_swap_used"] = swap
         return sum(procs[p][1] for p in tree) / 1024, free, parts_mb
 
     def baseline(self) -> dict:
@@ -308,9 +309,13 @@ $os = Get-CimInstance Win32_OperatingSystem
             for name in ("stdout.txt", "stderr.txt"):
                 text = self.wv.read_remote_text(self.cfg, jobdir.replace("\\", "/") + "/" + name, 15) or ""
                 (keep_logs / f"win-{name}").write_text(text[-20000:], encoding="utf-8")
-            self.ps(f"Remove-Item -Recurse -Force {self.wv.ps_quote(jobdir)} -ErrorAction SilentlyContinue", 30)
+        # every request's job folder (ours are all named gv-test-<time>)
+        self.ps(f"Get-ChildItem {self.wv.ps_quote(self.wv.REMOTE_JOBS)} -Filter 'gv-test-*' -Directory -ErrorAction "
+                "SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue", 30)
         q = self.wv.ps_quote(self.root)
         r = self.ps(f"Remove-Item -Recurse -Force {q} -ErrorAction SilentlyContinue; if (Test-Path {q}) {{ {q} }}; "
+                    f"Get-ChildItem {self.wv.ps_quote(self.wv.REMOTE_JOBS)} -Filter 'gv-test-*' -ErrorAction SilentlyContinue"
+                    " | ForEach-Object { $_.FullName }; "
                     "foreach ($d in @(\"$env:APPDATA\\GrounderVoice\", \"$env:LOCALAPPDATA\\GrounderVoice\")) "
                     "{ if (Test-Path $d) { $d } }", 60)
         return r.stdout.decode(errors="replace").split()
