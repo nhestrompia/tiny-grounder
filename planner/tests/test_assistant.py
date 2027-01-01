@@ -31,6 +31,10 @@ PKG = ROOT / "planner" / "src" / "grounder_planner" / "assistant"
     ("Okay so I want you to set a timer for 12 minutes thanks", "set a timer for 12 minutes"),
     ("go to youtube, I mean reddit", "go to reddit"),
     ("Open Notes and add eggs, no, milk", "open Notes and add milk"),
+    # repeated number words are values, not stutters
+    ("open the tax return twenty twenty five", "open the tax return twenty twenty five"),
+    ("call extension four four seven", "call extension four four seven"),
+    ("set the zoom to 50 50", "set the zoom to 50 50"),
 ])
 def test_cleanup(spoken: str, want: str) -> None:
     assert clean(spoken) == want

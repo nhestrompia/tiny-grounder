@@ -1,0 +1,51 @@
+--- a/tinyasr/src/model.rs
++++ b/tinyasr/src/model.rs
+@@ -1303,6 +1303,15 @@
+ /// Most zero-duration tokens on one frame in TDT greedy before it is forced on (the server scorer's max_sym).
+ const TDT_MAX_SYM: usize = 5;
+ 
++/// asr-study patch: with TINYASR_NBEST=1 every TDT beam search also records its hypotheses (best first, up to 8,
++/// with their total log-probabilities incl. context bonus), one list per searched piece; see Models::take_nbest.
++#[cfg(feature = "std")]
++pub(crate) static NBEST: std::sync::Mutex<Vec<Vec<(Vec<Token>, f32)>>> = std::sync::Mutex::new(Vec::new());
++#[cfg(feature = "std")]
++pub(crate) fn nbest_on() -> bool {
++    std::env::var("TINYASR_NBEST").map(|v| v == "1").unwrap_or(false)
++}
++
+ /// One beam-search hypothesis: decoder state, total log-probability, tokens, context graph state.
+ #[derive(Clone)]
+ pub struct Hyp {
+@@ -2350,6 +2359,12 @@
+                 h.logp += cg.finalize(h.ctx);
+             }
+         }
++        #[cfg(feature = "std")]
++        if nbest_on() {
++            let mut d: Vec<&Hyp> = done.iter().collect();
++            d.sort_by(|a, b| b.logp.total_cmp(&a.logp));
++            NBEST.lock().unwrap().push(d.iter().take(8).map(|h| (h.toks.clone(), h.logp)).collect());
++        }
+         Model::best(&done)
+     }
+ 
+--- a/tinyasr/src/lib.rs
++++ b/tinyasr/src/lib.rs
+@@ -203,6 +203,17 @@
+     /// start on first use, from the thread that calls in, and inherit its CPU affinity (Linux, Android): pin that
+     /// thread to the cores you want them on. Results are the same for any number of threads.
+     #[cfg(feature = "std")]
++    /// asr-study patch: the n-best lists recorded since the last call (TINYASR_NBEST=1), one per searched piece,
++    /// as (text, total log-probability), best first.
++    #[cfg(feature = "std")]
++    pub fn take_nbest(&self) -> Vec<Vec<(String, f32)>> {
++        let lists = core::mem::take(&mut *crate::model::NBEST.lock().unwrap());
++        lists.into_iter().map(|l| l.into_iter().map(|(toks, lp)| {
++            let ws = text::words(&self.asr.pieces, &toks, 0.0);
++            (ws.iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" "), lp)
++        }).collect()).collect()
++    }
++
+     pub fn set_threads(&mut self, threads: usize) {
+         self.exec = (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Pool(par::Pool::new(threads))));
+     }

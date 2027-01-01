@@ -477,6 +477,50 @@ def _better(p: _Proposal, q: _Proposal) -> bool:
     return (p.passes, p.full and p.passes, p.score, p.j - p.i) > (q.passes, q.full and q.passes, q.score, q.j - q.i)
 
 
+def _joined_matches(transcript: str, words: list[re.Match], cands: list[str], taken: set[int],
+                    blocked: list[int]) -> list[EntityMatch]:
+    """A multi-word name written as one word ("grocerylist.txt" for "Grocery List.txt", "carinsurance" for
+    "Car Insurance.pdf"), which recognisers often do with file names. Only an exact join of all the name's
+    words counts (case-insensitive, at least two words of 3+ letters together), so nothing fuzzy is added; the
+    extension is taken along when the transcript has the candidate's own one right after the word."""
+    joins: dict[str, list[tuple[str, str, str]]] = {}
+    for c in cands:
+        m = _EXT.match(c)
+        stem, ext = (m.group(1), m.group(2)) if m else (c, "")
+        parts = _WORD.findall(stem)
+        if len(parts) < 2 or sum(len(p) for p in parts) < 6:
+            continue
+        joins.setdefault("".join(parts).lower(), []).append((c, stem, ext))
+    out: list[EntityMatch] = []
+    if not joins:
+        return out
+    for k, w in enumerate(words):
+        if k in taken or blocked[k]:
+            continue
+        hits = joins.get(w.group(0).lower())
+        if not hits:
+            continue
+        if len({c for c, _, _ in hits}) > 1:  # "Report.pdf" and "Report.docx" stems join alike: let the
+            exts = {e.lower(): (c, s, e) for c, s, e in hits}  # spoken extension decide, else ask
+            nxt = words[k + 1] if k + 1 < len(words) else None
+            dot = nxt is not None and transcript[w.end():nxt.start()] == "."
+            hit = exts.get(nxt.group(0).lower()) if dot else None
+            if hit is None:
+                alts = tuple((c, 1.0) for c, _, _ in hits)
+                out.append(EntityMatch("ambiguous", w.start(), w.end(), w.group(0), None, 1.0, alts))
+                continue
+            hits = [hit]
+        c, stem, ext = hits[0]
+        end, form = w.end(), stem
+        nxt = words[k + 1] if k + 1 < len(words) else None
+        if ext and nxt is not None and transcript[w.end():nxt.start()] == "." and nxt.group(0).lower() == ext.lower():
+            end, form = nxt.end(), c
+            taken.add(k + 1)
+        taken.add(k)
+        out.append(EntityMatch("resolved", w.start(), end, transcript[w.start():end], c, 1.0, form=form))
+    return out
+
+
 def resolve_entities(transcript: str, candidates: Iterable[str], *,
                      exclude_spans: Iterable[tuple[int, int]] | None = None,
                      protect_new_names: bool = True) -> Resolution:
@@ -541,6 +585,7 @@ def resolve_entities(transcript: str, candidates: Iterable[str], *,
             matches.append(EntityMatch(status, start, end, transcript[start:end], p.candidate, round(p.score, 3), form=p.form))
         taken.update(range(i, j + 1))
 
+    matches += _joined_matches(transcript, words, cands, taken, blocked)
     matches.sort(key=lambda m: m.start)
     text = transcript
     for m in reversed(matches):
