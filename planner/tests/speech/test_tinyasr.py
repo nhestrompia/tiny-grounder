@@ -22,13 +22,14 @@ from grounder_planner.speech.backends.tinyasr import InterruptEvent, TinyASRSpee
 
 FAKE = textwrap.dedent(r'''
     #!/usr/bin/env python3
-    # Speaks the helper protocol: the "text" of a session is "heard <n> samples" plus its first context phrase;
+    # Speaks the helper protocol: the "text" of a session is "heard <n> samples" plus its first context phrase that is no short command;
     # a keyword session reports a hit on "stop" once it has seen a loud sample.
     import json, sys
     out = sys.stdout
     def emit(**k): out.write(json.dumps(k) + "\n"); out.flush()
     emit(ev="ready", load_s=0.01, peak_rss=1000, langs=["en"], beam=4, threads=4, extra_pack=False)
     sess = {}
+    COMMANDS = set(COMMANDS_JSON)
     inp = sys.stdin.buffer
     while True:
         line = inp.readline()
@@ -51,7 +52,8 @@ FAKE = textwrap.dedent(r'''
             s = sess.pop(f[1], None)
             if s is None:
                 emit(ev="final", sid=f[1], text="", audio_s=0, finish_s=0, no_session=True); continue
-            text = f"heard {s['n']} pad {f[2]}" + (f" {s['phrases'][0]}" if s["phrases"] and not s["kw"] else "")
+            names = [x for x in s["phrases"] if x not in COMMANDS]  # the turn's context: short commands, then the names
+            text = f"heard {s['n']} pad {f[2]}" + (f" {names[0]}" if names and not s["kw"] else "")
             emit(ev="final", sid=f[1], text=text, audio_s=s["n"] / 16000, finish_s=0.001)
         elif f[0] == "sync":
             emit(ev="synced", sid=f[1])
@@ -67,7 +69,7 @@ FAKE = textwrap.dedent(r'''
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     helper = tmp_path / "fake-helper"
-    helper.write_text(f"#!{sys.executable}\n" + FAKE)
+    helper.write_text(f"#!{sys.executable}\n" + FAKE.replace("COMMANDS_JSON", repr(list(tinyasr.SHORT_COMMANDS))))
     helper.chmod(0o755)
     models = tmp_path / "models"
     models.mkdir()
@@ -225,3 +227,81 @@ def test_grounder_voice_audio_clips_stream_through_tinyasr(fake, tmp_path):
     assert checked is not None and not checked.ask
     # streamed in 0.1 s blocks, the 300 ms pad at finish, the first screen name as context
     assert heard == "heard 4800 pad 300 invoice.pdf" and request == heard and asr_ms >= 0
+
+
+# ------------------------------------------------------------------ short turns and the stream API
+
+def test_short_turn_takes_a_command_the_beam_also_wrote():
+    from grounder_planner.speech.backends.tinyasr import short_turn
+
+    nb = [[[["Mutes."], -1.0], [["Mute."], -1.6], [["Mute."], -1.9]]]
+    assert short_turn("Mutes.", nb) == ("Mute.", "nbest")
+    empty = [[[[], -1.0], [["Pause."], -1.8], [["Cause"], -2.8]]]
+    assert short_turn("", empty) == ("Pause.", "nbest")
+    weak = [[[[], -1.0], [["Stop."], -5.0]]]
+    assert short_turn("", weak) == ("", "")  # 2% of the beam: no command from nothing
+    assert short_turn("Stopped.", []) == ("Stop.", "inflection")
+    assert short_turn("MM.", []) == ("Mm-hmm.", "backchannel") and short_turn("Emm and hum.", [])[0] == "Mm-hmm."
+    assert short_turn("Mute the sand.", []) == ("Mute the sound.", "snap")
+    for keep in ("Stop the music.", "Hello!", "Note.", "Open the downloads folder now", "Yes."):
+        assert short_turn(keep, nb if keep == "Yes." else []) == (keep, "")
+
+
+def test_turn_phrases_put_the_short_commands_first():
+    from grounder_planner.speech.backends.tinyasr import SHORT_COMMANDS, turn_phrases
+
+    got = turn_phrases(["Notes"])
+    assert got[:len(SHORT_COMMANDS)] == list(SHORT_COMMANDS) and "Notes" in got
+
+
+def test_open_stream_sessions_have_their_own_ids_and_end(fake):
+    events = []
+    a = fake.open_stream(["Notes"], on_event=events.append)
+    b = fake.open_stream(keywords=["stop"], on_interrupt=events.append)
+    assert a.sid != b.sid and fake.open_streams() == sorted([a.sid, b.sid])
+    a.feed(np.zeros(1600, dtype=np.float32))
+    b.feed(np.full(1600, 0.5, dtype=np.float32))
+    a.drain()
+    utt = a.finish()
+    assert utt.text == "heard 1600 pad 300 Notes" and any(getattr(e, "kind", "") == "partial" for e in events)
+    b.drain()
+    assert [h.stage for h in b.interrupts] == ["repeat"] and [h.stage for h in b.hits] == ["partial", "repeat"]
+    b.close()
+    assert fake.open_streams() == []
+    with pytest.raises(RuntimeError):
+        a.feed(np.zeros(10, dtype=np.float32))
+    with fake.open_stream() as c:
+        assert c.sid not in (a.sid, b.sid)
+    assert fake.open_streams() == []
+
+
+SHORT = [("Stop.", "stop"), ("Cancel.", "cancel"), ("Pause.", "pause"), ("Okay.", "okay"), ("Yes.", "yes"),
+         ("No.", "no"), ("Mute the sound.", "mute the sound")]
+
+
+@pytest.mark.skipif(bool(tinyasr.available()) or not shutil.which("say"), reason="needs the helper, models and macOS say")
+def test_real_helper_hears_short_commands_and_ends_its_threads(tmp_path):
+    import re
+
+    from grounder_planner.speech.audio import read_wav
+
+    asr = TinyASRSpeechInput()
+    try:
+        asr.load()
+        good = 0
+        for i, (said, want) in enumerate(SHORT):
+            clip = tmp_path / f"c{i}.wav"
+            subprocess.run(["say", "-v", ("Samantha", "Daniel")[i % 2], "--data-format=LEI16@16000", "-o", str(clip), said],
+                           check=True)
+            x, _ = read_wav(clip)
+            with asr.open_stream([]) as st:  # the audio starts with the word, as a turn opened at speech onset
+                st.feed(np.asarray(x, dtype=np.float32))
+                st.drain()
+                text = st.finish().text
+            good += " ".join(re.sub(r"[^\w' -]", " ", text.casefold()).split()) == want
+        assert good >= len(SHORT) - 1
+        assert asr.open_streams() == []
+        threads = len(subprocess.run(["ps", "-M", str(asr.helper.proc.pid)], capture_output=True, text=True).stdout.splitlines())
+        assert threads <= 8  # main + reader + pool; no worker left per closed stream
+    finally:
+        asr.close()

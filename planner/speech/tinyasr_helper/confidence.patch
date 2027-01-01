@@ -1,8 +1,8 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index 1928d30..da2a654 100644
+index 1928d30..ab83ee5 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -199,6 +199,16 @@ impl Models {
+@@ -199,6 +199,26 @@ impl Models {
          Ok(())
      }
  
@@ -14,6 +14,16 @@ index 1928d30..da2a654 100644
 +        lists.into_iter().map(|l| l.into_iter().map(|(toks, lp)| {
 +            (text::words(&self.asr.pieces, &toks, 0.0).into_iter().map(|w| w.w).collect(), lp)
 +        }).collect()).collect()
++    }
++
++    /// grounder-voice patch: one full-context decode of a whole span, with no VAD (a short command that a streaming
++    /// session's VAD never marked as speech: "Okay.", "Mm-hmm"), biased toward `phrases`. The text, words joined.
++    #[cfg(feature = "std")]
++    pub fn decode_span(&self, audio: &[f32], lang: &str, beam: usize, phrases: &[&str], score: f32) -> Result<String, String> {
++        let lang = self.one_lang(lang)?;
++        let ctx = if phrases.is_empty() { None } else { self.asr.build_context_phrases(lang, phrases, score) };
++        let toks = self.with_threads(|| self.asr.full(audio, lang, beam, false, ctx.as_ref()));
++        Ok(text::words(&self.asr.pieces, &toks, 0.0).into_iter().map(|w| w.w).collect::<Vec<_>>().join(" "))
 +    }
 +
      /// Run the bigger steps on up to `threads` threads (1, the default: only the calling one). The extra threads

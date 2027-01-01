@@ -42,6 +42,9 @@ PACK = "en-ru-uk"
 CONTEXT_SCORE = 1.3
 INTERRUPT_SCORE = 1.5
 PAD_MS = 300
+# silence the helper pushes before each session's first audio: a turn opened at speech onset starts with a word, and
+# the VAD marks speech late, so short commands came back empty ("Stop.", "Mute the sound"; see docs/voice-v0.md)
+LEAD_MS = 800
 INTERRUPT_WORDS = ("stop", "cancel", "abort", "pause", "wait", "never mind", "hold on")
 # A hit counts when the word is in two live updates in a row ("repeat") or in the final text: on the study's clips
 # that catches 42/45 stops with 0 false fires on 441 commands; any single live update ("partial", "open") gave 6.
@@ -87,6 +90,23 @@ def context_phrases(names: Iterable[str] | None, limit: int = MAX_PHRASES) -> li
     return out[:limit]
 
 
+# short turns a voice UI must hear (interrupts, answers, backchannels): see short_turn()
+SHORT_COMMANDS = ("stop", "cancel", "pause", "resume", "wait", "mute", "unmute", "mute the sound", "yes", "no", "okay",
+                  "mm-hmm", "never mind", "hold on", "abort")
+SHORT_WORDS = 3  # a turn of at most this many words (or none) is checked against SHORT_COMMANDS
+SHORT_SHARE = 0.15
+SNAP_AT = 0.85  # a short multi-word turn this close to a multi-word command is that command  # the command's posterior share of the final search that picks it over the best hypothesis
+# a turn made only of humming sounds is a backchannel: "MM.", "M.M. Ham", "Hum", "Mhm", "Uh-huh"
+_HUM = r"(?:e?m+|h?m+|hu?m+|mhm+|mm-?hmm+|uh-?huh|ham|h)"
+_BACKCHANNEL = re.compile(rf"(?i)^{_HUM}(?:[\s.,!?-]+(?:and\s+)?{_HUM})*[\s.,!?-]*$")
+
+
+def turn_phrases(names: Iterable[str] | None, commands: Iterable[str] = SHORT_COMMANDS) -> list[str]:
+    """A turn's context phrases: the short commands (a one-word turn has no context to go on), then the on-screen
+    names, capped at MAX_PHRASES."""
+    return context_phrases(list(commands) + list(names or ()))
+
+
 def to_pcm16(samples: Any) -> bytes:
     import numpy as np
 
@@ -94,6 +114,58 @@ def to_pcm16(samples: Any) -> bytes:
     if arr.dtype == np.int16:
         return arr.tobytes()
     return (np.clip(np.asarray(arr, dtype=np.float32), -1.0, 32767 / 32768) * 32768.0).astype("<i2").tobytes()
+
+
+def _norm_cmd(text: str) -> str:
+    t = " ".join(re.sub(r"[^\w' -]+", " ", text.casefold()).split())
+    return "mm-hmm" if t in ("mm hmm", "mmhmm", "mhm", "uh-huh", "uh huh") else t
+
+
+def short_turn(text: str, nbest: list, commands: Iterable[str] = SHORT_COMMANDS) -> tuple[str, str]:
+    """(text, why) for a short turn: a command the beam also wrote, with enough of its posterior, replaces a best
+    hypothesis that is no command ("Mutes." -> "Mute.", "" -> "Pause."), and humming alone is "Mm-hmm.". ``why`` is
+    "" when the text is kept, else "nbest" or "backchannel". Longer turns pass as they are."""
+    words = text.split()
+    cmds = {_norm_cmd(c) for c in commands}
+    if len(words) > SHORT_WORDS or _norm_cmd(text) in cmds:
+        return text, ""
+    last = next((lst for lst in reversed(nbest or []) if lst), None)
+    if last:
+        hyps = [(" ".join(h[0]), float(h[1])) for h in last if isinstance(h, list) and len(h) == 2]
+        if hyps:
+            top = max(lp for _, lp in hyps)
+            ps = [(t, math.exp(lp - top)) for t, lp in hyps]
+            z = sum(p for _, p in ps) or 1.0
+            share: dict[str, float] = {}
+            for t, p in ps:
+                k = _norm_cmd(t)
+                if k in cmds:
+                    share[k] = share.get(k, 0.0) + p / z
+            if share:
+                best, got = max(share.items(), key=lambda kv: kv[1])
+                if got >= SHORT_SHARE:
+                    shown = next(t for t, _ in ps if _norm_cmd(t) == best)
+                    return shown.strip() or best, "nbest"
+    one = _norm_cmd(text)
+    if len(one.split()) == 1:
+        # one word that is a command with an ending the recognizer added ("Mutes.", "Stopped.", "Pausing")
+        stem = next((c for c in cmds if " " not in c and re.fullmatch(rf"{re.escape(c)}(?:s|es|d|ed|ped|ing|ping)", one)), "")
+        if stem:
+            return stem.capitalize() + ".", "inflection"
+    if len(one.split()) >= 2:
+        # a multi-word command heard one word off ("Mute the sand." -> "Mute the sound."): close in spelling and sound
+        from ..resolve import _sim, phonetic
+
+        def close(a: str, b: str) -> float:
+            a, b = a.replace(" ", ""), b.replace(" ", "")
+            return 0.6 * _sim(a, b) + 0.4 * _sim(phonetic(a), phonetic(b))
+
+        multi = sorted(((close(one, c), c) for c in cmds if " " in c), reverse=True)
+        if multi and multi[0][0] >= SNAP_AT and (len(multi) < 2 or multi[0][0] - multi[1][0] >= 0.15):
+            return multi[0][1].capitalize() + ".", "snap"
+    if text.strip() and _BACKCHANNEL.match(text.strip()):
+        return "Mm-hmm.", "backchannel"
+    return text, ""
 
 
 def _wkey(w: str) -> str:
@@ -141,12 +213,13 @@ class InterruptEvent:
 class Helper:
     """The resident process: one loaded model, sessions by name, events by name."""
 
-    def __init__(self, pack: str = PACK, *, beam: int = 4, threads: int = 4, extra_pack: str = "") -> None:
+    def __init__(self, pack: str = PACK, *, beam: int = 4, threads: int = 4, extra_pack: str = "",
+                 lead_ms: int = LEAD_MS) -> None:
         why = available(pack)
         if why:
             raise RuntimeError(f"tinyasr unavailable: {why}")
         argv = [str(helper_path()), str(model_dir() / f"{pack}.tzf"), str(model_dir() / "silero_vad.onnx"),
-                "--beam", str(beam), "--threads", str(threads)]
+                "--beam", str(beam), "--threads", str(threads), "--lead-ms", str(int(lead_ms))]
         if extra_pack:
             argv += ["--extra-pack", str(model_dir() / f"{extra_pack}.tzf")]
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -273,8 +346,11 @@ class TinyASRSpeechInput(SpeechInput):
 
     def __init__(self, pack: str = PACK, *, context_score: float = CONTEXT_SCORE, interrupt_score: float = INTERRUPT_SCORE,
                  pad_ms: int = PAD_MS, beam: int = 4, threads: int = 4, interrupt_words: Iterable[str] = INTERRUPT_WORDS,
-                 extra_pack: str = "", fire_stages: Iterable[str] = FIRE_STAGES) -> None:
+                 extra_pack: str = "", fire_stages: Iterable[str] = FIRE_STAGES, lead_ms: int = LEAD_MS,
+                 short_commands: Iterable[str] = SHORT_COMMANDS) -> None:
         self.fire_stages = tuple(fire_stages)
+        self.lead_ms = lead_ms
+        self.short_commands = tuple(short_commands)
         self.pack, self.context_score, self.interrupt_score, self.pad_ms = pack, context_score, interrupt_score, pad_ms
         self.beam, self.threads, self.extra_pack = beam, threads, extra_pack
         self.interrupt_words = list(interrupt_words)
@@ -293,13 +369,17 @@ class TinyASRSpeechInput(SpeechInput):
         self.interrupts: list[InterruptEvent] = []  # hits that fired (one per word, ``fire_stages``)
         self.hits: list[InterruptEvent] = []  # every stage the helper reported (diagnostics)
         self.listener_text = ""
-        self.last_words: list[tuple[str, float]] = []  # the last turn's final words and their confidences
+        self.last_words: list[tuple[str, float]] = []
+        self._lock_ids = threading.Lock()
+        self._next_id = 0
+        self._streams: set[str] = set()  # the last turn's final words and their confidences
 
     # -- lifecycle ---------------------------------------------------------------------------
     def load(self) -> None:
         if self.helper is None:
             t = time.perf_counter()
-            self.helper = Helper(self.pack, beam=self.beam, threads=self.threads, extra_pack=self.extra_pack)
+            self.helper = Helper(self.pack, beam=self.beam, threads=self.threads, extra_pack=self.extra_pack,
+                                 lead_ms=self.lead_ms)
             self.load_s = time.perf_counter() - t
 
     def close(self) -> None:
@@ -320,14 +400,18 @@ class TinyASRSpeechInput(SpeechInput):
         assert self.helper is not None
         self._utt, self._on_event, self._t0, self._n, self._sid = Utterance(), on_event, time.perf_counter(), 0, sid
         self.helper.on(sid, self._main_event)
-        self.helper.start(sid, context_phrases(context), self.context_score)
+        self.helper.start(sid, turn_phrases(context, self.short_commands), self.context_score)
         self._turn_open = sid == "main"
 
     def _main_event(self, ev: dict) -> None:
         utt = self._utt
         if utt is None or ev.get("ev") not in ("partial", "final"):
             return
-        te = TranscriptEvent(ev["ev"], str(ev.get("text", "")).strip(), ev["_t"] - self._t0)
+        text = str(ev.get("text", "")).strip()
+        if ev["ev"] == "final":
+            text, why = short_turn(text, ev.get("nbest") or [], self.short_commands)
+            utt.short_fix = why or ("fallback" if ev.get("fallback") else "")
+        te = TranscriptEvent(ev["ev"], text, ev["_t"] - self._t0)
         utt.events.append(te)
         if self._on_event is not None:
             self._on_event(te)
@@ -364,13 +448,32 @@ class TinyASRSpeechInput(SpeechInput):
             utt.error = str(ev.get("msg") or ev)
             utt.events.append(TranscriptEvent("final", "", time.perf_counter() - self._t0))
         elif utt.final is None:  # the event thread appends it before waking us; this is only a guard
-            utt.events.append(TranscriptEvent("final", str(ev.get("text", "")).strip(), ev["_t"] - self._t0))
+            text, _ = short_turn(str(ev.get("text", "")).strip(), ev.get("nbest") or [], self.short_commands)
+            utt.events.append(TranscriptEvent("final", text, ev["_t"] - self._t0))
         if ev.get("ev") == "final":
-            utt.words = word_confidence(str(ev.get("text", "")), ev.get("nbest") or [])
+            utt.words = word_confidence(utt.text, ev.get("nbest") or [])
         self.last_words = utt.words
         self.helper.on(sid, None)
         self._utt = None
         return utt
+
+    # -- public streaming API: one object per session (any number open at once) -------------------------
+    def open_stream(self, context: Iterable[str] | None = None, on_event: EventCallback | None = None, *,
+                    keywords: Iterable[str] | None = None,
+                    on_interrupt: Callable[[InterruptEvent], None] | None = None) -> TinyASRStream:
+        """A new session on the loaded model: a turn (biased with ``context``, the on-screen names, plus the short
+        commands; ``on_event`` gets partials and the final) or, with ``keywords``, a keyword listener whose hits go
+        to ``on_interrupt``. Each stream has its own ID and worker thread; ``finish()``/``close()`` end both."""
+        self.load()
+        with self._lock_ids:
+            self._next_id += 1
+            sid = f"s{self._next_id}"
+            self._streams.add(sid)
+        return TinyASRStream(self, sid, context=context, on_event=on_event, keywords=keywords, on_interrupt=on_interrupt)
+
+    def open_streams(self) -> list[str]:
+        """IDs of the streams not yet finished or closed (a leak check)."""
+        return sorted(self._streams)
 
     # -- interrupt listener ----------------------------------------------------------------------
     def start_interrupts(self, on_interrupt: Callable[[InterruptEvent], None] | None = None,
@@ -463,6 +566,105 @@ class TinyASRSpeechInput(SpeechInput):
             self.ptt_end()
             raise
         return self.ptt_end()
+
+
+class TinyASRStream:
+    """One recognition session on the shared helper, with its own ID: ``feed`` audio, then ``finish`` (the final
+    ``Utterance``) or ``close``. Either one drops the session and ends its worker thread in the helper, so a caller
+    opens as many streams as it needs (a turn per user turn, a keyword listener per span) and never reuses an ID.
+    Made by ``TinyASRSpeechInput.open_stream``."""
+
+    def __init__(self, speech: "TinyASRSpeechInput", sid: str, *, context: Iterable[str] | None,
+                 on_event: EventCallback | None, keywords: Iterable[str] | None,
+                 on_interrupt: Callable[[InterruptEvent], None] | None) -> None:
+        assert speech.helper is not None
+        self.speech, self.helper, self.sid = speech, speech.helper, sid
+        self.keywords = list(keywords) if keywords is not None else None
+        self.on_event, self.on_interrupt = on_event, on_interrupt
+        self.utterance = Utterance()
+        self.interrupts: list[InterruptEvent] = []  # hits that fired (``speech.fire_stages``), one per word
+        self.hits: list[InterruptEvent] = []  # every stage the helper reported
+        self.open = True
+        self._t0 = time.perf_counter()
+        self._n = 0
+        self.helper.on(sid, self._event)
+        if self.keywords is not None:
+            self.helper.start(sid, self.keywords, speech.interrupt_score, keywords=True)
+        else:
+            self.helper.start(sid, turn_phrases(context, speech.short_commands), speech.context_score)
+
+    def _event(self, ev: dict) -> None:
+        kind = ev.get("ev")
+        if kind == "interrupt":
+            hit = InterruptEvent(str(ev["word"]), str(ev.get("text", "")), str(ev.get("stage", "")),
+                                 float(ev.get("audio_s", 0)), ev["_t"])
+            self.hits.append(hit)
+            if hit.stage in self.speech.fire_stages and not any(h.word == hit.word for h in self.interrupts):
+                self.interrupts.append(hit)
+                if self.on_interrupt is not None:
+                    self.on_interrupt(hit)
+            return
+        if kind not in ("partial", "final"):
+            return
+        text = str(ev.get("text", "")).strip()
+        if kind == "final" and self.keywords is None:
+            text, why = short_turn(text, ev.get("nbest") or [], self.speech.short_commands)
+            self.utterance.short_fix = why or ("fallback" if ev.get("fallback") else "")
+            self.utterance.words = word_confidence(text, ev.get("nbest") or [])
+        te = TranscriptEvent(kind, text, ev["_t"] - self._t0)
+        self.utterance.events.append(te)
+        if self.on_event is not None:
+            self.on_event(te)
+
+    def feed(self, samples: Any) -> None:
+        """16 kHz mono audio (float in [-1, 1] or int16), any length."""
+        if not self.open:
+            raise RuntimeError(f"tinyasr stream {self.sid} is closed")
+        import numpy as np
+
+        arr = np.asarray(samples)
+        self._n += len(arr)
+        self.helper.audio(self.sid, arr)
+
+    def drain(self) -> None:
+        """Wait until the audio fed so far is decoded (a live mic never queues; a file fed at once does)."""
+        if self.open:
+            self.helper.sync(self.sid)
+
+    def finish(self, pad_ms: int | None = None, timeout: float = 30.0) -> Utterance:
+        """End of the stream's audio: the final text (after ``pad_ms`` of silence), then the session and its worker
+        thread are gone."""
+        if not self.open:
+            return self.utterance
+        utt = self.utterance
+        utt.end_audio_t = time.perf_counter() - self._t0
+        utt.audio_s = self._n / 16000
+        ev = self.helper.finish(self.sid, self.speech.pad_ms if pad_ms is None else pad_ms, timeout)
+        if ev.get("ev") != "final":
+            utt.error = str(ev.get("msg") or ev)
+        if utt.final is None:
+            utt.events.append(TranscriptEvent("final", "", time.perf_counter() - self._t0))
+        self._release()
+        return utt
+
+    def close(self) -> None:
+        """Drop the stream without a final text (a cancelled turn, a listener span that ended)."""
+        if self.open:
+            self._release()
+
+    def _release(self) -> None:
+        self.open = False
+        try:
+            self.helper.close_session(self.sid)
+        finally:
+            self.helper.on(self.sid, None)
+            self.speech._streams.discard(self.sid)
+
+    def __enter__(self) -> "TinyASRStream":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
 
 
 class TinyASRTurn:

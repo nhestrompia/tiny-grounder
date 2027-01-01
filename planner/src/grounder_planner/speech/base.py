@@ -42,6 +42,7 @@ class Utterance:
     error: str = ""
     # the final words with the recognizer's confidence in each (0..1), when the backend reports one (TinyASR)
     words: list[tuple[str, float]] = field(default_factory=list)
+    short_fix: str = ""  # TinyASR: how a short turn's text was fixed ("nbest", "backchannel", "fallback"; "" = as decoded)
 
     @property
     def final(self) -> TranscriptEvent | None:
