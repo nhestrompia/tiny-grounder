@@ -2424,6 +2424,50 @@ dev7's failures included.
   1e6fbb91) include the merge.
 - **Planner tests at 1e6fbb91:** 1061 passed, 8 skipped.
 
+### Review fixes (PR #61 review, 4c2206dd)
+
+Ten fixes from the PR review, each with a regression test that fails on the old code:
+1. `shell.parse_kv` reads `CLIP64=` as a whole-line key. Before, the digits in the key and the base64 "=" padding
+   kept it from parsing, so `clip_text` was always empty. The test goes through the real `readback`.
+2. `do_zoom` checks the find receipt before iterating it (a None receipt raised).
+3. `copied_translation` reads the clipboard before the click; it never clears it, because it is the user's. An
+   unchanged copy is rejected, and so is a copy that neither the page's text nor its OCR text (accents aside) shows.
+4. `web_question` treats these as a desktop search: a folder, file or app step in the plan; a place on the computer in
+   the request ("where's my report in downloads?"); an app window in front ("Downloads - File Explorer"). A browser
+   bubble is still not an app window.
+5. `complete_web` adds a question's read only to a web search plan. The added read is `web_only` and is skipped when
+   the search ran in a desktop app.
+6. `found_results` keeps a label found twice once (a thumbnail and its title link). Only a short, non-video-like
+   repeated label is taken for a channel.
+7. `counts_other_noun` takes the first plural after "how many" ("people", not "live"). It refuses only a known other
+   page metric (repositories, forks, followers, views…); synonyms and unknown words ("residents") pass.
+8. A bare "zoom in/out" with an app window in front zooms that app with the same keys, unverified (Preview, Photos).
+   The browser's zoom needs a page, site, tab or browser named, or the browser in front.
+9. `quit_windows` checks for the save prompt first, and counts a window gone only when a fresh window list lacks it. A
+   save dialog returned as its own surface had counted as gone.
+10. `APPEARANCE_ASK` needs dark/light/night mode, a theme, the appearance or "go dark"; never a bare "night"/"light".
+
+**Windows rerun at 4c2206dd:**
+
+| set | pass | claimed-but-failed |
+|---|---|---|
+| Win web v8, all 34 | 31/34 | 0 |
+| Win v5+v6, the 19 tasks these fixes touch (files, folders, quit, plays, translations, every question) | 18/19 | 0 |
+
+- **Fails:**
+  - w8-chess-1 and w8-stars-2, as before;
+  - w8-play-2: this time a real video was picked, but neither its click nor Enter left the results page. It passed at
+    89c4182b, so it is intermittent;
+  - w5-open-1: the "Select an app" picker, as before.
+- w8-stars-1 now passes.
+- **Load gate:** this rerun is a correctness check. Host load stayed around 6–8, so after its first 16 tasks it ran
+  with the gate at load1 < 8, pausing above 15. Its latency is not used, and the latency tables above stand.
+- **My process error:** when I switched gates, a wrapper script's retry loop restarted a second runner on the same
+  output directory. The two runners shared the per-task lock, and each task ran once (one session per trace). Some
+  rows' wall times include waiting for that lock.
+- **Screen-read note:** it also lands on translations without accents ("Vielen Dank (read from the screen; …)").
+- **Planner tests at 4c2206dd:** 1072 passed, 8 skipped.
+
 ## Known gaps
 
 - **voice-v8:** Win web v8 31/34 with 0 claimed-but-failed (15/34, 2 before). Mac v8 9/12 with 0 (3/12, 3 before), but
