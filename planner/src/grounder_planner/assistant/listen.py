@@ -44,6 +44,21 @@ def classifier_provider(args: argparse.Namespace) -> Any:
     return LlamaCppProvider(cfg.runtime.base_url, 0.0, 1.0, 0, 0, 64)
 
 
+COMMON_SITES = ("YouTube", "Google", "Wikipedia", "Amazon", "GitHub", "BBC", "Reddit", "Netflix", "Spotify", "Gmail")
+
+
+def vocabulary(platform: str = "macos", limit: int = 64) -> list[str]:
+    """Names people say to this agent, as recognizer context (TinyASR's context phrases): the platform's apps the
+    step rules know, common sites and the user folders. Without them "Open Notes and" can come back as one unknown
+    word ("Open boatsand.") that reads as a whole request."""
+    from .steps import APP_ALIASES, USER_FOLDERS
+
+    col = 1 if platform == "windows" else 0
+    names = [v[col] for v in APP_ALIASES.values() if v[col]]
+    names += list(COMMON_SITES) + sorted(set(USER_FOLDERS.values()))
+    return list(dict.fromkeys(names))[:limit]
+
+
 def _platform(args: argparse.Namespace) -> str:
     if args.server_command:
         return "windows" if args.platform == "windows" else "macos"
@@ -153,6 +168,8 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
                         config=ListenConfig(partials=use_mic), text_complete=lambda t, acting: complete_request(t, acting, platform))
     print("loading the listener (VAD, turn model, ASR)...", flush=True)
     await asyncio.to_thread(listener.load)
+    if hasattr(listener.asr, "set_context"):
+        listener.asr.set_context(vocabulary(platform))
     reply_player = None
     if use_mic and args.say:
         source, reply_player = duplex_source(args, listener, classifier)

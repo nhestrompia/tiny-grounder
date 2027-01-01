@@ -201,3 +201,12 @@ def test_webrtc_aec_cancels_a_simulated_echo():
     tail = slice(SR // 2, None)  # after the first half second
     erle = 10 * np.log10((mic[tail] ** 2).mean() / max(1e-12, (out[tail] ** 2).mean()))
     assert erle > 15.0, erle
+
+
+def test_recognizer_vocabulary_per_platform():
+    from grounder_planner.assistant.listen import vocabulary
+
+    mac, win = vocabulary("macos"), vocabulary("windows")
+    assert {"Notes", "Calendar", "Safari", "YouTube", "Documents"} <= set(mac) and "Notepad" not in mac
+    assert {"Notepad", "Microsoft Edge", "File Explorer"} <= set(win) and "Safari" not in win
+    assert len(mac) <= 64 and len(set(mac)) == len(mac)

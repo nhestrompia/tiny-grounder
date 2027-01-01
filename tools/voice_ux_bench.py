@@ -61,6 +61,10 @@ class Shared:
 
         self.asr = make_asr()
         self.asr.load()
+        if hasattr(self.asr, "set_context") and os.environ.get("VOICE_UX_CONTEXT", "1") == "1":
+            from grounder_planner.assistant.listen import vocabulary
+
+            self.asr.set_context(vocabulary("macos"))  # what a --listen session gives the recognizer
         self.vad = turn_models.SileroVAD()
         self.turn = turn_models.SmartTurn()
         self.provider = provider_or_none(use_model)

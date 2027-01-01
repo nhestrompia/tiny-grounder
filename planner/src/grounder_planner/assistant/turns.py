@@ -232,7 +232,8 @@ def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = 
             return Verdict("answer", raw.strip(), reason="answers the open question")
     m = CORRECTION_HEAD.match(t)
     if m and m.group("rest") and t[:len(t) - len(m.group("rest"))].split()[-1:] in (["no"], ["nope"], ["nah"], ["noo"]) \
-            and not re.search(r"\bno+(?:pe)?\s*[,.;!?-]|\bnah\s*[,.;!?-]", (raw or "").lower()):
+            and not re.search(r"\bno+(?:pe)?\s*[,.;!?-]|\bnah\s*[,.;!?-]", (raw or "").lower()) \
+            and not looks_like_request(clean(_tail(raw, len(m.group("rest").split()))), platform)[2] == "rules":
         m = None  # "no idea", "no problem", "no way": a bare "no" without a pause after it is not a correction
     if m:
         words = m.group("rest")
