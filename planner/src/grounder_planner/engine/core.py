@@ -238,12 +238,12 @@ class Engine:
         ec = self.engine_cfg = load_engine_config(self.opts.engine_config or None)
         if self.opts.check_permissions:
             su.check_permissions(self.setup_emit)
-        self.choice = su.choose_model(self.setup_emit, force=self.opts.model, engine_cfg=ec)
+        self.llm_url = (self.opts.llm_url or ec.llm_url).rstrip("/")
+        self.choice = su.choose_model(self.setup_emit, force=self.opts.model, engine_cfg=ec, remote=self.llm_url)
         named = ec.config and Path(ec.config)
         if named and not named.is_absolute() and not named.exists():
             named = paths.configs_dir() / named  # a bare name: a shipped config
         self.config_path = self.opts.config or (str(named) if named else "") or str(self.choice.config)
-        self.llm_url = (self.opts.llm_url or ec.llm_url).rstrip("/")
         base = load_config(self.config_path, self.choice.overrides)
         self.overrides = {**self.choice.overrides, **ec.llama.overrides(base.runtime.extra_args)}
         self.setup_emit("config", "ok", 1.0, model=self.choice.key, sources=ec.sources,

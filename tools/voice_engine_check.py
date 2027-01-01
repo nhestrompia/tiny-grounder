@@ -37,9 +37,76 @@ def synth(text: str, out: Path) -> Path:
     return out
 
 
-async def session(args: argparse.Namespace, clip: Path, state: Path) -> dict:
+async def drive(url: str, token: str, args: argparse.Namespace, t0: float, seen: list[dict], checks: dict[str, bool],
+                out: dict) -> None:
+    """The app's side of one session on a started daemon: wait for idle and the target, listen, check the order."""
     from websockets.asyncio.client import connect
 
+    ws = await connect(url, additional_headers={"Authorization": f"Bearer {token}"},
+                       max_size=1 << 22)
+
+    async def until(pred, timeout: float) -> dict:
+        async def go() -> dict:
+            while True:
+                msg = json.loads(await ws.recv())
+                msg["_t"] = round(time.monotonic() - t0, 3)
+                seen.append(msg)
+                if msg["type"] == "setup" and msg.get("status") in ("failed",):
+                    print(f"  setup {msg}", file=sys.stderr)
+                if pred(msg):
+                    return msg
+        return await asyncio.wait_for(go(), timeout)
+
+    hello = await until(lambda m: True, 30)
+    checks["hello_first"] = hello["type"] == "hello" and hello.get("protocol") == 1
+    await until(lambda m: m["type"] == "state" and m["phase"] in ("idle", "error"), args.start_timeout)
+    checks["started"] = seen[-1]["phase"] == "idle"
+    if not checks["started"]:
+        out["error"] = seen[-1].get("detail")
+        return
+    out["startup_s"] = seen[-1]["_t"]
+    await until(lambda m: m["type"] == "setup" and m.get("item") == "target" and m.get("status") in ("ok", "failed"),
+                args.start_timeout)
+    checks["target_connected"] = seen[-1]["status"] == "ok"
+    listen_at = time.monotonic() - t0
+    await ws.send(json.dumps({"type": "listen", "on": True}))
+    done = await until(lambda m: m["type"] in ("done", "ask"), args.max_seconds + 60)
+    kinds = [m["type"] for m in seen]
+    after = kinds[kinds.index("state", kinds.index("hello") + 1):]
+    phases = [m["phase"] for m in seen if m["type"] == "state"]
+    checks["listening"] = "listening" in phases
+    checks["partial"] = "partial" in kinds
+    checks["turn"] = "turn" in kinds
+    checks["plan"] = "plan" in kinds
+    checks["steps"] = any(m["type"] == "step" and m["status"] in ("done", "failed") for m in seen)
+    checks["done"] = done["type"] == "done"
+    order = [k for k in kinds if k in ("partial", "turn", "plan", "step", "done")]
+    checks["order"] = bool(order) and order.index("turn") < order.index("plan") < order.index("done") \
+        if {"turn", "plan", "done"} <= set(order) else False
+    checks["levels"] = "level" in kinds
+    if args.want_verified:
+        checks["verified"] = bool(done.get("verified"))
+    turn = next((m for m in seen if m["type"] == "turn"), {})
+    first_step = next((m for m in seen if m["type"] == "step"), {})
+    out.update({
+        "heard": turn.get("text"), "outcome": done.get("outcome", done["type"]), "summary": done.get("summary"),
+        "answer": done.get("answer"), "verified": done.get("verified"),
+        "plan": [s["label"] for s in next((m for m in seen if m["type"] == "plan"), {}).get("steps", [])],
+        "steps": [(m["id"], m["status"], (m.get("evidence") or "")[:80]) for m in seen if m["type"] == "step"],
+        "turn_after_listen_s": round(turn.get("_t", 0) - listen_at, 2) if turn else None,
+        "first_step_after_turn_s": round(first_step.get("_t", 0) - turn.get("_t", 0), 2) if first_step and turn else None,
+        "done_after_turn_s": round(done["_t"] - turn.get("_t", 0), 2) if turn else None,
+        "phases": phases, "llm": next((m for m in seen if m.get("item") == "llm" and m.get("status") == "ok"), {}),
+    })
+    await ws.send(json.dumps({"type": "shutdown"}))
+    try:
+        await asyncio.wait_for(ws.recv(), 10)
+    except Exception:
+        pass
+    del after
+
+
+async def session(args: argparse.Namespace, clip: Path, state: Path) -> dict:
     log = open(state / "daemon.log", "ab")
     argv = [args.engine or str(VOICE), "serve", "--target", args.target, "--audio", str(clip), "--no-local", "--state-dir", str(state),
             "--reuse-llama", args.reuse_llama, "--max-seconds", str(args.max_seconds)]
@@ -61,68 +128,7 @@ async def session(args: argparse.Namespace, clip: Path, state: Path) -> dict:
             await asyncio.sleep(0.2)
         info = json.loads(file.read_text())
         checks["engine_file_0600"] = (file.stat().st_mode & 0o777) == 0o600
-        ws = await connect(f"ws://127.0.0.1:{info['port']}/", additional_headers={"Authorization": f"Bearer {info['token']}"},
-                           max_size=1 << 22)
-
-        async def until(pred, timeout: float) -> dict:
-            async def go() -> dict:
-                while True:
-                    msg = json.loads(await ws.recv())
-                    msg["_t"] = round(time.monotonic() - t0, 3)
-                    seen.append(msg)
-                    if msg["type"] == "setup" and msg.get("status") in ("failed",):
-                        print(f"  setup {msg}", file=sys.stderr)
-                    if pred(msg):
-                        return msg
-            return await asyncio.wait_for(go(), timeout)
-
-        hello = await until(lambda m: True, 30)
-        checks["hello_first"] = hello["type"] == "hello" and hello.get("protocol") == 1
-        await until(lambda m: m["type"] == "state" and m["phase"] in ("idle", "error"), args.start_timeout)
-        checks["started"] = seen[-1]["phase"] == "idle"
-        if not checks["started"]:
-            out["error"] = seen[-1].get("detail")
-            return out
-        out["startup_s"] = seen[-1]["_t"]
-        await until(lambda m: m["type"] == "setup" and m.get("item") == "target" and m.get("status") in ("ok", "failed"),
-                    args.start_timeout)
-        checks["target_connected"] = seen[-1]["status"] == "ok"
-        listen_at = time.monotonic() - t0
-        await ws.send(json.dumps({"type": "listen", "on": True}))
-        done = await until(lambda m: m["type"] in ("done", "ask"), args.max_seconds + 60)
-        kinds = [m["type"] for m in seen]
-        after = kinds[kinds.index("state", kinds.index("hello") + 1):]
-        phases = [m["phase"] for m in seen if m["type"] == "state"]
-        checks["listening"] = "listening" in phases
-        checks["partial"] = "partial" in kinds
-        checks["turn"] = "turn" in kinds
-        checks["plan"] = "plan" in kinds
-        checks["steps"] = any(m["type"] == "step" and m["status"] in ("done", "failed") for m in seen)
-        checks["done"] = done["type"] == "done"
-        order = [k for k in kinds if k in ("partial", "turn", "plan", "step", "done")]
-        checks["order"] = bool(order) and order.index("turn") < order.index("plan") < order.index("done") \
-            if {"turn", "plan", "done"} <= set(order) else False
-        checks["levels"] = "level" in kinds
-        if args.want_verified:
-            checks["verified"] = bool(done.get("verified"))
-        turn = next((m for m in seen if m["type"] == "turn"), {})
-        first_step = next((m for m in seen if m["type"] == "step"), {})
-        out.update({
-            "heard": turn.get("text"), "outcome": done.get("outcome", done["type"]), "summary": done.get("summary"),
-            "answer": done.get("answer"), "verified": done.get("verified"),
-            "plan": [s["label"] for s in next((m for m in seen if m["type"] == "plan"), {}).get("steps", [])],
-            "steps": [(m["id"], m["status"], (m.get("evidence") or "")[:80]) for m in seen if m["type"] == "step"],
-            "turn_after_listen_s": round(turn.get("_t", 0) - listen_at, 2) if turn else None,
-            "first_step_after_turn_s": round(first_step.get("_t", 0) - turn.get("_t", 0), 2) if first_step and turn else None,
-            "done_after_turn_s": round(done["_t"] - turn.get("_t", 0), 2) if turn else None,
-            "phases": phases, "llm": next((m for m in seen if m.get("item") == "llm" and m.get("status") == "ok"), {}),
-        })
-        await ws.send(json.dumps({"type": "shutdown"}))
-        try:
-            await asyncio.wait_for(ws.recv(), 10)
-        except Exception:
-            pass
-        del after
+        await drive(f"ws://127.0.0.1:{info['port']}/", info["token"], args, t0, seen, checks, out)
     finally:
         try:
             proc.wait(60)

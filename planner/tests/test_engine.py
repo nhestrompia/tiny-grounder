@@ -763,8 +763,9 @@ def test_engine_setup_with_remote_llm_downloads_no_gguf(monkeypatch, tmp_path):
     events_out: list[dict] = []
     eng.add_sink(events_out.append)
     eng.setup()
-    assert seen["llm"] is False and eng.llm_url == "http://10.0.0.5:8091" and eng.choice.key == "e2b"
-    assert eng.overrides["runtime.ctx"] == 4096 and eng.overrides["model.file"] == su.E2B.rel
+    # 8 GB here, but the model runs elsewhere: the default (E4B) config, not the low-RAM one
+    assert seen["llm"] is False and eng.llm_url == "http://10.0.0.5:8091" and eng.choice.key == "e4b"
+    assert eng.overrides["runtime.ctx"] == 4096 and eng.overrides["model.file"] == su.E4B.rel
     eng.base_url = eng.llm_url
     assert eng.config_overrides()["runtime.base_url"] == "http://10.0.0.5:8091"
     assert eng.load_cfg().runtime.ctx == 4096

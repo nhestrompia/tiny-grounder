@@ -125,9 +125,11 @@ def _choice(cfg: Any, key: str, configs: Path, ram: float, low: bool) -> ModelCh
     return ModelChoice(key, conf, m, ram, low, overrides)
 
 
-def choose_model(emit: Emit, configs: Path | None = None, force: str = "", engine_cfg: Any = None) -> ModelChoice:
+def choose_model(emit: Emit, configs: Path | None = None, force: str = "", engine_cfg: Any = None,
+                 remote: str = "") -> ModelChoice:
     """The engine config's ``model`` (or ``force``) when set; else the RAM rule: the catalog ``default`` at
-    ``low_ram_gb`` and up, below that a warning and ``low_ram_model`` when its planner config exists."""
+    ``low_ram_gb`` and up, below that a warning and ``low_ram_model`` when its planner config exists. With a
+    ``remote`` LLM the model doesn't use this computer's memory: the default, no RAM rule."""
     from .engine_config import CATALOG, load_engine_config
 
     configs = configs or paths.configs_dir()
@@ -142,6 +144,9 @@ def choose_model(emit: Emit, configs: Path | None = None, force: str = "", engin
              **({"detail": f"{ram:.0f} GB of memory; {key} chosen in the engine config"} if low else {}))
         return ch
     main = _choice(cfg, cfg.default, configs, ram, low)
+    if remote:
+        emit("ram", "ok", None, ram_gb=round(ram, 1), model=main.key, detail=f"the model runs at {remote}")
+        return main
     if low and cfg.low_ram_model:
         small = _choice(cfg, cfg.low_ram_model, configs, ram, low)
         label = cfg.entry(cfg.low_ram_model).get("label") or cfg.low_ram_model
