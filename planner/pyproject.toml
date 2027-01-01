@@ -35,6 +35,9 @@ cua = ["pillow>=10"]
 speech-reference = [
     "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+engine = [
+    "websockets>=14,<16",
+]
 
 [project.scripts]
 grounder-planner = "grounder_planner.cli:main"

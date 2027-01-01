@@ -1,0 +1,663 @@
+"""The engine daemon (grounder-voice serve): protocol v1 over the loopback WebSocket, with fake models and a fake
+target. Nothing here opens a microphone, starts a model server or drives a computer."""
+from __future__ import annotations
+
+import asyncio
+import gzip
+import hashlib
+import json
+import os
+import stat
+import sys
+import wave
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+np = pytest.importorskip("numpy")
+websockets = pytest.importorskip("websockets")
+
+from grounder_planner.assistant.interrupts import INTERRUPT_HOOK  # noqa: E402
+from grounder_planner.assistant.session import StepReport  # noqa: E402
+from grounder_planner.assistant.steps import Step  # noqa: E402
+from grounder_planner.engine import PROTOCOL, core, paths, progress, server  # noqa: E402
+from grounder_planner.engine import setup as su  # noqa: E402
+from grounder_planner.speech.listener import Listener, ListenConfig  # noqa: E402
+from grounder_planner.speech.turn_models import TurnVerdict  # noqa: E402
+
+SR = 16000
+
+
+@pytest.fixture(autouse=True)
+def private_dirs(tmp_path, monkeypatch):
+    monkeypatch.setenv("GROUNDER_VOICE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("GROUNDER_VOICE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("GROUNDER_VOICE_HOME", str(tmp_path / "state" / "session"))
+    monkeypatch.delenv("GROUNDER_VOICE_SHELL", raising=False)
+    yield
+    os.environ.pop("GROUNDER_VOICE_SHELL", None)
+
+
+# ----------------------------------------------------------------------------- fakes
+
+class FakeVAD:
+    def reset(self) -> None: ...
+
+    def prob(self, frame) -> float:
+        return 0.9 if float(np.abs(frame).mean()) > 0.05 else 0.02
+
+
+class FakeTurn:
+    def predict(self, audio) -> TurnVerdict:
+        return TurnVerdict(True, 0.9)
+
+
+class FakeStream:
+    def __init__(self, asr, on_partial) -> None:
+        self.asr, self.on_partial, self.n, self.finish_ms = asr, on_partial, 0, None
+
+    def feed(self, samples) -> None:
+        self.n += 1
+        if self.on_partial and self.n % 10 == 0:
+            self.on_partial("open")
+
+    def finish(self) -> str:
+        self.finish_ms = 3.0
+        return self.asr.text
+
+    def abort(self) -> None: ...
+
+
+class FakeASR:
+    name = "fake"
+
+    def __init__(self, text: str = "open notes") -> None:
+        self.text = text
+
+    def load(self) -> None: ...
+
+    def set_context(self, names) -> None: ...
+
+    def transcribe(self, audio) -> str:
+        return self.text
+
+    def open_stream(self, on_partial=None) -> FakeStream:
+        return FakeStream(self, on_partial)
+
+
+class FakeRunner:
+    """Runs a two-step plan through the pause-point hook, as VoiceSession does."""
+
+    def __init__(self, steps: list[Step] | None = None, result: dict | None = None, delay: float = 0.05) -> None:
+        self.steps = steps or [Step("open", {"app": "Notes"}), Step("type", {"text": "buy milk"})]
+        self.result = result or {"completed": True}
+        self.delay = delay
+        self.requests: list[str] = []
+        self.connected = 0
+        self.closed = 0
+        self.args = SimpleNamespace(no_learn=False, config_overrides={})
+
+    async def connect(self) -> float:
+        self.connected += 1
+        return 1.0
+
+    async def close(self) -> None:
+        self.closed += 1
+
+    async def request(self, text: str) -> dict[str, Any]:
+        self.requests.append(text)
+        hook = INTERRUPT_HOOK.get()
+        async def choose(*a, **k):
+            return None
+
+        async def candidates(want):
+            return []
+
+        session = SimpleNamespace(reports=[], request=text, goal=f"Goal: {text}", choose=choose, candidates=candidates,
+                                  trace=SimpleNamespace(write=lambda *a, **k: None), memory=None)
+        plan = list(self.steps)
+        while True:
+            got = await hook(session, plan, [], None) if hook else plan
+            plan = got
+            if not plan:
+                break
+            st = plan.pop(0)
+            await asyncio.sleep(self.delay)
+            session.reports.append(StepReport(st.record(), ok=True, verified=True, path="rule", evidence=f"did {st.type}"))
+        return {"done_args": {"result": dict(self.result)}, "voice": {"steps": [asdict(r) for r in session.reports]}}
+
+
+class FakeEngine(core.Engine):
+    def __init__(self, runner: FakeRunner | None = None, asr_text: str = "open notes", **opts: Any) -> None:
+        opts.setdefault("check_permissions", False)
+        opts.setdefault("health_every_s", 3600)
+        super().__init__(core.EngineOptions(**opts))
+        self.fake_runner = runner or FakeRunner()
+        self.asr_text = asr_text
+
+    def setup(self) -> None:
+        self.choice = SimpleNamespace(key="e4b")
+        self.config_path = ""
+
+    async def start_llm(self) -> str:
+        return ""
+
+    def make_asr(self) -> Any:
+        return FakeASR(self.asr_text)
+
+    def make_listener(self, asr: Any) -> Any:
+        return Listener(asr, vad=FakeVAD(), turn=FakeTurn(), classify=self._classify, config=ListenConfig(partials=True),
+                        text_complete=lambda t, acting: True)
+
+    def make_runner(self) -> Any:
+        return self.fake_runner
+
+
+def clip(path: Path, seconds: float = 1.2) -> str:
+    n = int(seconds * SR)
+    x = (0.3 * np.sign(np.sin(np.arange(n)))).astype(np.float32)
+    x = np.concatenate([np.zeros(SR // 4, dtype=np.float32), x, np.zeros(SR // 2, dtype=np.float32)])
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((x * 32767).astype("<i2").tobytes())
+    return str(path)
+
+
+class Client:
+    def __init__(self, ws) -> None:
+        self.ws = ws
+        self.seen: list[dict[str, Any]] = []
+
+    async def send(self, **cmd: Any) -> None:
+        await self.ws.send(json.dumps(cmd))
+
+    async def until(self, pred, timeout: float = 15.0) -> dict[str, Any]:
+        async def go():
+            while True:
+                msg = json.loads(await self.ws.recv())
+                self.seen.append(msg)
+                if pred(msg):
+                    return msg
+        return await asyncio.wait_for(go(), timeout)
+
+    def of(self, kind: str) -> list[dict[str, Any]]:
+        return [m for m in self.seen if m["type"] == kind]
+
+
+async def running(engine: core.Engine):
+    srv = server.EngineServer(engine)
+    port = await srv.start()
+    await engine.start()
+    return srv, port
+
+
+async def connect(srv: server.EngineServer, port: int, token: str | None = None, **kw):
+    from websockets.asyncio.client import connect as ws_connect
+
+    return await ws_connect(f"ws://127.0.0.1:{port}/", additional_headers={"Authorization": f"Bearer {token or srv.token}"}, **kw)
+
+
+# ----------------------------------------------------------------------------- paths and the engine file
+
+def test_engine_file_is_private_and_names_port_and_token(tmp_path):
+    async def go():
+        eng = FakeEngine()
+        srv = server.EngineServer(eng)
+        port = await srv.start()
+        info = json.loads(paths.engine_file().read_text())
+        assert info["port"] == port and info["token"] == srv.token and info["protocol"] == PROTOCOL
+        assert info["pid"] == os.getpid() and len(srv.token) >= 32
+        if sys.platform != "win32":
+            assert stat.S_IMODE(paths.engine_file().stat().st_mode) == 0o600
+        await srv.close()
+        assert not paths.engine_file().exists()
+
+    asyncio.run(go())
+
+
+def test_state_dirs_per_os(monkeypatch, tmp_path):
+    monkeypatch.delenv("GROUNDER_VOICE_STATE_DIR")
+    monkeypatch.delenv("GROUNDER_VOICE_DATA_DIR")
+    monkeypatch.setattr(paths, "_home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert paths.engine_file() == tmp_path / "Library" / "Application Support" / "GrounderVoice" / "engine.json"
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    assert paths.engine_file() == tmp_path / "Roaming" / "GrounderVoice" / "engine.json"
+    assert paths.models_dir() == tmp_path / "Local" / "GrounderVoice" / "models"
+
+
+# ----------------------------------------------------------------------------- auth
+
+def test_connections_need_the_token_and_a_loopback_peer():
+    from websockets.exceptions import InvalidStatus
+
+    async def go():
+        eng = FakeEngine()
+        srv, port = await running(eng)
+        try:
+            with pytest.raises(InvalidStatus) as e:
+                await connect(srv, port, token="wrong")
+            assert e.value.response.status_code == 401
+            from websockets.asyncio.client import connect as ws_connect
+
+            with pytest.raises(InvalidStatus):
+                await ws_connect(f"ws://127.0.0.1:{port}/")
+            with pytest.raises(InvalidStatus) as e:
+                await ws_connect(f"ws://127.0.0.1:{port}/?token={srv.token}", origin="http://evil.example")
+            assert e.value.response.status_code == 403
+            ws = await ws_connect(f"ws://127.0.0.1:{port}/?token={srv.token}")  # the query form works
+            hello = json.loads(await ws.recv())
+            assert hello["type"] == "hello" and hello["protocol"] == 1 and hello["engine_version"]
+            await ws.close()
+        finally:
+            await eng.shutdown()
+            await srv.close()
+
+    asyncio.run(go())
+
+
+def test_loopback_check():
+    assert server.is_loopback("127.0.0.1") and server.is_loopback("::1") and server.is_loopback("::ffff:127.0.0.1")
+    assert not server.is_loopback("192.168.1.5") and not server.is_loopback("") and not server.is_loopback(None)
+    assert not server.is_loopback("10.0.0.1")
+
+
+# ----------------------------------------------------------------------------- a whole spoken session
+
+def test_full_spoken_session_listen_partial_turn_plan_steps_done(tmp_path):
+    async def go():
+        eng = FakeEngine(audio=[clip(tmp_path / "a.wav")])
+        srv, port = await running(eng)
+        c = Client(await connect(srv, port))
+        try:
+            hello = await c.until(lambda m: m["type"] == "hello")
+            assert hello["protocol"] == 1
+            await c.until(lambda m: m["type"] == "state" and m["phase"] == "idle")
+            await c.send(type="listen", on=True)
+            await c.until(lambda m: m["type"] == "state" and m["phase"] == "listening")
+            done = await c.until(lambda m: m["type"] == "done", 20)
+            assert done["verified"] is True and done["outcome"] == "done-verified", (done, c.seen)
+            assert [m["phase"] for m in c.of("state")][-1:] != ["error"]
+            phases = [m["phase"] for m in c.of("state")]
+            for want in ("listening", "hearing", "thinking", "acting"):
+                assert want in phases, (want, phases)
+            assert c.of("partial") and c.of("turn")[0]["text"] == "open notes"
+            plan = c.of("plan")[0]
+            assert [s["label"] for s in plan["steps"]] == ["Open Notes", "Type 'buy milk'"]
+            steps = [(m["id"], m["status"]) for m in c.of("step")]
+            assert steps == [("s1", "running"), ("s1", "done"), ("s2", "running"), ("s2", "done")]
+            assert c.of("step")[1]["evidence"] == "did open"
+            assert c.of("level") and all(0 <= m["rms"] <= 1 for m in c.of("level"))
+            assert eng.fake_runner.requests == ["open notes"]
+            await c.send(type="listen", on=False)
+            await c.until(lambda m: m["type"] == "state" and m["phase"] == "idle")
+        finally:
+            await c.ws.close()
+            await eng.shutdown()
+            await srv.close()
+
+    asyncio.run(go())
+
+
+def test_level_events_are_at_most_15_a_second():
+    t = [0.0]
+    got: list[float] = []
+    from grounder_planner.engine.audio import LevelMeter
+
+    m = LevelMeter(got.append, clock=lambda: t[0])
+    for i in range(300):  # 300 frames of 32 ms = 9.6 s
+        t[0] = i * 0.032
+        m(np.full(512, 0.1, dtype=np.float32))
+    assert 9.6 * 9 <= len(got) <= 9.6 * 15 + 1  # 32 ms frames: every third frame, ~10 Hz
+    assert got[0] == pytest.approx(0.1, abs=1e-3)
+
+
+# ----------------------------------------------------------------------------- typed requests and the rest
+
+def run_engine(fn, **kw):
+    async def go():
+        eng = FakeEngine(**kw)
+        srv, port = await running(eng)
+        c = Client(await connect(srv, port))
+        try:
+            await c.until(lambda m: m["type"] == "state" and m["phase"] == "idle")
+            await fn(eng, c)
+        finally:
+            await c.ws.close()
+            await eng.shutdown()
+            await srv.close()
+
+    asyncio.run(go())
+
+
+def test_text_request_reports_plan_steps_and_an_answer():
+    async def fn(eng, c):
+        await c.send(type="text", request="what's the weather in Lisbon")
+        done = await c.until(lambda m: m["type"] == "done")
+        assert done["answer"] == "18°C, sunny" and done["verified"] is True
+        assert c.of("plan") and eng.fake_runner.requests == ["what's the weather in Lisbon"]
+        assert done["rid"] == c.of("plan")[0]["rid"]
+
+    run_engine(fn, runner=FakeRunner(result={"answered": "18°C, sunny"}))
+
+
+def test_ask_then_answer_by_option():
+    async def fn(eng, c):
+        await c.send(type="text", request="open alerts settings")
+        ask = await c.until(lambda m: m["type"] == "ask")
+        assert ask["options"] == ["Yes", "No"] and ask["id"]
+        await c.until(lambda m: m["type"] == "state" and m["phase"] == "asking")
+        await c.send(type="answer", id="nope", option="Yes")
+        err = await c.until(lambda m: m["type"] == "error")
+        assert err["code"] == "unknown_ask"
+        eng.fake_runner.result = {"completed": True}
+        await c.send(type="answer", id=ask["id"], option="Yes")
+        await c.until(lambda m: m["type"] == "done")
+        assert eng.fake_runner.requests[-1] == "yes"
+
+    run_engine(fn, runner=FakeRunner(result={"blocked": "I can't find 'alerts' here. Did you mean 'Notifications'?"}))
+
+
+def test_ask_options_and_answer_text():
+    assert core.ask_options("Which one do you mean: 'Sound' or 'Sound Effects'?") == ["Sound", "Sound Effects"]
+    assert core.ask_options("Did you mean 'Notifications'?") == ["Yes", "No"]
+    assert core.ask_options("What should the note say?") == []
+    assert core.answer_text("", "Sound", None) == "I meant Sound"
+    assert core.answer_text("", "No", None) == "no"
+    assert core.answer_text("", None, " the second one ") == "the second one"
+
+
+def test_stop_cancels_the_running_request_and_busy_is_an_error():
+    async def fn(eng, c):
+        await c.send(type="text", request="open notes")
+        await c.until(lambda m: m["type"] == "step" and m["status"] == "running")
+        await c.send(type="text", request="open safari")
+        err = await c.until(lambda m: m["type"] == "error")
+        assert err["code"] == "busy"
+        await c.send(type="stop")
+        done = await c.until(lambda m: m["type"] == "done")
+        assert done["outcome"] == "stopped" and done["verified"] is False
+        assert eng.fake_runner.closed >= 1  # the MCP session is reopened after a hard stop
+        assert any(m["status"] == "skipped" for m in c.of("step"))
+
+    run_engine(fn, runner=FakeRunner(delay=5.0))
+
+
+def test_undo_reverses_toggles_else_unsupported():
+    async def fn(eng, c):
+        await c.send(type="undo")
+        err = await c.until(lambda m: m["type"] == "error")
+        assert err["code"] == "unsupported"
+        await c.send(type="text", request="turn on dark mode")
+        await c.until(lambda m: m["type"] == "done")
+        await c.send(type="undo")
+        await c.until(lambda m: m["type"] == "done" and m["rid"] == 2)
+        assert eng.fake_runner.requests[-1] == "turn off dark mode"
+
+    run_engine(fn, runner=FakeRunner(steps=[Step("toggle", {"setting": "dark mode", "on": True})]))
+
+
+def test_settings_get_set_persist_and_validate():
+    async def fn(eng, c):
+        await c.send(type="settings", get=True)
+        s = await c.until(lambda m: m["type"] == "settings")
+        assert s["values"]["target"] == "mac-vm" and "win-vm" in s["options"]["target"]
+        await c.send(type="settings", set={"target": "win-vm", "voice_replies": False})
+        s = await c.until(lambda m: m["type"] == "settings" and m["values"]["target"] == "win-vm")
+        assert json.loads((paths.state_dir() / "settings.json").read_text())["target"] == "win-vm"
+        await c.send(type="settings", set={"target": "local"})
+        err = await c.until(lambda m: m["type"] == "error")
+        assert err["code"] == "target_refused"
+        await c.send(type="settings", set={"colour": "blue"})
+        err = await c.until(lambda m: m["type"] == "error" and m["code"] == "bad_setting")
+        await c.send(type="bogus")
+        err = await c.until(lambda m: m["type"] == "error" and m["code"] == "bad_command")
+
+    run_engine(fn, target="mac-vm", allow_local=False)
+
+
+def test_shutdown_stops_the_engine():
+    async def go():
+        eng = FakeEngine()
+        srv, port = await running(eng)
+        c = Client(await connect(srv, port))
+        await c.until(lambda m: m["type"] == "state" and m["phase"] == "idle")
+        await c.send(type="shutdown")
+        await asyncio.wait_for(eng.closed.wait(), 5)
+        await asyncio.wait_for(srv.stopped.wait(), 5)
+        await srv.close()
+
+    asyncio.run(go())
+
+
+def test_push_to_talk_turn_is_directed_even_when_the_rules_say_not_for_me(tmp_path):
+    async def go():
+        # "hmm nice weather" alone is not a request; held push-to-talk makes it one
+        eng = FakeEngine(audio=[clip(tmp_path / "a.wav")], asr_text="nice weather today")
+        srv, port = await running(eng)
+        c = Client(await connect(srv, port))
+        try:
+            await c.until(lambda m: m["type"] == "state" and m["phase"] == "idle")
+            await c.send(type="ptt", down=True)
+            await asyncio.sleep(2.2)  # the clip plays
+            await c.send(type="ptt", down=False)
+            await c.until(lambda m: m["type"] == "done", 20)
+            assert eng.fake_runner.requests and "weather" in eng.fake_runner.requests[0].lower()
+        finally:
+            await c.ws.close()
+            await eng.shutdown()
+            await srv.close()
+
+    asyncio.run(go())
+
+
+def test_local_target_uses_the_normal_mcp_launch(monkeypatch):
+    from grounder_planner.engine import services
+
+    monkeypatch.setenv("TINY_GROUNDER", "/opt/tg/bin/tiny-grounder")
+    assert services.local_server_command("darwin") == ["/opt/tg/bin/tiny-grounder", *services.LOCAL_ARGS]
+    monkeypatch.delenv("TINY_GROUNDER")
+    monkeypatch.setattr(services.paths, "find_binary", lambda name, *a, **k: "/u/uvx" if name == "uvx" else "")
+    assert services.local_server_command("darwin")[:2] == ["/u/uvx", f"tiny-grounder@{services.TINY_GROUNDER_VERSION}"]
+    win = services.local_server_command("win32")
+    assert win[:3] == ["/u/uvx", "--from", f"tiny-grounder[windows]=={services.TINY_GROUNDER_VERSION}"]
+    eng = core.Engine(core.EngineOptions(target="local"))
+    ns = eng.runner_args()  # builds the command; nothing is launched
+    assert ns.server_argv[-3:] == services.LOCAL_ARGS and os.environ["GROUNDER_VOICE_SHELL"] == "local"
+    eng2 = core.Engine(core.EngineOptions(target="local", allow_local=False))
+    with pytest.raises(core.EngineError):
+        eng2.runner_args()
+
+
+# ----------------------------------------------------------------------------- progress
+
+def test_progress_hook_replans_and_skips():
+    got: list[tuple[str, dict]] = []
+    hook = progress.ProgressHook(lambda kind, **f: got.append((kind, f)))
+    session = SimpleNamespace(reports=[])
+    a, b = Step("open", {"app": "Notes"}), Step("type", {"text": "x"})
+
+    async def go():
+        plan = await hook(session, [a, b], [], None)
+        session.reports.append(StepReport(a.record(), ok=False, path="rule", error="no window"))
+        c = Step("open", {"app": "TextEdit"})
+        await hook(session, [c], [], None)  # a re-plan after the failure
+        session.reports.append(StepReport(c.record(), ok=True, verified=True, path="rule", evidence="opened"))
+        await hook(session, [], [], None)
+        hook.finish()
+        return plan
+
+    asyncio.run(go())
+    kinds = [(k, f.get("id"), f.get("status")) for k, f in got]
+    assert kinds == [("plan", None, None), ("step", "s1", "running"), ("step", "s1", "failed"), ("step", "s2", "skipped"),
+                     ("plan", None, None), ("step", "s3", "running"), ("step", "s3", "done")]
+    assert got[2][1]["evidence"] == "no window"
+    assert [s["id"] for s in got[4][1]["steps"]] == ["s1", "s3"]
+
+
+def test_step_labels():
+    assert progress.step_label(Step("toggle", {"setting": "dark mode", "on": False})) == "Turn off dark mode"
+    assert progress.step_label(Step("go_to", {"url": "https://example.com"})) == "Go to https://example.com"
+    assert progress.step_label({"type": "rename", "args": {"item": "a.txt", "name": "b.txt"}}) == "Rename a.txt → b.txt"
+
+
+# ----------------------------------------------------------------------------- setup
+
+def events():
+    got: list[tuple] = []
+    return got, (lambda item, status, progress=None, **d: got.append((item, status, progress, d)))
+
+
+def test_ram_choice(monkeypatch, tmp_path):
+    (tmp_path / "voice-v6-tinyasr.toml").write_text("")
+    got, emit = events()
+    monkeypatch.setenv("GROUNDER_VOICE_RAM_GB", "32")
+    assert su.choose_model(emit, tmp_path).key == "e4b"
+    monkeypatch.setenv("GROUNDER_VOICE_RAM_GB", "8")
+    ch = su.choose_model(emit, tmp_path)
+    assert ch.key == "e4b" and got[-1][1] == "warning"  # no E2B config: a warning, E4B anyway
+    (tmp_path / "voice-v6-e2b.toml").write_text("")
+    ch = su.choose_model(emit, tmp_path)
+    assert ch.key == "e2b" and ch.model is su.E2B and got[-1][:2] == ("ram", "warning")
+
+
+def test_shipped_e2b_config_pins_the_manifest_model():
+    from grounder_planner.config import load_config
+
+    cfg = load_config(paths.PLANNER_DIR / "configs" / "voice-v6-e2b.toml")
+    assert cfg.model.file == su.E2B.rel and cfg.model.revision in su.E2B.url and cfg.model.sha256 == su.E2B.sha256
+    e4b = load_config(paths.PLANNER_DIR / "configs" / "voice-v6-tinyasr.toml")
+    assert e4b.model.file == su.E4B.rel and e4b.model.revision in su.E4B.url
+    assert cfg.planner.voice_learn is False and cfg.speech.asr == "tinyasr"
+
+
+def test_permissions_are_reported_never_prompted():
+    got, emit = events()
+    out = su.check_permissions(emit, "darwin", {"permission.microphone": lambda: "granted",
+                                                "permission.accessibility": lambda: "denied",
+                                                "permission.screen_recording": lambda: 1 / 0})
+    assert out == {"permission.microphone": "granted", "permission.accessibility": "denied",
+                   "permission.screen_recording": "unknown"}
+    assert got[1][3]["guide"].startswith("System Settings")
+
+
+def test_windows_microphone_registry():
+    class Reg:
+        HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER = "HKLM", "HKCU"
+
+        def __init__(self, values):
+            self.values = values
+
+        def OpenKey(self, root, sub):
+            if (root, sub.rsplit("\\", 1)[-1]) not in self.values:
+                raise OSError
+            reg = self
+
+            class K:
+                def __enter__(s):
+                    return (root, sub.rsplit("\\", 1)[-1])
+
+                def __exit__(s, *a):
+                    return False
+            return K()
+
+        def QueryValueEx(self, k, name):
+            return (self.values[k], 1)
+
+    assert su.windows_microphone(Reg({("HKLM", "microphone"): "Allow", ("HKCU", "microphone"): "Allow",
+                                      ("HKCU", "NonPackaged"): "Allow"})) == "granted"
+    assert su.windows_microphone(Reg({("HKLM", "microphone"): "Allow", ("HKCU", "NonPackaged"): "Deny"})) == "denied"
+    assert su.windows_microphone(Reg({})) == "unknown"
+
+
+def serve_bytes(data: bytes, fail_after: int | None = None):
+    import httpx
+
+    class Broken(httpx.SyncByteStream):
+        def __init__(self, body: bytes) -> None:
+            self.body = body
+
+        def __iter__(self):
+            yield self.body
+            raise httpx.ReadError("connection dropped")
+
+    calls: dict[str, Any] = {"n": 0, "ranges": []}
+
+    def handler(request):
+        calls["n"] += 1
+        rng = request.headers.get("range")
+        calls["ranges"].append(rng)
+        start = int(rng.split("=")[1].split("-")[0]) if rng else 0
+        body = data[start:]
+        headers = {"content-length": str(len(body))}
+        if fail_after is not None and calls["n"] == 1:
+            return httpx.Response(206 if rng else 200, headers=headers, stream=Broken(body[:fail_after]))
+        return httpx.Response(206 if rng else 200, headers=headers, content=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+
+def test_download_resumes_and_checks_sha256(tmp_path, monkeypatch):
+    monkeypatch.setattr(su.time, "sleep", lambda s: None)
+    data = os.urandom(300_000)
+    m = su.ModelFile("x", "https://example.invalid/x.bin", "x.bin", hashlib.sha256(data).hexdigest(), len(data))
+    client, calls = serve_bytes(data, fail_after=100_000)
+    got, emit = events()
+    path = su.ensure_file(m, emit, tmp_path, client=client)
+    assert path.read_bytes() == data
+    assert calls["ranges"][0] is None and calls["ranges"][1] == "bytes=100000-"  # resumed from the part
+    assert ("model.x", "ok") in [(g[0], g[1]) for g in got]
+    # present and verified: no download
+    client2, calls2 = serve_bytes(data)
+    su.ensure_file(m, emit, tmp_path, client=client2)
+    assert calls2["n"] == 0
+    bad = su.ModelFile("y", "https://example.invalid/y.bin", "y.bin", "0" * 64)
+    client3, _ = serve_bytes(data)
+    with pytest.raises(su.SetupError):
+        su.ensure_file(bad, emit, tmp_path, client=client3)
+    assert not (tmp_path / "y.bin").exists() and not (tmp_path / "y.bin.part").exists()
+
+
+def test_download_gz_checked_before_and_after_gunzip(tmp_path):
+    raw = os.urandom(50_000)
+    gz = gzip.compress(raw)
+    m = su.ModelFile("g", "https://example.invalid/g.gz", "sub/g.tzf", hashlib.sha256(raw).hexdigest(),
+                     gz_sha256=hashlib.sha256(gz).hexdigest())
+    client, _ = serve_bytes(gz)
+    got, emit = events()
+    assert su.ensure_file(m, emit, tmp_path, client=client).read_bytes() == raw
+
+
+def test_no_download_reports_missing(tmp_path):
+    got, emit = events()
+    m = su.ModelFile("z", "https://example.invalid/z", "z.bin", "0" * 64)
+    with pytest.raises(su.SetupError):
+        su.ensure_file(m, emit, tmp_path, download=False)
+    assert got[-1][:2] == ("model.z", "missing")
+
+
+def test_llama_reuse_needs_the_same_model(monkeypatch, tmp_path):
+    from grounder_planner.engine import services
+
+    async def fake_get(url, timeout=3.0):
+        if url.endswith("/health"):
+            return 200, {"status": "ok"}
+        return 200, {"data": [{"id": "/x/gemma-4-E4B-it-Q4_K_M.gguf"}]}
+
+    monkeypatch.setattr(services, "http_get_json", fake_get)
+    cfg = SimpleNamespace(runtime=SimpleNamespace(ctx=1, gpu_layers=1, extra_args=[], slots=1))
+    got, emit = events()
+    svc = services.LlamaService(cfg, tmp_path / "gemma-4-E4B-it-Q4_K_M.gguf", emit, binary="/bin/false",
+                                reuse_url="http://127.0.0.1:8091")
+    assert asyncio.run(svc.start()) == "http://127.0.0.1:8091" and not svc.owned
+    asyncio.run(svc.stop())  # never stops a server it didn't start
+    other = services.LlamaService(cfg, tmp_path / "gemma-4-E2B-it-Q4_0.gguf", emit, binary="",
+                                  reuse_url="http://127.0.0.1:8091")
+    assert not asyncio.run(other.serves_model("http://127.0.0.1:8091"))

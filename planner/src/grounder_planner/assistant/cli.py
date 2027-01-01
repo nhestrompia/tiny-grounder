@@ -266,7 +266,9 @@ async def run_request(text: str, args: argparse.Namespace, client: Any = None) -
     from ..cli import run_session
     from ..config import load_config
 
-    cfg = load_config(args.config, {"planner.voice_strict": args.no_address_bar, "planner.voice_learn": not args.no_learn})
+    overrides = {"planner.voice_strict": args.no_address_bar, "planner.voice_learn": not args.no_learn,
+                 **(getattr(args, "config_overrides", None) or {})}  # the engine daemon: its own llama-server URL
+    cfg = load_config(args.config, overrides)
     if args.server_command:
         command, platform = args.server_command, args.platform
     else:
@@ -340,6 +342,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "recipes":
         return cmd_recipes(argv[1:])
+    if argv and argv[0] == "serve":
+        from ..engine.server import main as serve_main
+
+        return serve_main(argv[1:])
     args = build_parser().parse_args(argv)
     return run(args)
 

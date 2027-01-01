@@ -1,0 +1,58 @@
+# voice-v6-e2b: voice-v6-tinyasr with Gemma 4 E2B (Q4_0, ggml-org) in place of E4B: the engine daemon's model on
+# machines under 16 GB of RAM (grounder_planner/engine/setup.py). Rules, splitter, speech and server settings are
+# unchanged; only the model differs. Its Windows dev pass rate is in docs/voice-engine-protocol.md ("Low-RAM model").
+name = "voice-v6-e2b"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "ggml-org/gemma-4-E2B-it-GGUF"
+revision = "2a8538c2e2d4687953a86c422c7c623cfd022880"
+file = "gemma-4-E2B-it-Q4_0.gguf"
+quant = "Q4_0"
+sha256 = "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 32768
+gpu_layers = 99
+slots = 3
+# n-gram speculative decoding (no draft model): split wall median 719 -> 516 ms on the pilot sets, exactness unchanged
+extra_args = ["--spec-type", "ngram-map-k", "--spec-ngram-map-k-size-n", "4", "--spec-ngram-map-k-size-m", "16", "--spec-draft-n-max", "16"]
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+mode = "voice"
+voice_strict = false
+voice_learn = false  # benchmark integrity: learning is always off here
+voice_planner_fallback = false
+voice_splitter = "grammar"
+voice_speculate = true
+max_elements = 40
+
+[server]
+profile = "small"
+
+[speech]
+asr = "tinyasr"
+tinyasr_pack = "en-ru-uk"
+context_score = 1.3
+interrupt_score = 1.5
+pad_ms = 300
+beam = 4
+threads = 4
