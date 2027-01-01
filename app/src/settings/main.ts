@@ -1,5 +1,5 @@
 import { viewerSource } from "../lib/source.ts";
-import { accelFromEvent, accelLabel } from "../lib/accel.ts";
+import { accelCaps, accelFromEvent, accelLabel, shortcutConflict } from "../lib/accel.ts";
 import { invoke } from "../lib/tauri.ts";
 import type { AppSettings } from "../lib/tauri.ts";
 
@@ -30,19 +30,63 @@ let boot: Boot = { mock_engine: false, dev_target: null, local_confirmed: false,
 let confirming = false;
 let recording = false;
 let versionClicks = 0;
+/** Why the last shortcut was refused (a system shortcut, or the OS would not register it). */
+let hotkeyMsg = "";
 
-async function saveApp(patch: Partial<AppSettings>): Promise<void> {
-  app = await invoke<AppSettings>("set_app_settings", { settings: { ...app, ...patch } });
+async function saveApp(patch: Partial<AppSettings>): Promise<boolean> {
+  try {
+    app = await invoke<AppSettings>("set_app_settings", { settings: { ...app, ...patch } });
+    return true;
+  } catch (e) {
+    if ("hotkey" in patch) hotkeyMsg = String(e);
+    return false;
+  } finally {
+    renderApp();
+  }
+}
+
+function defaultHotkey(): string {
+  return sys.default_hotkey ?? (sys.os === "macos" ? "Alt+Space" : "Control+Alt+Space");
+}
+
+function setRecording(on: boolean): void {
+  if (recording === on) return;
+  recording = on;
+  if (on) hotkeyMsg = "";
+  // Release the live hotkey while recording so the keypress reaches this window.
+  void invoke("pause_hotkey", { paused: on });
+  renderApp();
+}
+
+async function tryHotkey(accel: string): Promise<void> {
+  const mac = sys.os === "macos";
+  const taken = shortcutConflict(accel, mac);
+  if (taken) {
+    hotkeyMsg = `${accelLabel(accel, mac)} is used by ${taken}. Try another.`;
+    renderApp();
+    return;
+  }
+  setRecording(false);
+  if (accel === app.hotkey) return;
+  if (await saveApp({ hotkey: accel })) hotkeyMsg = "";
   renderApp();
 }
 
 function renderApp(): void {
   const mac = sys.os === "macos";
   const hk = $("hotkey");
-  hk.textContent = recording ? "Press keys…" : accelLabel(app.hotkey, mac);
+  hk.innerHTML = "";
+  if (recording) hk.textContent = "Type a shortcut";
+  else for (const k of accelCaps(app.hotkey, mac)) hk.append(Object.assign(document.createElement("kbd"), { textContent: k }));
   hk.classList.toggle("recording", recording);
-  ($("position") as HTMLSelectElement).value = app.panel_position;
-  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="idle"]')) r.checked = r.value === app.idle_mode;
+  hk.setAttribute("aria-pressed", String(recording));
+  // While recording (or after a refused shortcut) the link backs out; otherwise it resets to the default.
+  const reset = $("hotkey-reset");
+  reset.textContent = recording ? "Cancel" : "Reset";
+  reset.hidden = !recording && app.hotkey === defaultHotkey();
+  $("hotkey-msg").textContent = hotkeyMsg;
+  $("hotkey-msg-row").hidden = !hotkeyMsg;
+  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) r.checked = r.value === (app.hotkey_mode ?? "toggle");
   ($("login") as HTMLInputElement).checked = app.launch_at_login;
   const dev = app.developer || boot.dev_target != null;
   $("dev").hidden = !dev;
@@ -69,15 +113,21 @@ function syncTarget(es: Record<string, unknown>): void {
         ? "Not switched yet: confirm below."
         : "The agent acts on this computer."
       : `The agent acts on the ${VM_NAMES[v]?.replace(" (developer)", "") ?? "VM"}, not on this computer.`;
+  if (confirming) {
+    ($("advanced") as HTMLDetailsElement).open = true;
+    requestAnimationFrame(() => $("local-confirm").scrollIntoView({ block: "nearest" }));
+  }
 }
 
 function renderEngine(): void {
   const s = src.get();
   const line = $("engine-line");
-  if (s.conn === "open" || s.conn === "mock")
-    line.textContent = `Engine ${s.engineVersion ?? ""} connected${s.conn === "mock" ? " (mock)" : ""}.`;
-  else if (s.conn === "incompatible") line.textContent = `This engine needs a newer app. ${s.connInfo ?? ""}`;
-  else line.textContent = s.conn === "closed" ? `Engine offline: ${s.connInfo ?? "starting"}. Retrying…` : "Connecting to the engine…";
+  const ok = s.conn === "open" || s.conn === "mock";
+  line.dataset.state = ok ? "ok" : s.conn === "connecting" ? "wait" : "bad";
+  if (ok) line.textContent = `Engine ${s.engineVersion ?? ""} connected${s.conn === "mock" ? " (mock)" : ""}`.replace("  ", " ");
+  else if (s.conn === "incompatible") line.textContent = "This engine needs a newer app";
+  else line.textContent = s.conn === "closed" ? "Engine offline, retrying" : "Connecting…";
+  line.title = s.connInfo ?? "";
 
   const es = s.engineSettings;
   const mic = $("mic") as HTMLSelectElement;
@@ -152,31 +202,33 @@ async function main(): Promise<void> {
   src.subscribe(renderEngine);
   src.send({ type: "settings", get: true });
 
-  $("hotkey-record").addEventListener("click", () => {
-    recording = !recording;
-    renderApp();
-    void invoke("pause_hotkey", { paused: recording });
+  $("hotkey").addEventListener("click", () => setRecording(!recording));
+  $("hotkey").addEventListener("blur", () => setRecording(false));
+  // Opening Advanced keeps it in view in the small window.
+  $("advanced").addEventListener("toggle", () => {
+    if (($("advanced") as HTMLDetailsElement).open) $("advanced").scrollIntoView({ block: "nearest" });
   });
+  // mousedown keeps the recorder from blurring first.
+  $("hotkey-reset").addEventListener("mousedown", (e) => e.preventDefault());
   $("hotkey-reset").addEventListener("click", () => {
-    recording = false;
-    void invoke("pause_hotkey", { paused: false });
-    void saveApp({ hotkey: sys.default_hotkey ?? (sys.os === "macos" ? "Alt+Space" : "Control+Alt+Space") });
+    if (recording) {
+      hotkeyMsg = "";
+      setRecording(false);
+    } else void tryHotkey(defaultHotkey());
   });
   window.addEventListener("keydown", (e) => {
     if (!recording) return;
     e.preventDefault();
-    if (e.key === "Escape") {
-      recording = false;
-      void invoke("pause_hotkey", { paused: false });
-      renderApp();
+    e.stopPropagation();
+    if (e.key === "Escape" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      setRecording(false);
       return;
     }
     const accel = accelFromEvent(e);
-    if (!accel) return;
-    recording = false;
-    void invoke("pause_hotkey", { paused: false });
-    void saveApp({ hotkey: accel });
+    if (accel) void tryHotkey(accel);
   });
+  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="mode"]'))
+    r.addEventListener("change", () => void saveApp({ hotkey_mode: r.value as AppSettings["hotkey_mode"] }));
 
   $("mic").addEventListener("change", (e) => {
     const v = (e.target as HTMLSelectElement).value;
@@ -221,11 +273,6 @@ async function main(): Promise<void> {
     ($("target") as HTMLSelectElement).value = String(src.get().engineSettings.target ?? boot.dev_target ?? "local");
     renderEngine();
   });
-  $("position").addEventListener("change", (e) =>
-    void saveApp({ panel_position: (e.target as HTMLSelectElement).value as AppSettings["panel_position"] }),
-  );
-  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="idle"]'))
-    r.addEventListener("change", () => void saveApp({ idle_mode: r.value as AppSettings["idle_mode"] }));
   $("login").addEventListener("change", (e) => void saveApp({ launch_at_login: (e.target as HTMLInputElement).checked }));
   // Hidden developer section: click the version five times.
   $("version").addEventListener("click", () => {

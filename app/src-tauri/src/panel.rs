@@ -5,19 +5,20 @@
 //! from screen capture so the agent never sees its own island.
 //! Windows: WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW (no Alt-Tab, no taskbar), shown without activation, excluded
 //! from capture.
+//! Placement: flush with the top of the screen, centred on the MacBook notch (see notch.rs).
 //! Both: a 40 ms cursor poll flips "ignore cursor events" on when the pointer leaves the island's rect, which
 //! the webview reports with `set_hit_rects`.
 
 use serde::Deserialize;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use crate::notch;
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "panel";
 /// Fixed window size; the island animates inside it.
-pub const WIDTH: f64 = 440.0;
-pub const HEIGHT: f64 = 360.0;
-const EDGE_MARGIN: f64 = 12.0;
+pub const WIDTH: f64 = 480.0;
+pub const HEIGHT: f64 = 240.0;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
 pub struct HitRect {
@@ -93,36 +94,57 @@ pub fn show<R: Runtime>(win: &WebviewWindow<R>) {
     }
 }
 
-/// Place the window on the monitor under the cursor (else the primary), at the chosen edge.
-pub fn position<R: Runtime>(win: &WebviewWindow<R>, where_: &str) {
+/// Where the island sits now; the webview draws the shape from it (`island_geometry`, `island-geometry`).
+#[derive(Default)]
+pub struct CurrentGeometry(pub Mutex<Option<notch::Geometry>>);
+
+/// Attach the window to the notch (macOS, else the top-centre of the menu bar) or to the top edge of the
+/// primary monitor (Windows). Returns the geometry when it changed.
+pub fn position<R: Runtime>(win: &WebviewWindow<R>) -> Option<notch::Geometry> {
     let app = win.app_handle();
-    let monitor = app
-        .cursor_position()
-        .ok()
-        .and_then(|c| app.monitor_from_point(c.x, c.y).ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(m) = monitor else { return };
-    let scale = m.scale_factor();
-    let area = m.work_area();
-    let (ax, ay) = (area.position.x as f64, area.position.y as f64);
-    let aw = area.size.width as f64;
-    let w = WIDTH * scale;
-    // The webview aligns the island to the same edge (data-align), so the pill hugs the chosen corner.
-    let x = match where_ {
-        "top-left" => ax + EDGE_MARGIN * scale,
-        "top-right" => ax + aw - w - EDGE_MARGIN * scale,
-        _ => ax + (aw - w) / 2.0,
-    };
     let _ = win.set_size(LogicalSize::new(WIDTH, HEIGHT));
-    let _ = win.set_position(PhysicalPosition::new(x.round() as i32, ay.round() as i32));
+    #[cfg(target_os = "macos")]
+    let mac = notch::current_mac();
+    #[cfg(not(target_os = "macos"))]
+    let mac: Option<notch::Geometry> = None;
+    let g = if let Some(g) = mac {
+        let (x, y) = notch::window_origin(&g, WIDTH);
+        // macOS logical coordinates are points, the same space NSScreen reports.
+        let _ = win.set_position(LogicalPosition::new(x, y));
+        g
+    } else {
+        let m = app.primary_monitor().ok().flatten()?;
+        let scale = m.scale_factor();
+        let (px, py) = (m.position().x as f64, m.position().y as f64);
+        let (sw, sh) = (m.size().width as f64 / scale, m.size().height as f64 / scale);
+        let g = notch::edge_geometry(px / scale, py / scale, sw, sh);
+        let (x, _) = notch::window_origin(&g, WIDTH);
+        let phys_x = px + (x - g.screen_x) * scale;
+        let _ = win.set_position(PhysicalPosition::new(phys_x.round() as i32, py.round() as i32));
+        g
+    };
+    let st = app.state::<CurrentGeometry>();
+    let mut cur = st.0.lock().ok()?;
+    if cur.as_ref() == Some(&g) {
+        return None;
+    }
+    *cur = Some(g);
+    Some(g)
 }
 
 /// Poll the cursor and make the window click-through outside the island. Runs for the app's lifetime.
 pub fn start_hit_test<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || {
         let mut ignoring = true;
+        let mut tick: u32 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(40));
+            tick = tick.wrapping_add(1);
+            // Every 2 s, follow display changes (NSScreen is main-thread only).
+            if tick % 50 == 0 {
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || crate::reposition_panel(&a));
+            }
             let Some(win) = app.get_webview_window(LABEL) else { continue };
             let inside = (|| {
                 let cur = app.cursor_position().ok()?;

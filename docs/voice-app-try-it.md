@@ -1,6 +1,7 @@
 # Try Grounder Voice on your Mac (developer build)
 
-This is the real app: the menu-bar icon, the island at the top of the screen, the hotkey, Settings and First-run.
+This is the real app: the menu-bar icon, the island that grows out of the MacBook notch, the shortcut, Settings and
+First-run.
 The engine (speech, the planner model, tiny-grounder) is bundled inside it and runs locally.
 
 **The developer build drives the Windows VM, not this Mac.** You talk to your Mac and watch the agent act in the
@@ -54,32 +55,36 @@ open -a "Grounder Voice"
 ```
 
 - The **menu-bar icon** (a small pill with a dot) appears. The app has no Dock icon.
-- The **island**, a small pill at the top center of the screen, shows the engine starting. The engine takes 5–15 s
-  the first time: it checks the model, starts the model server and connects to the VM.
-- **First-run** opens:
-  - **Microphone** is the one permission you need. macOS asks the first time you listen. Allow it for
-    "Grounder Voice".
-  - **Accessibility** and **Screen Recording** are only needed for "This computer". On the VM target, skip them.
-  - The **Models** and **Computer connection** rows turn green once the engine is ready. Then click
-    **Continue** (or **Continue anyway**). **Later** brings First-run back at the next start.
+- The **island** is invisible at rest. On a MacBook with a notch it is a black shape exactly the size of the
+  notch. On a screen without a notch it hides until you use it, then hangs from the top centre of the menu bar.
+  The engine takes 5–15 s to start the first time: it checks the model, starts the model server and connects to
+  the VM. If you press the shortcut before it is ready, the island says so.
+- **First-run** opens, one step per screen:
+  1. **Allow access.** **Microphone** is the one permission you need; macOS asks the first time you listen.
+     **Accessibility** and **Screen Recording** are only needed for "This computer". On the VM target, skip them.
+  2. **Getting the models.** One progress bar, with a row per model. It reads "Models ready" once they are on
+     this Mac.
+  3. **Try it.** Shows your shortcut. Press it and say something; the window shows "Heard: …".
+  Click **Done**. **Later** brings First-run back at the next start.
 
 ## Use it
 
 | Do | What happens |
 |---|---|
-| Tap **⌥Space** | Hands-free listening starts: the pill shows a waveform. Tap again to stop listening. |
-| Say a request | Your words appear live. Then the island opens: the plan, the running step, and "· Windows VM" while it acts. |
-| Hold **⌥Space**, talk, let go | Push to talk: the turn ends when you let go. |
-| **Esc Esc** (twice within 1 s) | Stops the running request. The island says "Stopped". |
-| Click an option on the island | Answers a question (e.g. "Which folder?"). |
+| Press **⌥Space** | Listening starts at once. The black widens beside the notch: a small waveform on the left, an orange dot (mic on) on the right. Press again to stop. |
+| Say a request, in your own words | The shape drops into a small black card: your words, then the current step ("· on the Windows VM") and a thin progress line. A square Stop button sits on the right. |
+| **Esc Esc** (twice within 1 s) | Stops the running request. |
+| Click a pill on the island | Answers a question (e.g. "Which folder?"). |
 | While it acts, say "stop", "wait", "actually …" or "and also …" | Interrupts or changes the running request. |
 
-- The result stays for about 4 s, then the island folds back to the pill.
-- The island never takes focus from the app you are in, and clicks pass through it except on the pill itself.
+- The result shows as one line for about 3 s (a green dot means verified), then the island draws back into the
+  notch. Errors show a red dot with Retry and Dismiss.
+- Prefer push to talk? Settings → When pressed → **Hold to talk**. Then hold ⌥Space while you talk and let go.
+- The island never takes focus from the app you are in, and clicks pass through it except on the black shape.
 - Watch the Windows VM's UTM window to see the actions.
 
 **Spoken replies are off** in this build: answers show as text in the island. Without headphones, the microphone
-would hear the reply; echo cancellation is being built (`t3/voice-aec`). You can turn them on in Settings → Voice
+would hear the reply; echo cancellation is being built (`t3/voice-aec`). You can turn them on in Settings → Spoken
 replies if you wear headphones.
 
 ### What to try (Windows VM)
@@ -90,12 +95,16 @@ replies if you wear headphones.
 - "Open the calculator." Then, while it opens, say "actually, open Notepad".
 - "Open Settings and turn on dark mode." Then press Esc Esc halfway through.
 - Something vague, like "open my notes", to get a question with options.
-- Settings (menu-bar icon → Settings…): change the hotkey (Change, then press a new combination), the position
-  (top left, center or right), or "When idle: Hidden" to hide the pill between requests.
+- Settings (menu-bar icon → Settings…), a small window:
+  - **Shortcut:** click the keys, then press a new combination. System shortcuts (⌘Space, ⌃Space, screenshots,
+    …) are refused with the reason. **Reset** goes back to ⌥Space.
+  - **When pressed:** Toggle or Hold to talk.
+  - **Microphone**, **Spoken replies**, **Start at login**.
+  - **Advanced** (collapsed): which computer the agent controls.
 
 ## Let it drive this Mac (only if you mean it)
 
-Settings → Computer → Control → **This computer**. Nothing switches yet. A warning box explains that the agent will
+Settings → **Advanced** → Controls → **This computer**. Nothing switches yet. A warning box explains that the agent will
 open apps, click and type on this Mac. Click **Use this computer** to confirm, or **Cancel**.
 
 Confirming restarts the engine without `--no-local`, so it can drive this Mac. You then also need:
@@ -128,7 +137,7 @@ The engine also exits by itself when the app is gone (`--parent-pid`).
 | Engine: startup, model server, VM connection, requests | `~/Library/Application Support/GrounderVoice/logs/engine.log` |
 | Request traces and learned recipes | `~/Library/Application Support/GrounderVoice/session/` |
 | Engine settings (target, mic, voice replies) | `~/Library/Application Support/GrounderVoice/preferences.json` |
-| App settings (hotkey, island, the "This computer" confirmation) | `~/Library/Application Support/dev.tinygrounder.voice/app-settings.json` |
+| App settings (shortcut, toggle or hold, the "This computer" confirmation) | `~/Library/Application Support/dev.tinygrounder.voice/app-settings.json` |
 | App messages (hotkey, panel, engine start) | run it from a terminal: `"/Applications/Grounder Voice.app/Contents/MacOS/grounder-voice-app"` |
 
 ```sh
@@ -137,14 +146,14 @@ tail -f ~/Library/Application\ Support/GrounderVoice/logs/engine.log
 
 ## If something is off
 
-- **The island says the engine is offline, or shows an error.** Look at the end of `engine.log`. After 3 crashes
+- **The island says the engine isn't running, or shows an error.** Look at the end of `engine.log`. After 3 crashes
   the app stops restarting the engine; quit and start the app again.
 - **"Computer connection" fails, or the request hangs at the start.** Check that the Windows VM is running and that
   no benchmark holds it (`cat /tmp/tg-winvm.lock`).
 - **Nothing happens when you talk.** Check System Settings → Privacy & Security → Microphone → Grounder Voice, and
   the input device in Settings → Microphone.
 - **The hotkey does nothing.** Another app may own ⌥Space (Raycast, Alfred, Spotlight settings). Set another one in
-  Settings.
+  Settings → Shortcut.
 - **Test the UI without the engine:** `open -a "Grounder Voice" --args --mock-engine` replays a recorded session.
 
 ## Uninstall
@@ -156,7 +165,7 @@ rm -rf ~/Library/Application\ Support/GrounderVoice          # engine state, log
 rm -rf ~/Library/Application\ Support/dev.tinygrounder.voice \
        ~/Library/Caches/dev.tinygrounder.voice \
        ~/Library/WebKit/dev.tinygrounder.voice \
-       ~/Library/LaunchAgents/"Grounder Voice.plist"          # the last one only exists if "Open at login" was on
+       ~/Library/LaunchAgents/"Grounder Voice.plist"          # the last one only exists if "Start at login" was on
 tccutil reset Microphone dev.tinygrounder.voice
 tccutil reset Accessibility dev.tinygrounder.voice
 tccutil reset ScreenCapture dev.tinygrounder.voice

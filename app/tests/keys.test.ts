@@ -1,41 +1,46 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DoubleEsc, HOLD_MS, HotkeyGesture } from "../src/lib/keys.ts";
+import { DoubleEsc, HotkeyGesture } from "../src/lib/keys.ts";
 import type { HotkeyAction } from "../src/lib/keys.ts";
-import { accelFromEvent, accelLabel } from "../src/lib/accel.ts";
+import { accelFromEvent, accelLabel, shortcutConflict } from "../src/lib/accel.ts";
 
-function fakeTimers() {
-  let fn: (() => void) | null = null;
-  return {
-    set: (f: () => void, _ms: number) => {
-      fn = f;
-      return 1 as unknown as ReturnType<typeof setTimeout>;
-    },
-    clear: () => {
-      fn = null;
-    },
-    fire: () => fn?.(),
-  };
-}
-
-test("tap toggles, hold is push-to-talk, key repeat is ignored", () => {
+test("toggle mode acts on key-down; key repeat and stray releases are ignored", () => {
   const out: HotkeyAction[] = [];
-  const t = fakeTimers();
-  const g = new HotkeyGesture((a) => out.push(a), t.set, t.clear);
-  g.pressed(0);
-  g.released(100);
+  const g = new HotkeyGesture((a) => out.push(a), () => "toggle");
+  g.pressed();
+  assert.deepEqual(out, [{ kind: "toggle" }], "no wait for the release");
+  g.pressed(); // OS key repeat
+  g.released();
+  g.released(); // stray
   assert.deepEqual(out, [{ kind: "toggle" }]);
-  out.length = 0;
-  g.pressed(0);
-  g.pressed(50); // OS key repeat
-  t.fire(); // HOLD_MS passed
-  g.released(HOLD_MS + 500);
+});
+
+test("hold mode is push-to-talk, and the mode can change between presses", () => {
+  const out: HotkeyAction[] = [];
+  let mode: "toggle" | "hold" = "hold";
+  const g = new HotkeyGesture((a) => out.push(a), () => mode);
+  g.pressed();
+  g.pressed();
+  g.released();
   assert.deepEqual(out, [
     { kind: "ptt", down: true },
     { kind: "ptt", down: false },
   ]);
-  g.released(999); // stray release
-  assert.equal(out.length, 2);
+  mode = "toggle";
+  g.pressed();
+  g.released();
+  assert.deepEqual(out.at(-1), { kind: "toggle" });
+});
+
+test("system shortcuts are refused, free ones pass", () => {
+  assert.equal(shortcutConflict("Super+Space", true), "Spotlight");
+  assert.equal(shortcutConflict("Control+Space", true), "Input source switching");
+  assert.equal(shortcutConflict("Shift+Super+4", true), "Screenshot");
+  assert.equal(shortcutConflict("Super+Shift+4", true), "Screenshot", "modifier order does not matter");
+  assert.equal(shortcutConflict("Alt+Space", true), null, "the macOS default is free");
+  assert.equal(shortcutConflict("Alt+Space", false), "the window menu");
+  assert.equal(shortcutConflict("Alt+Control+Space", false), null, "the Windows default is free");
+  assert.equal(shortcutConflict("Control+Shift+Escape", false), "Task Manager");
 });
 
 test("Esc Esc within 1 s stops; slower presses do not", () => {

@@ -26,8 +26,8 @@ export async function emitTo(target: string, event: string, payload: unknown): P
 
 export interface AppSettings {
   hotkey: string;
-  idle_mode: "hidden" | "pill";
-  panel_position: "top-center" | "top-left" | "top-right";
+  /** Press to toggle listening, or hold to talk. */
+  hotkey_mode: "toggle" | "hold";
   launch_at_login: boolean;
   first_run_done: boolean;
   developer: boolean;
@@ -42,8 +42,7 @@ export const DEFAULT_HOTKEY = /Win/i.test(typeof navigator !== "undefined" ? nav
 function loadBrowserSettings(): AppSettings {
   const base: AppSettings = {
     hotkey: DEFAULT_HOTKEY,
-    idle_mode: "pill",
-    panel_position: "top-center",
+    hotkey_mode: "toggle",
     launch_at_login: false,
     first_run_done: false,
     developer: false,

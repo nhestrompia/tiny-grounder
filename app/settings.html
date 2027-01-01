@@ -3,91 +3,73 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Grounder Voice settings</title>
+    <title>Grounder Voice Settings</title>
     <link rel="stylesheet" href="/src/tokens.css" />
     <link rel="stylesheet" href="/src/app.css" />
   </head>
-  <body>
+  <body class="sheet">
     <main>
-      <h1>Settings</h1>
-      <p class="lead" id="engine-line">Connecting to the engine…</p>
-
-      <h2>Listening</h2>
       <div class="group">
         <div class="row">
-          <div class="name">Hotkey<small>Tap to start or stop listening. Hold to talk. Esc Esc stops a task.</small></div>
-          <span class="kbd" id="hotkey"></span>
-          <button id="hotkey-record">Change</button>
-          <button id="hotkey-reset" title="Back to the default">Reset</button>
+          <div class="name" id="shortcut-label">Shortcut</div>
+          <button type="button" class="recorder" id="hotkey" aria-labelledby="shortcut-label hotkey" aria-describedby="hotkey-msg"></button>
+          <button type="button" class="link" id="hotkey-reset" hidden>Reset</button>
         </div>
+        <div class="row sub" id="hotkey-msg-row" hidden>
+          <span class="msg" id="hotkey-msg" role="alert"></span>
+        </div>
+        <div class="row">
+          <div class="name" id="mode-label">When pressed</div>
+          <div class="seg" role="radiogroup" aria-labelledby="mode-label">
+            <label><input type="radio" name="mode" value="toggle" />Toggle</label>
+            <label><input type="radio" name="mode" value="hold" />Hold to talk</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="group">
         <div class="row">
           <label class="name" for="mic">Microphone</label>
           <select id="mic"></select>
         </div>
         <div class="row">
-          <label class="name" for="voice">Voice replies<small>Speak short answers and questions aloud. Off by default for now: without headphones the microphone hears the reply (echo cancellation is coming). Answers always show in the island.</small></label>
+          <label class="name" for="voice">Spoken replies<small>Off for now: without headphones the mic hears the reply.</small></label>
           <input type="checkbox" class="switch" id="voice" />
         </div>
-      </div>
-
-      <h2>Island</h2>
-      <div class="group">
         <div class="row">
-          <label class="name" for="position">Position</label>
-          <select id="position">
-            <option value="top-center">Top center</option>
-            <option value="top-left">Top left</option>
-            <option value="top-right">Top right</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="name">When idle</div>
-          <div class="seg" role="radiogroup" aria-label="When idle">
-            <label><input type="radio" name="idle" value="pill" />Small pill</label>
-            <label><input type="radio" name="idle" value="hidden" />Hidden</label>
-          </div>
-        </div>
-      </div>
-
-      <h2>Computer</h2>
-      <div class="group">
-        <div class="row">
-          <div class="name">Control<small id="target-note">The agent acts on this computer.</small></div>
-          <select id="target">
-            <option value="local">This computer</option>
-          </select>
-        </div>
-        <div class="row">
-          <label class="name" for="login">Open at login</label>
+          <label class="name" for="login">Start at login</label>
           <input type="checkbox" class="switch" id="login" />
         </div>
       </div>
-      <div class="warn" id="local-confirm" role="alertdialog" aria-labelledby="local-confirm-title" hidden>
-        <strong id="local-confirm-title">This lets the agent control this computer.</strong>
-        <span id="local-confirm-body">It will open apps, click and type on this computer, with your mouse and keyboard, while a request runs.
-          Press Esc twice to stop it at any time.</span>
-        <div class="actions">
-          <button class="primary" id="local-yes">Use this computer</button>
-          <button id="local-no">Cancel</button>
-        </div>
-      </div>
 
-      <section id="dev" hidden>
-        <h2>Developer</h2>
+      <details id="advanced">
+        <summary>Advanced</summary>
         <div class="group">
           <div class="row">
-            <div class="name">VM targets<small>Mac VM and Windows VM now show under Computer → Control. The engine needs the VM set up.</small></div>
+            <label class="name" for="target">Controls<small id="target-note">This computer.</small></label>
+            <select id="target">
+              <option value="local">This computer</option>
+            </select>
           </div>
-          <div class="row">
+          <div class="row" id="dev" hidden>
             <div class="name">First-run window</div>
-            <button id="open-setup">Open</button>
+            <button type="button" id="open-setup">Open</button>
           </div>
         </div>
-      </section>
+        <div class="warn" id="local-confirm" role="alertdialog" aria-labelledby="local-confirm-title" aria-describedby="local-confirm-body" hidden>
+          <strong id="local-confirm-title">This lets the agent control this computer.</strong>
+          <span id="local-confirm-body">It opens apps, clicks and types with your mouse and keyboard while a request runs. Press Esc twice to stop it.</span>
+          <div class="actions">
+            <button type="button" id="local-no">Cancel</button>
+            <button type="button" class="primary" id="local-yes">Use this computer</button>
+          </div>
+        </div>
+      </details>
 
       <footer>
-        <span id="version" title="">Grounder Voice</span>
+        <span class="conn" id="engine-line">Connecting…</span>
         <span class="spacer"></span>
+        <span id="version"></span>
       </footer>
     </main>
     <script type="module" src="/src/settings/main.ts"></script>

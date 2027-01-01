@@ -1,49 +1,43 @@
-// Hotkey gestures. Tap toggles the hands-free session; hold is push-to-talk. Esc twice within 1 s stops the task.
+// Hotkey gestures. Press to toggle the hands-free session, or hold to talk (the user picks in Settings). Esc
+// twice within 1 s stops the task.
 
-export const HOLD_MS = 350;
 export const ESC_WINDOW_MS = 1000;
 
+export type HotkeyMode = "toggle" | "hold";
 export type HotkeyAction = { kind: "toggle" } | { kind: "ptt"; down: boolean };
 
-type Timer = ReturnType<typeof setTimeout>;
-
+/**
+ * Turns raw hotkey presses into actions. Toggle acts on key-down (no waiting for the release), hold maps down
+ * and up to push-to-talk. OS key repeat and stray releases are ignored.
+ */
 export class HotkeyGesture {
-  private downAt: number | null = null;
-  private holdTimer: Timer | null = null;
+  private down = false;
   private holding = false;
   private readonly emit: (a: HotkeyAction) => void;
-  private readonly setTimer: (fn: () => void, ms: number) => Timer;
-  private readonly clearTimer: (t: Timer) => void;
+  private readonly mode: () => HotkeyMode;
 
-  constructor(
-    emit: (a: HotkeyAction) => void,
-    setTimer: (fn: () => void, ms: number) => Timer = setTimeout,
-    clearTimer: (t: Timer) => void = clearTimeout,
-  ) {
+  constructor(emit: (a: HotkeyAction) => void, mode: () => HotkeyMode) {
     this.emit = emit;
-    this.setTimer = setTimer;
-    this.clearTimer = clearTimer;
+    this.mode = mode;
   }
 
-  pressed(now: number): void {
-    if (this.downAt !== null) return; // key repeat
-    this.downAt = now;
-    this.holdTimer = this.setTimer(() => {
+  pressed(): void {
+    if (this.down) return; // key repeat
+    this.down = true;
+    if (this.mode() === "hold") {
       this.holding = true;
       this.emit({ kind: "ptt", down: true });
-    }, HOLD_MS);
+    } else {
+      this.emit({ kind: "toggle" });
+    }
   }
 
-  released(_now: number): void {
-    if (this.downAt === null) return;
-    if (this.holdTimer) this.clearTimer(this.holdTimer);
-    this.holdTimer = null;
-    this.downAt = null;
+  released(): void {
+    if (!this.down) return;
+    this.down = false;
     if (this.holding) {
       this.holding = false;
       this.emit({ kind: "ptt", down: false });
-    } else {
-      this.emit({ kind: "toggle" });
     }
   }
 }

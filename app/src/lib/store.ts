@@ -44,7 +44,7 @@ export interface IslandState {
 }
 
 export const LEVEL_SAMPLES = 48;
-export const RESULT_MS = 4000;
+export const RESULT_MS = 3000;
 export const ERROR_MS = 6000;
 
 export function initialState(): IslandState {
@@ -143,16 +143,19 @@ export function expire(s: IslandState, now: number): IslandState {
   return next;
 }
 
-export type IslandMode = "hidden" | "pill" | "expanded";
+/**
+ * What the island shows. `idle`: nothing (on a notched Mac it is exactly the notch). `listen`: widened beside the
+ * notch, waveform and mic dot. `card`: dropped into a compact card (live words, the current step, a question,
+ * the result, an error).
+ */
+export type IslandMode = "idle" | "listen" | "card";
 
-/** What the island shows. `idleMode` is the user setting for the quiet state. */
-export function islandMode(s: IslandState, idleMode: "hidden" | "pill"): IslandMode {
-  if (s.error || s.result || s.ask) return "expanded";
-  if (s.phase === "thinking" || s.phase === "acting" || s.phase === "asking" || s.phase === "speaking") return "expanded";
-  if (s.phase === "hearing" || s.partial) return "expanded";
-  if (s.phase === "listening") return "pill";
-  if (s.conn !== "open" && s.conn !== "mock") return idleMode === "hidden" ? "hidden" : "pill";
-  return idleMode === "hidden" ? "hidden" : "pill";
+export function islandMode(s: IslandState): IslandMode {
+  if (s.error || s.result || s.ask) return "card";
+  if (s.phase === "thinking" || s.phase === "acting" || s.phase === "asking" || s.phase === "speaking") return "card";
+  if (s.partial) return "card";
+  if (s.phase === "listening" || s.phase === "hearing") return "listen";
+  return "idle";
 }
 
 /** The task is active: Esc Esc and Stop apply. */

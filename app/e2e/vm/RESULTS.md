@@ -5,6 +5,23 @@ so the island shows up in VM screenshots. GUI input went only through tiny-groun
 (`tools/vm_mcp`, which holds the per-VM lock). The ssh shell was used only to copy, install, launch, read
 window state and clean up. Screenshots stay local (`out/`, gitignored).
 
+## Redesign (notch island): macOS 26.6.2 VM, developer .app (win-vm default), mock engine
+
+The VM's screen has no notch, so this checks the no-notch path: the black shape hangs from the top centre of the
+menu bar. Installed in `~/gv-test/Grounder Voice.app`, launched with `--mock-engine`, removed afterwards with its
+data dirs (the check confirmed nothing left and no process running). No models ran in the VM.
+
+| Check | Result |
+|---|---|
+| Island window 480x240 at y = 0 (over the menu bar), centred on the 1354 pt screen, window level 25 | pass |
+| First-run opens on first launch; its permissions step is reachable through Accessibility | pass |
+| First-run's Open Settings (Accessibility) opens System Settings → Accessibility | pass |
+| Later closes First-run | pass |
+| ⌥Space with TextEdit in front: the shape drops into the card (transcript, question, pills); TextEdit stays frontmost | pass |
+| Esc Esc during the task stops it | pass |
+| Pressing an option on the island leaves TextEdit in front | not testable (as before): tiny-grounder's AX press activates the target window first |
+| Notched screen (real MacBook notch) | not testable in a VM; covered by the notch-inset unit tests (`src-tauri/src/notch.rs`) and the headless screenshots |
+
 ## macOS 26.6.2 VM (8 GB, Apple silicon): unsigned .app from commit cf4bf8dc
 
 Installed in `~/gv-test/Grounder Voice.app`; removed afterwards, along with its data dirs.

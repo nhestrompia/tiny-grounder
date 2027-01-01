@@ -8,17 +8,22 @@
     <link rel="stylesheet" href="/src/panel/panel.css" />
   </head>
   <body>
-    <div id="island" class="island" data-mode="hidden" role="status" aria-live="polite">
-      <div class="bar">
-        <span class="dot" aria-hidden="true"></span>
-        <span class="label"></span>
-        <span class="wave" aria-hidden="true"></span>
-        <button class="stop" type="button" title="Stop (Esc Esc)">Stop</button>
+    <div id="island" class="island" data-mode="idle" data-kind="notch">
+      <div class="face">
+      <div class="top">
+        <div class="wing left">
+          <span class="wave" aria-hidden="true"></span>
+        </div>
+        <div class="gap" aria-hidden="true"></div>
+        <div class="wing right">
+          <span class="glyph" aria-hidden="true"></span>
+          <button class="stop" type="button" aria-label="Stop" title="Stop (Esc Esc)"><i aria-hidden="true"></i></button>
+        </div>
       </div>
-      <div class="body">
-        <div class="body-inner"></div>
+      <div class="body"><div class="body-inner"></div></div>
       </div>
     </div>
+    <div id="live" class="sr" role="status" aria-live="polite"></div>
     <script type="module" src="/src/panel/main.ts"></script>
   </body>
 </html>

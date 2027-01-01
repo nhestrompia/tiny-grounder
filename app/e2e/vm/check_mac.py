@@ -91,10 +91,15 @@ async def step_install(zip_path: str) -> None:
         time.sleep(6)
         ws = windows()
         print(json.dumps(ws, indent=1))
-        island = next((w for w in ws if w.get("name") == "Grounder island" or (w["bounds"]["Width"] == 440 and w["bounds"]["Height"] == 360)), None)
+        island = next((w for w in ws if w.get("name") == "Grounder island" or (w["bounds"]["Width"] == 480 and w["bounds"]["Height"] == 240)), None)
         rep.check("island window on screen", island is not None, json.dumps(island))
         if island:
             rep.check("island at status-window level (25), above normal windows", island["layer"] == 25, f"layer {island['layer']}")
+            # No notch in the VM: the shape hangs from the top-centre of the menu bar.
+            sw = float(sh("mac", """osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.screens.objectAtIndex(0).frame.size.width'""").strip() or 0)
+            b = island["bounds"]
+            rep.check("island window flush with the top of the screen, over the menu bar", b["Y"] == 0, json.dumps(b))
+            rep.check("island window centred on the screen (no notch)", abs(b["X"] + b["Width"] / 2 - sw / 2) <= 1, f"screen {sw}, {json.dumps(b)}")
         setup_w = next((w for w in ws if w.get("name") == "Set up Grounder Voice"), None)
         rep.check("first-run window opens on first launch", setup_w is not None)
         print("front", front_app())
@@ -118,7 +123,7 @@ async def step_setup() -> None:
     async with grounder("mac", "t3/voice-app ui check") as g:
         r = await g.call("open", {"destination": {"window": "Grounder Voice::Set up Grounder Voice"}, "platform": "desktop"})
         surf, rev = surface_of(r)
-        btn = ref_of(r, "Open System Settings")
+        btn = ref_of(r, "Open Settings")
         rep.check("first-run window reachable through Accessibility", bool(btn), surf)
         if btn:
             await g.call("act", {"surface": surf, "revision": rev, "action": {"op": "select", "ref": btn}})

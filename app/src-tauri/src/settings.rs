@@ -13,10 +13,8 @@ pub const DEFAULT_HOTKEY: &str = "Control+Alt+Space";
 #[serde(default)]
 pub struct AppSettings {
     pub hotkey: String,
-    /// "hidden" or "pill"
-    pub idle_mode: String,
-    /// "top-center", "top-left" or "top-right"
-    pub panel_position: String,
+    /// "toggle" (press to start and stop listening) or "hold" (hold to talk).
+    pub hotkey_mode: String,
     pub launch_at_login: bool,
     pub first_run_done: bool,
     pub developer: bool,
@@ -28,8 +26,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             hotkey: DEFAULT_HOTKEY.into(),
-            idle_mode: "pill".into(),
-            panel_position: "top-center".into(),
+            hotkey_mode: "toggle".into(),
             launch_at_login: false,
             first_run_done: false,
             developer: std::env::var("GROUNDER_VOICE_DEV").map(|v| v == "1").unwrap_or(false),
@@ -42,11 +39,8 @@ impl AppSettings {
     /// Clamp unknown values back to defaults so a hand-edited file cannot break the UI.
     pub fn sanitized(mut self) -> Self {
         let d = AppSettings::default();
-        if !matches!(self.idle_mode.as_str(), "hidden" | "pill") {
-            self.idle_mode = d.idle_mode;
-        }
-        if !matches!(self.panel_position.as_str(), "top-center" | "top-left" | "top-right") {
-            self.panel_position = d.panel_position;
+        if !matches!(self.hotkey_mode.as_str(), "toggle" | "hold") {
+            self.hotkey_mode = d.hotkey_mode;
         }
         if self.hotkey.trim().is_empty() {
             self.hotkey = d.hotkey;
@@ -85,7 +79,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = settings_path(dir.path().to_path_buf());
         assert_eq!(AppSettings::load(&p), AppSettings::default());
-        let s = AppSettings { hotkey: "Control+Shift+K".into(), idle_mode: "hidden".into(), ..Default::default() };
+        let s = AppSettings { hotkey: "Control+Shift+K".into(), hotkey_mode: "hold".into(), ..Default::default() };
         s.save(&p).unwrap();
         assert_eq!(AppSettings::load(&p), s);
     }
@@ -94,10 +88,10 @@ mod tests {
     fn partial_and_bad_files() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("s.json");
-        std::fs::write(&p, r#"{"idle_mode":"sideways","panel_position":"top-left"}"#).unwrap();
+        // Older files carried idle_mode and panel_position; they are ignored.
+        std::fs::write(&p, r#"{"hotkey_mode":"sideways","idle_mode":"pill","panel_position":"top-left"}"#).unwrap();
         let s = AppSettings::load(&p);
-        assert_eq!(s.idle_mode, "pill");
-        assert_eq!(s.panel_position, "top-left");
+        assert_eq!(s.hotkey_mode, "toggle");
         assert_eq!(s.hotkey, DEFAULT_HOTKEY);
         std::fs::write(&p, "{not json").unwrap();
         assert_eq!(AppSettings::load(&p), AppSettings::default());

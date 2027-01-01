@@ -6,29 +6,41 @@
     <title>Set up Grounder Voice</title>
     <link rel="stylesheet" href="/src/tokens.css" />
     <link rel="stylesheet" href="/src/app.css" />
+    <link rel="stylesheet" href="/src/setup/setup.css" />
   </head>
-  <body>
+  <body class="setup">
     <main>
-      <h1>Set up Grounder Voice</h1>
-      <p class="lead">Everything runs on this computer. Nothing you say leaves it.</p>
-      <div id="ram" class="warn" hidden></div>
+      <section class="step" data-step="perms" aria-labelledby="perms-title">
+        <h1 id="perms-title">Allow access</h1>
+        <p class="lead" id="perms-lead">Everything runs on this computer. Nothing you say leaves it.</p>
+        <div class="group" id="perms"></div>
+      </section>
 
-      <h2>Permissions</h2>
-      <div class="group" id="perms"></div>
+      <section class="step" data-step="models" aria-labelledby="models-title" hidden>
+        <h1 id="models-title">Getting the models</h1>
+        <p class="lead" id="models-lead">A one-time download. You can keep using your computer.</p>
+        <div class="total">
+          <div class="progress" id="total-bar" role="progressbar" aria-labelledby="models-title" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+          <span class="status" id="total-pct"></span>
+        </div>
+        <div class="group" id="models"><div class="row"><div class="name">Waiting for the engine…</div></div></div>
+        <div id="ram" class="warn" hidden></div>
+      </section>
 
-      <h2>Models</h2>
-      <div class="group" id="models"><div class="row"><div class="name">Waiting for the engine…</div></div></div>
-
-      <div id="other-wrap" hidden>
-        <h2>Other checks</h2>
-        <div class="group" id="other"></div>
-      </div>
+      <section class="step" data-step="shortcut" aria-labelledby="shortcut-title" hidden>
+        <h1 id="shortcut-title">Try it</h1>
+        <p class="lead" id="shortcut-lead"></p>
+        <div class="hero" id="hero"></div>
+        <p class="tried" id="tried" aria-live="polite"></p>
+        <p class="note">Talk normally. Press Esc twice to stop a task. <button type="button" class="link" id="change">Change shortcut…</button></p>
+      </section>
 
       <footer>
-        <span id="hint"></span>
+        <span class="dots" id="dots" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="spacer"></span>
-        <button id="later">Later</button>
-        <button id="continue" class="primary">Continue</button>
+        <button type="button" id="back">Back</button>
+        <button type="button" id="later">Later</button>
+        <button type="button" id="next" class="primary">Continue</button>
       </footer>
     </main>
     <script type="module" src="/src/setup/main.ts"></script>

@@ -33,7 +33,12 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-const WINDOW = { width: 440, height: 360 }; // the native panel window size (panel.rs)
+// Stand-in screens: the island is centred on the (fake) notch or the top edge. Sizes are points.
+const SCREENS = {
+  notch: { viewport: { width: 1512, height: 240 }, q: "geo=notch&nw=185&nh=32" }, // 14-inch MacBook Pro
+  menubar: { viewport: { width: 1440, height: 240 }, q: "geo=menubar&bar=24" }, // a Mac without a notch (the VM)
+  edge: { viewport: { width: 1920, height: 220 }, q: "geo=edge" }, // Windows
+};
 const results = [];
 let failures = 0;
 
@@ -47,7 +52,7 @@ async function check(name, fn) {
   }
 }
 
-async function newPage(browser, { scheme = "light", motion = "no-preference", viewport = WINDOW } = {}) {
+async function newPage(browser, { scheme = "light", motion = "no-preference", viewport = SCREENS.notch.viewport } = {}) {
   const ctx = await browser.newContext({ viewport, colorScheme: scheme, reducedMotion: motion, deviceScaleFactor: 2 });
   await ctx.route("**/*", (route) => {
     const u = route.request().url();
@@ -62,74 +67,112 @@ async function newPage(browser, { scheme = "light", motion = "no-preference", vi
 
 const ISLAND_STATES = [
   // name, seek, expected mode, a text that must be visible
-  ["idle", "boot:idle", "pill", null],
-  ["collapsed", "task:collapsed", "pill", null],
-  ["hearing", "task:hearing", "expanded", "make a note that says buy"],
-  ["acting", "task:acting", "expanded", "New note"],
-  ["ask", "task:ask", "expanded", "Which folder should the note go in?"],
-  ["done", "task:done", "expanded", "Made a note in Groceries"],
-  ["error", "error:error", "expanded", "I couldn’t find Wi-Fi here."],
+  ["idle", "boot:idle", "idle", null],
+  ["listen", "task:collapsed", "listen", null],
+  ["hearing", "task:hearing", "card", "make a note that says buy"],
+  ["acting", "task:acting", "card", "New note"],
+  ["ask", "task:ask", "card", "Which folder should the note go in?"],
+  ["done", "task:done", "card", "Made a note in Groceries"],
+  ["error", "error:error", "card", "I couldn’t find Wi-Fi here."],
 ];
 
-async function islandShot(browser, engineName, scheme, motion, [name, seek, mode, text]) {
-  const { ctx, page, errors } = await newPage(browser, { scheme, motion });
-  await page.goto(`${origin}/panel.html?mock=1&seek=${seek}`);
+async function islandShot(browser, engineName, scheme, motion, screen, [name, seek, mode, text]) {
+  const { viewport, q } = SCREENS[screen];
+  const { ctx, page, errors } = await newPage(browser, { scheme, motion, viewport });
+  await page.goto(`${origin}/panel.html?mock=1&seek=${seek}&${q}`);
   const island = page.locator("#island");
   await page.waitForFunction((m) => document.getElementById("island")?.dataset.mode === m, mode);
   if (text) await island.getByText(text).first().waitFor({ state: "visible" });
-  await page.waitForTimeout(motion === "reduce" ? 150 : 650); // let the morph settle
-  const tag = `${engineName}-${scheme}${motion === "reduce" ? "-reduced" : ""}`;
-  await page.screenshot({ path: join(shots, `island-${name}-${tag}.png`) });
+  await page.waitForTimeout(motion === "reduce" ? 200 : 900); // let the spring settle
+  const tag = `${screen}-${engineName}-${scheme}${motion === "reduce" ? "-reduced" : ""}`;
+  const cx = viewport.width / 2;
+  await page.screenshot({ path: join(shots, `island-${name}-${tag}.png`), clip: { x: cx - 280, y: 0, width: 560, height: 200 } });
   const box = await island.boundingBox();
-  assert.ok(box && box.width > 100 && box.y >= 0 && box.y < 20, `island placed at the top: ${JSON.stringify(box)}`);
-  if (mode === "expanded") assert.ok(box.width > 300, "expanded width");
-  else assert.ok(box.width < 200, "pill width");
+  const opacity = await island.evaluate((el) => getComputedStyle(el).opacity);
+  assert.ok(box && Math.abs(box.y) < 0.5, `attached to the top edge: ${JSON.stringify(box)}`);
+  assert.ok(Math.abs(box.x + box.width / 2 - cx) < 1, `centred: ${JSON.stringify(box)}`);
+  if (screen === "notch" && mode === "idle") {
+    const notch = await page.locator(".fake-notch").boundingBox();
+    assert.deepEqual([box.x, box.width, box.height].map(Math.round), [notch.x, notch.width, notch.height].map(Math.round), "idle is exactly the notch");
+    assert.equal(opacity, "1");
+  }
+  if (screen !== "notch" && mode === "idle") assert.equal(opacity, "0", "no notch: nothing shows at rest");
+  if (mode === "listen") assert.equal(Math.round(box.width), screen === "notch" ? 185 + 116 : 156, "listening width");
+  if (mode === "card") assert.equal(Math.round(box.width), 380, "card width");
+  if (mode !== "idle") {
+    const rects = await page.evaluate(() => (window.__invokes || []).filter((c) => c.cmd === "set_hit_rects").at(-1)?.args.rects);
+    assert.equal(rects?.length, 1, "the shape takes clicks");
+    assert.equal(Math.round(rects[0].w), Math.round(box.width), "hit rect follows the shape");
+  }
   assert.deepEqual(errors, [], "no page errors");
   await ctx.close();
 }
 
 const browsers = { webkit: await webkit.launch(), chromium: await chromium.launch() };
 
-// 1) Every island state, both engines, light and dark.
-for (const [engineName, browser] of Object.entries(browsers)) {
+// 1) Every island state: WebKit (macOS) on a notched and a non-notched screen, Chromium (WebView2) on the
+//    Windows top edge, light and dark.
+const MATRIX = [
+  ["webkit", "notch"],
+  ["webkit", "menubar"],
+  ["chromium", "edge"],
+];
+for (const [engineName, screen] of MATRIX) {
   for (const scheme of ["light", "dark"]) {
     for (const st of ISLAND_STATES) {
-      await check(`${engineName} ${scheme} island ${st[0]}`, () => islandShot(browser, engineName, scheme, "no-preference", st));
+      await check(`${engineName} ${screen} ${scheme} island ${st[0]}`, () =>
+        islandShot(browsers[engineName], engineName, scheme, "no-preference", screen, st),
+      );
     }
   }
 }
 
-// 2) Reduced motion: no morph transition, no looping animations; states still render.
-await check("webkit reduced motion disables the morph and loops", async () => {
-  for (const st of ISLAND_STATES.filter((s) => ["acting", "ask", "done"].includes(s[0])))
-    await islandShot(browsers.webkit, "webkit", "light", "reduce", st);
+// 2) Reduced motion: the shape changes in place (no spring travel), no looping animations.
+await check("webkit reduced motion: no travel, no loops", async () => {
+  for (const st of ISLAND_STATES.filter((s) => ["listen", "acting", "done"].includes(s[0])))
+    await islandShot(browsers.webkit, "webkit", "light", "reduce", "notch", st);
   const { ctx, page } = await newPage(browsers.webkit, { motion: "reduce" });
-  await page.goto(`${origin}/panel.html?mock=1&seek=task:acting`);
-  await page.waitForFunction(() => document.getElementById("island")?.dataset.mode === "expanded");
-  const t = await page.evaluate(() => {
-    const cs = getComputedStyle(document.getElementById("island"));
-    const dot = getComputedStyle(document.querySelector(".dot"));
-    return { dur: cs.transitionDuration, anim: dot.animationName };
-  });
-  assert.ok(t.dur.split(",").some((d) => d.trim() === "0s"), `morph duration ${t.dur}`);
-  assert.equal(t.anim, "none");
+  await page.goto(`${origin}/panel.html?mock=1&seek=task:collapsed&${SCREENS.notch.q}`);
+  await page.waitForFunction(() => document.getElementById("island")?.dataset.mode === "listen");
+  // No rAF travel: the width is the target on the very next frame.
+  const w = await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(document.getElementById("island").getBoundingClientRect().width))));
+  assert.equal(Math.round(w), 301);
+  const anim = await page.evaluate(() => getComputedStyle(document.querySelector(".glyph")).animationName);
+  assert.equal(anim, "none");
   await ctx.close();
 });
 
-// 3) Full flow in the page: listen → ask → click an option → done → collapse after ~4 s.
-await check("webkit live flow: answer by click, result holds then collapses", async () => {
+await check("the spring is interruptible: a new state bends from the live size", async () => {
+  const { ctx, page } = await newPage(browsers.webkit);
+  await page.goto(`${origin}/panel.html?mock=1&speed=4&${SCREENS.notch.q}`);
+  await page.waitForFunction(() => window.__island?.get().phase === "idle");
+  const width = () => page.evaluate(() => document.getElementById("island").getBoundingClientRect().width);
+  await page.evaluate(() => window.__island.send({ type: "listen", on: true }));
+  await page.waitForTimeout(90);
+  const mid = await width();
+  assert.ok(mid > 185 && mid < 301, `mid-flight ${mid}`);
+  await page.evaluate(() => window.__island.send({ type: "listen", on: false }));
+  const after = await width();
+  assert.ok(Math.abs(after - mid) < 12, `no jump on reversal (${mid} → ${after})`);
+  await page.waitForTimeout(900);
+  assert.equal(Math.round(await width()), 185, "back to the notch");
+  await ctx.close();
+});
+
+// 3) Full flow in the page: listen → ask → click an option → done → back into the notch after ~3 s.
+await check("webkit live flow: answer by click, result holds ~3 s then draws back", async () => {
   const { ctx, page, errors } = await newPage(browsers.webkit);
-  await page.goto(`${origin}/panel.html?mock=1&speed=4`);
+  await page.goto(`${origin}/panel.html?mock=1&speed=4&${SCREENS.notch.q}`);
   await page.waitForFunction(() => window.__island && window.__island.get().phase === "idle");
   await page.evaluate(() => window.__island.send({ type: "listen", on: true }));
   await page.getByRole("button", { name: /Groceries/ }).click();
-  await page.getByText("Made a note in Groceries").waitFor();
-  assert.equal(await page.locator("#island").getAttribute("data-mode"), "expanded");
-  await page.getByText("Verified").waitFor();
+  await page.locator("#island").getByText("Made a note in Groceries").waitFor();
+  assert.equal(await page.locator("#island").getAttribute("data-mode"), "card");
+  assert.ok(await page.locator("#island").evaluate((el) => el.classList.contains("ok")), "verified: green accent");
   const t0 = Date.now();
-  await page.waitForFunction(() => document.getElementById("island").dataset.mode === "pill", null, { timeout: 8000 });
+  await page.waitForFunction(() => document.getElementById("island").dataset.mode !== "card", null, { timeout: 8000 });
   const held = Date.now() - t0;
-  assert.ok(held > 2500, `result held ${held} ms`);
+  assert.ok(held > 2000 && held < 4500, `result held ${held} ms`);
   assert.deepEqual(errors, []);
   await ctx.close();
 });
@@ -157,7 +200,7 @@ await check("webkit Stop ends the task", async () => {
   await page.evaluate(() => window.__island.send({ type: "listen", on: true }));
   await page.waitForFunction(() => window.__island.get().phase === "acting");
   await page.getByRole("button", { name: "Stop" }).click();
-  await page.getByText("Stopped.").waitFor();
+  await page.locator("#island").getByText("Stopped.").waitFor();
   await ctx.close();
 });
 
@@ -168,7 +211,7 @@ await check("error card Retry re-sends the last request", async () => {
   await page.evaluate(() => window.__island.send({ type: "text", request: "turn wifi off, fail please" }));
   await page.getByRole("button", { name: "Retry" }).waitFor();
   await page.getByRole("button", { name: "Dismiss" }).click();
-  await page.waitForFunction(() => !document.querySelector(".err"));
+  await page.waitForFunction(() => document.getElementById("island").dataset.mode !== "card");
   await ctx.close();
 });
 
@@ -181,7 +224,7 @@ await check("chromium + webkit over WebSocket to the mock engine", async () => {
     await page.waitForFunction(() => window.__island?.get().conn === "open" && window.__island.get().phase === "idle");
     await page.evaluate(() => window.__island.send({ type: "listen", on: true }));
     await page.getByRole("button", { name: /iCloud/ }).click();
-    await page.getByText("Made a note in Groceries").waitFor();
+    await page.locator("#island").getByText("Made a note in Groceries").waitFor();
     assert.deepEqual(errors, []);
     await ctx.close();
   }
@@ -190,46 +233,63 @@ await check("chromium + webkit over WebSocket to the mock engine", async () => {
   assert.ok(cmds.length === 0 || cmds.includes("answer"), `commands: ${cmds}`);
 });
 
-await check("offline engine shows a hollow dot and retries", async () => {
+await check("offline engine: nothing shows until the hotkey, then it says why", async () => {
   const { ctx, page } = await newPage(browsers.webkit, { scheme: "dark" });
   const probe = createServer();
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
   const deadPort = probe.address().port;
   await new Promise((r) => probe.close(r)); // nothing listens there now
-  await page.goto(`${origin}/panel.html?engine=ws://127.0.0.1:${deadPort}/`);
+  await page.goto(`${origin}/panel.html?engine=ws://127.0.0.1:${deadPort}/&${SCREENS.notch.q}`);
   await page.waitForFunction(() => document.getElementById("island").dataset.conn === "closed");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: join(shots, "island-offline-webkit-dark.png") });
+  assert.equal(await page.locator("#island").getAttribute("data-mode"), "idle");
+  await page.evaluate(() => window.__poke());
+  await page.waitForFunction(() => document.getElementById("island").dataset.mode === "card");
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: join(shots, "island-offline-notch-webkit-dark.png"), clip: { x: 476, y: 0, width: 560, height: 200 } });
   await ctx.close();
 });
 
-// 5) First-run and Settings windows.
+// 5) First-run and Settings windows, at their native sizes (lib.rs show_window).
+const SETTINGS_VP = { width: 420, height: 360 };
+const SETUP_VP = { width: 440, height: 400 };
 for (const scheme of ["light", "dark"]) {
-  await check(`webkit ${scheme} first-run (macOS, 16 GB)`, async () => {
-    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: { width: 600, height: 660 } });
+  await check(`webkit ${scheme} first-run: permissions, models, try it (macOS, 16 GB)`, async () => {
+    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: SETUP_VP });
     await page.goto(`${origin}/setup.html?mock=1&seek=boot:setup`);
     await page.getByText("Screen Recording").waitFor();
-    assert.equal(await page.getByRole("button", { name: "Open System Settings" }).count(), 2);
-    await page.getByText("35%").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Open Settings" }).count(), 2);
+    await page.screenshot({ path: join(shots, `setup-1-permissions-${scheme}.png`) });
+    await page.getByRole("button", { name: /Continue/ }).click();
+    await page.getByRole("heading", { name: "Getting the models" }).waitFor();
+    await page.getByText("35%").first().waitFor();
     assert.equal(await page.locator("#ram").isHidden(), true);
-    await page.screenshot({ path: join(shots, `setup-macos-${scheme}.png`), fullPage: true });
+    await page.screenshot({ path: join(shots, `setup-2-models-${scheme}.png`) });
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("heading", { name: "Try it" }).waitFor();
+    assert.deepEqual(await page.locator("#hero kbd").allTextContents(), ["⌥", "Space"]);
+    await page.screenshot({ path: join(shots, `setup-3-try-${scheme}.png`) });
+    await page.getByRole("button", { name: "Back" }).click();
+    await page.getByRole("heading", { name: "Getting the models" }).waitFor();
     assert.deepEqual(errors, []);
     await ctx.close();
   });
   await check(`chromium ${scheme} first-run (Windows, 8 GB warning)`, async () => {
-    const { ctx, page } = await newPage(browsers.chromium, { scheme, viewport: { width: 600, height: 660 } });
+    const { ctx, page } = await newPage(browsers.chromium, { scheme, viewport: SETUP_VP });
     await page.goto(`${origin}/setup.html?mock=1&seek=boot:setup&os=windows&ram=8`);
-    await page.getByText("This computer has 8 GB of memory.").waitFor();
     assert.equal(await page.getByText("Accessibility").count(), 0, "no macOS permissions on Windows");
-    await page.screenshot({ path: join(shots, `setup-windows-lowram-${scheme}.png`), fullPage: true });
+    await page.getByRole("button", { name: /Continue/ }).click();
+    await page.getByText("This computer has 8 GB of memory.").waitFor();
+    await page.screenshot({ path: join(shots, `setup-2-models-windows-lowram-${scheme}.png`) });
     await ctx.close();
   });
   if (scheme === "light") await check("developer build: switching to This computer needs a confirmation", async () => {
-    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: { width: 600, height: 820 } });
+    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: { width: 420, height: 480 } });
     await page.goto(`${origin}/settings.html?mock=1&seek=boot:idle&dev=win-vm`);
     await page.getByText("connected (mock)").waitFor();
-    await page.locator("#dev").waitFor({ state: "visible" });
     const target = page.locator("#target");
+    assert.equal(await target.isVisible(), false, "Advanced starts collapsed");
+    await page.getByText("Advanced").click();
+    await page.locator("#dev").waitFor({ state: "visible" });
     await target.selectOption("win-vm");
     await page.getByText("The agent acts on the Windows VM, not on this computer.").waitFor();
     // Pick "This computer", then cancel: nothing changes.
@@ -250,21 +310,45 @@ for (const scheme of ["light", "dark"]) {
     assert.deepEqual(errors, []);
     await ctx.close();
   });
-  await check(`webkit ${scheme} settings`, async () => {
-    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: { width: 600, height: 720 } });
+  await check(`webkit ${scheme} settings: recorder, conflicts, reset, mode`, async () => {
+    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: SETTINGS_VP });
     await page.goto(`${origin}/settings.html?mock=1&seek=boot:idle`);
     await page.getByText("connected (mock)").waitFor();
     await page.locator("#mic option", { hasText: "USB Headset" }).waitFor({ state: "attached" });
-    assert.equal(await page.locator("#dev").isHidden(), true, "developer section hidden");
-    await page.screenshot({ path: join(shots, `settings-${scheme}.png`), fullPage: true });
-    // Record a new hotkey.
-    await page.getByRole("button", { name: "Change" }).click();
+    assert.equal(await page.locator("#dev").isVisible(), false, "developer row hidden");
+    const overflow = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+    assert.ok(overflow <= 0, `fits the 420x360 window (overflow ${overflow}px)`);
+    await page.screenshot({ path: join(shots, `settings-${scheme}.png`) });
+    const caps = () => page.locator("#hotkey kbd").allTextContents();
+    assert.deepEqual(await caps(), ["⌥", "Space"]);
+    assert.equal(await page.locator("#hotkey-reset").isHidden(), true, "no Reset at the default");
+    // A system shortcut is refused and the old one stays.
+    await page.locator("#hotkey").click();
+    await page.getByText("Type a shortcut").waitFor();
+    await page.keyboard.press("Meta+Space");
+    await page.getByText("⌘Space is used by Spotlight. Try another.").waitFor();
+    if (scheme === "light") await page.screenshot({ path: join(shots, "settings-conflict-light.png") });
+    // A free one is taken.
     await page.keyboard.press("Control+Alt+KeyK");
-    await page.getByText("⌃⌥K").waitFor();
-    // Five clicks on the version reveal the developer section and the VM targets.
+    await page.waitForFunction(() => document.querySelectorAll("#hotkey kbd").length === 3);
+    assert.deepEqual(await caps(), ["⌃", "⌥", "K"]);
+    const paused = await page.evaluate(() => (window.__invokes ?? []).filter((i) => i.cmd === "pause_hotkey").map((i) => i.args.paused));
+    assert.deepEqual(paused, [true, false], "the live hotkey is released while recording");
+    await page.locator("#hotkey").click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    assert.deepEqual(await caps(), ["⌃", "⌥", "K"], "Cancel keeps the shortcut");
+    await page.getByRole("button", { name: "Reset" }).click();
+    await page.waitForFunction(() => document.querySelectorAll("#hotkey kbd").length === 2);
+    // Hold to talk.
+    await page.getByText("Hold to talk").click();
+    const modes = await page.evaluate(() => (window.__invokes ?? []).filter((i) => i.cmd === "set_app_settings").map((i) => i.args.settings.hotkey_mode));
+    assert.equal(modes.at(-1), "hold");
+    // Advanced, and five clicks on the version reveal the VM targets.
+    await page.getByText("Advanced").click();
     for (let i = 0; i < 5; i++) await page.locator("#version").click();
     await page.locator("#dev").waitFor({ state: "visible" });
     assert.equal(await page.locator("#target option").count(), 3);
+    await page.screenshot({ path: join(shots, `settings-advanced-${scheme}.png`), fullPage: true });
     assert.deepEqual(errors, []);
     await ctx.close();
   });

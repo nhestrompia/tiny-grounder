@@ -2,6 +2,7 @@
 //! engine sidecar's lifecycle. The engine connection itself lives in the panel webview (src/lib/client.ts).
 
 mod engine;
+mod notch;
 mod panel;
 mod settings;
 mod sys;
@@ -101,15 +102,25 @@ fn set_app_settings(app: AppHandle, state: tauri::State<AppState>, settings: App
         let r = if next.launch_at_login { al.enable() } else { al.disable() };
         r.map_err(|e| format!("Could not change the login item: {e}"))?;
     }
-    if next.panel_position != prev.panel_position {
-        if let Some(w) = app.get_webview_window(panel::LABEL) {
-            panel::position(&w, &next.panel_position);
-        }
-    }
     next.save(&state.settings_path).map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = next.clone();
     let _ = app.emit_to(panel::LABEL, "app-settings", &next);
     Ok(next)
+}
+
+/// Re-attach the island to the notch (or the top edge) and tell the webview when the geometry changed
+/// (a display was plugged in, the resolution changed, the lid closed). Main thread only.
+pub(crate) fn reposition_panel<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window(panel::LABEL) {
+        if let Some(g) = panel::position(&w) {
+            let _ = app.emit_to(panel::LABEL, "island-geometry", g);
+        }
+    }
+}
+
+#[tauri::command]
+fn island_geometry(geo: tauri::State<panel::CurrentGeometry>) -> Option<notch::Geometry> {
+    *geo.0.lock().unwrap()
 }
 
 #[tauri::command]
@@ -180,14 +191,14 @@ fn show_window(app: &AppHandle, label: &str) -> tauri::Result<()> {
         return Ok(());
     }
     let (title, url, w, h) = match label {
-        "settings" => ("Grounder Voice Settings", "settings.html", 600.0, 720.0),
-        "setup" => ("Set up Grounder Voice", "setup.html", 600.0, 660.0),
+        "settings" => ("Grounder Voice Settings", "settings.html", 420.0, 360.0),
+        "setup" => ("Set up Grounder Voice", "setup.html", 440.0, 400.0),
         _ => return Ok(()),
     };
     let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title(title)
         .inner_size(w, h)
-        .min_inner_size(480.0, 480.0)
+        .min_inner_size(400.0, 340.0)
         .center()
         .focused(true)
         .build()?;
@@ -313,10 +324,7 @@ pub fn run() {
                         return;
                     }
                     if pressed {
-                        if let (Some(w), Some(st)) = (app.get_webview_window(panel::LABEL), app.try_state::<AppState>()) {
-                            let pos = st.settings.lock().unwrap().panel_position.clone();
-                            panel::position(&w, &pos);
-                        }
+                        reposition_panel(app);
                     }
                     let state = if pressed { "pressed" } else { "released" };
                     let _ = app.emit_to(panel::LABEL, "hotkey", serde_json::json!({ "state": state }));
@@ -326,8 +334,10 @@ pub fn run() {
         .plugin(tauri_nspanel_plugin())
         .manage(Engine::new())
         .manage(HitRects::default())
+        .manage(panel::CurrentGeometry::default())
         .invoke_handler(tauri::generate_handler![
             app_boot,
+            island_geometry,
             confirm_local_target,
             engine_endpoint,
             get_app_settings,
@@ -370,7 +380,7 @@ pub fn run() {
 
             build_tray(&handle)?;
             let win = panel::create(&handle)?;
-            panel::position(&win, &s.panel_position);
+            panel::position(&win);
             panel::show(&win);
             panel::start_hit_test(handle.clone());
 

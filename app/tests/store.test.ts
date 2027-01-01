@@ -44,13 +44,14 @@ test("done keeps the outcome", () => {
   assert.equal(s.result?.outcome, "stopped");
 });
 
-test("collapsed while listening, expanded while hearing", async () => {
+test("widened while listening, a card once words arrive", async () => {
   const c = await stateAt("task", "collapsed");
   assert.equal(c.phase, "listening");
-  assert.equal(islandMode(c, "hidden"), "pill");
+  assert.equal(islandMode(c), "listen");
   assert.ok(c.levels.some((l) => l > 0));
   const h = await stateAt("task", "hearing");
-  assert.equal(islandMode(h, "pill"), "expanded");
+  assert.equal(islandMode(h), "card");
+  assert.equal(islandMode({ ...h, partial: "" }), "listen", "hearing without words stays beside the notch");
   assert.equal(h.partial, "make a note that says buy");
 });
 
@@ -66,24 +67,25 @@ test("acting shows the plan with one running step", async () => {
   assert.ok(isBusy(s));
 });
 
-test("ask, then done holds ~4 s and collapses", async () => {
+test("ask, then done holds ~3 s and draws back into the notch", async () => {
   const a = await stateAt("task", "ask");
   assert.equal(a.ask?.options.length, 3);
   const d = await stateAt("task", "done", 1000);
   assert.equal(d.result?.verified, true);
-  assert.equal(islandMode(d, "hidden"), "expanded");
+  assert.equal(islandMode(d), "card");
+  assert.equal(RESULT_MS, 3000);
   assert.equal(expire(d, 1000 + RESULT_MS - 1), d, "still showing");
   const later = expire(d, 1000 + RESULT_MS);
   assert.equal(later.result, undefined);
-  assert.equal(islandMode({ ...later, phase: "listening" }, "hidden"), "pill");
-  assert.equal(islandMode({ ...later, phase: "idle" }, "hidden"), "hidden");
-  assert.equal(islandMode({ ...later, phase: "idle" }, "pill"), "pill");
+  assert.equal(islandMode({ ...later, phase: "listening" }), "listen");
+  assert.equal(islandMode({ ...later, phase: "idle" }), "idle");
+  assert.equal(islandMode({ ...later, phase: "starting" }), "idle");
 });
 
 test("error shows, and a new utterance clears it", async () => {
   const e = await stateAt("error", "error");
   assert.equal(e.error?.code, "blocked");
-  assert.equal(islandMode(e, "hidden"), "expanded");
+  assert.equal(islandMode(e), "card");
   const next = reduce(e, { type: "state", phase: "hearing" }, 2000);
   assert.equal(next.error, undefined);
 });
