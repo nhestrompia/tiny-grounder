@@ -2193,6 +2193,14 @@ class VoiceSession(SkillsSession):
                         return True
         return False
 
+    def web_question(self, step: Step) -> bool:
+        """v8: the search is a web lookup: the request asks a question and its plan opens no app."""
+        from .split import is_question
+        steps = [r.step for r in self.reports] + [step.record()]
+        opens_app = any(isinstance(st, dict) and st.get("type") in ("open", "go_to", "open_item", "open_folder")
+                        and (st.get("args") or {}).get("app") for st in steps)
+        return is_question(self.request) and not opens_app
+
     async def to_browser(self) -> bool:
         self.browsing = True
         # the window that has focus, not the browser window's title (front_title() prefers that while browsing):
@@ -3114,7 +3122,15 @@ class VoiceSession(SkillsSession):
         self.settle(rep, res, "skill")
 
     async def do_search(self, step: Step, rep: StepReport) -> None:
-        if is_browser_title(self.front_title()) or self.platform == "web":
+        web_question = not is_browser_title(self.front_title()) and self.web_question(step)
+        if web_question:
+            # v8: a question searched with no app in the plan is a web search (a browser bubble in front, like
+            # Edge's "Translate page", is not the app to search in)
+            self.trace.write("voice_search_to_browser", front=clean_title(self.front_title())[:80])
+            if not await self.to_browser():
+                rep.error = "no browser window for the web search"
+                return
+        if web_question or is_browser_title(self.front_title()) or self.platform == "web":
             title = await self.navigate(step.args["query"])
             # v8: a query word in the title as a word, never a stop word inside another ("of" in "Profile")
             words = [w for w in re.findall(r"[\w']+", step.args["query"].casefold()) if w not in STOPWORDS][:2]

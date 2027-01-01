@@ -703,3 +703,30 @@ def test_v8_how_to_cook_is_a_recipe_whatever_the_model_names() -> None:
     from grounder_planner.assistant import split as sp
     st = sp.to_steps([{"type": "open", "args": {"intent": "wiki", "query": "shakshuka"}}], "show me how to cook shakshuka", "windows")
     assert st[0].args["url"] == "bing.com/search?q=shakshuka+recipe"
+
+
+def test_v8_a_question_search_goes_to_the_browser_when_a_bubble_is_in_front(monkeypatch) -> None:
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.request = "roughly how many github stars has the vue framework got"
+    went: list[str] = []
+    titles = iter(["Translate page from Russian?", "vue - Search - Profile 1 - Microsoft Edge"])
+    current = {"t": next(titles)}
+    monkeypatch.setattr(s, "front_title", lambda: current["t"])
+
+    async def to_browser():
+        went.append("browser")
+        current["t"] = "New tab - Profile 1 - Microsoft Edge"
+        return True
+
+    async def navigate(q, *a, **k):
+        went.append(q)
+        return "vue framework github stars - Search - Profile 1 - Microsoft Edge"
+    monkeypatch.setattr(s, "to_browser", to_browser)
+    monkeypatch.setattr(s, "navigate", navigate)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_search(vs.Step("search", {"query": "vue framework github stars"}), rep))
+    assert went == ["browser", "vue framework github stars"] and rep.verified
+    s2 = make_session()
+    s2.request = "search for the budget file"
+    assert not s2.web_question(vs.Step("search", {"query": "budget"}))
