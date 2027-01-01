@@ -2347,6 +2347,15 @@ estimate (it carries the echo residual, which gets transcribed) nor the raw mic 
 reply sooner (duck -30 dB, pause after 0.15 s) got 22/30, the same as the defaults. The OS cancellers (VPIO, the
 Windows AEC APO) are full-duplex designs and should do better here, but can't be measured without a device.
 
+### Clip benches (no regression check; tuned clips, TinyASR streaming, E4B on 8091)
+
+The gate only acts on gated chunks, and the own-words check only while a reply plays, so neither touches the clip
+benches. Run anyway: interrupts 32/34 (both misses are the recognizer's: "Cancel that." heard as "Hansle dad…", and
+"Wait, no, I meant Notes." whose first verdict is a hold, as in v3), 0 of 22 pauses cut early, 0 background requests
+started (3 E4B calls). Complete turns, A/B against t3/voice-v0 in three interleaved rounds: the same turn decisions,
+paired per-clip commit-time medians of -0.1, +4.7 and +9.6 ms, within-350 ms 29/29, 23/24, 19/23 (round 3 had two
+end-of-stream outliers on a loaded machine), 4 timeouts each. The listener's extra work is 1.5 µs per 32 ms frame.
+
 ### The echo test (user-run)
 
 `grounder-voice echo-test [--aec auto|os|webrtc|none] [--tries 3] [--json]` plays three short replies while recording
