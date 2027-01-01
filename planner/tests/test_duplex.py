@@ -210,3 +210,10 @@ def test_recognizer_vocabulary_per_platform():
     assert {"Notes", "Calendar", "Safari", "YouTube", "Documents"} <= set(mac) and "Notepad" not in mac
     assert {"Notepad", "Microsoft Edge", "File Explorer"} <= set(win) and "Safari" not in win
     assert len(mac) <= 64 and len(set(mac)) == len(mac)
+
+
+def test_words_never_end_a_turn_on_an_unknown_app():
+    for t in ("Open boatsand.", "Open the camera durant...", "Open Safari Ann..."):
+        assert not turns.complete_request(t), t
+    for t in ("Open Safari.", "Open Notes.", "Open the calculator.", "Open YouTube.", "Open my Downloads folder."):
+        assert turns.complete_request(t), t

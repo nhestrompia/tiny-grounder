@@ -209,7 +209,25 @@ def complete_request(text: str, acting: bool = False, platform: str = "macos") -
                 (v is not None and v.kind == "correction" and v.text):
             return True
     ok, steps, why = looks_like_request(t, platform)
+    if ok and why == "rules" and any(_unknown_app(s) for s in steps):
+        # "Open Notes and" heard as "Open boatsand." / "Open Safari Ann...": the recognizer folds a dangling "and" into
+        # an app name nobody has; the words can't end that turn early (the prosody wait still can)
+        return False
     return ok and why == "rules" and bool(steps)
+
+
+def _known_apps() -> set[str]:
+    from .steps import APP_ALIASES
+
+    names = set(APP_ALIASES)
+    for mac, win in APP_ALIASES.values():
+        names |= {n.lower() for n in (mac, win) if n}
+    return names
+
+
+def _unknown_app(step: Any) -> bool:
+    app = step.args.get("app") if step.type == "open" else None
+    return bool(app) and str(app).lower() not in _known_apps()
 
 
 def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = False) -> Verdict | None:
