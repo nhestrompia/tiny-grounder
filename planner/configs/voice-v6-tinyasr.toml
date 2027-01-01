@@ -64,7 +64,6 @@ profile = "small"
 asr = "tinyasr"
 tinyasr_pack = "en-ru-uk"
 context_score = 1.3
-interrupts = true
 interrupt_score = 1.5
 pad_ms = 300
 beam = 4

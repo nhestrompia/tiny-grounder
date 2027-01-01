@@ -873,13 +873,28 @@ ERROR_PAGE = re.compile(r"(?i)\b(?:network error|can.t reach this page|this site
                         r"dns_probe_[a-z_]+|inet_e_resource_not_found)\b")
 
 
+ERROR_PAGE_WORDS = 60  # a page with more words than this is a page about the error, not the browser's error page
+
+
 def error_page(title: str, receipt: Any) -> str:
     """The browser's error text when the front page is its own error page for an address that did not load ("" = it
-    is not): the window title, the breadcrumb (Edge: "louvmuseum.com - Network error") and the page's words."""
+    is not): the window title and the breadcrumb (Edge: "louvmuseum.com - Network error"), and the page's words only
+    when the page is near-empty. An article or a search result page that mentions "server not found" or
+    ERR_NAME_NOT_RESOLVED is a real page."""
     data = getattr(receipt, "data", None)
     crumbs = " ".join(str(x) for x in (data.get("breadcrumb") or [])) if isinstance(data, dict) else ""
-    m = ERROR_PAGE.search(f"{title} \n {crumbs} \n {page_words(receipt)[:4000]}")
+    m = ERROR_PAGE.search(f"{title} \n {crumbs}")
+    if not m:
+        words = page_words(receipt)
+        if len(words.split()) <= ERROR_PAGE_WORDS:
+            m = ERROR_PAGE.search(words)
     return m.group(0) if m else ""
+
+
+def landing_error(intent: Any, title: str, receipt: Any) -> str:
+    """``error_page`` for a landing: a search, wiki or news page can be about a browser error, so only an intent that
+    opens an address (a site, a place, a video) can land on one."""
+    return "" if intent in ("search", "wiki", "news") else error_page(title, receipt)
 
 
 PLACEHOLDER_TITLE = re.compile(r"(?i)^(?:new tab|start page|untitled|favorites|loading)\b")
@@ -2277,7 +2292,7 @@ class VoiceSession(SkillsSession):
                 title = self.front_title() or title
                 problem = landing_problem(title, page_words(self._last_receipt), where, check)
             self.last_nav_args = dict(step.args)
-        broken = error_page(title, self._last_receipt) if landing else ""
+        broken = landing_error(step.args.get("intent"), title, self._last_receipt) if landing else ""
         if broken:
             # the address did not load (a guessed domain, no network): the browser's error page is never the site
             rep.ok, rep.verified = True, False

@@ -53,6 +53,7 @@ class Checked:
     offer: str = ""  # with ``ask``: the request a "yes" runs (the suggested name or value in place of the heard one)
     fixes: list[tuple[str, str]] = field(default_factory=list)  # (heard words, the name they were replaced by)
     unsure: list[tuple[str, float]] = field(default_factory=list)  # key words the beam disagreed on
+    heard: str = ""  # with ``ask``: the heard words the question is about ("No, Reddit" puts the reply in their place)
 
 
 def _joined(text: str) -> str:
@@ -79,18 +80,37 @@ def _display(name: str) -> str:
 
 def site_spans(request: str) -> list[tuple[int, int]]:
     """Character spans of the words that stand where a site name goes (at most three words)."""
+    return [(a, b) for a, b, _ in _spans(request)]
+
+
+def _spans(request: str) -> list[tuple[int, int, str]]:
+    """(start, end, role): role "site" when the words can only be a site ("on X", "go to X", "X website"), "name"
+    after a verb that also opens apps and files ("open X", "pull up X")."""
     t = request.casefold()
     out = []
     pats = [
-        rf"\b{_PREP}\s+(?:the\s+)?(?P<s>[\w'&.-]+(?:\s+[\w'&.-]+){{0,2}}?)(?:\s+{_SUFFIX})?[.!?]*$",
-        rf"^(?:(?:please|can you|could you)\s+)*{_GO}\s+(?:the\s+)?(?P<s>[\w'&.-]+(?:\s+[\w'&.-]+){{0,2}}?)(?:\s+{_SUFFIX})?[.!?]*$",
-        rf"\b(?:the\s+)?(?P<s>[\w'&.-]+(?:\s+[\w'&.-]+){{0,1}})\s+{_SUFFIX}\b",
+        rf"\b{_PREP}\s+(?:the\s+)?(?P<s>[\w'&.-]+(?:\s+[\w'&.-]+){{0,2}}?)(?P<x>\s+{_SUFFIX})?[.!?]*$",
+        rf"^(?:(?:please|can you|could you)\s+)*(?P<v>{_GO})\s+(?:the\s+)?(?P<s>[\w'&.-]+(?:\s+[\w'&.-]+){{0,2}}?)(?P<x>\s+{_SUFFIX})?[.!?]*$",
+        rf"\b(?:the\s+)?(?P<s>[\w'&.-]+(?:\s+[\w'&.-]+){{0,1}})(?P<x>\s+{_SUFFIX})\b",
     ]
     for p in pats:
         m = re.search(p, t)
         if m and m.group("s"):
-            out.append(m.span("s"))
+            verb = (m.groupdict().get("v") or "").strip()
+            generic = bool(re.match(r"(?:open|pull up|bring up|load)\b", verb)) and not m.group("x")
+            out.append((*m.span("s"), "name" if generic else "site"))
     return out
+
+
+_FILE = re.compile(r"(?i)\.[a-z0-9]{1,5}$|\s+dot\s+[a-z0-9]{1,5}$")
+
+
+def _is_file(span: str, names: list[str]) -> bool:
+    """A file, not a site: it has an extension ("budget report.docx", "notes dot txt") or is a screen file's name."""
+    if _FILE.search(span.strip(" .,!?")):
+        return True
+    j = _joined(span)
+    return any(_FILE.search(n) and (_joined(n) == j or _joined(re.sub(r"\.[A-Za-z0-9]{1,5}$", "", n)) == j) for n in names)
 
 
 def _candidates(names: Iterable[str]) -> dict[str, str]:
@@ -128,9 +148,11 @@ def check_heard(request: str, names: Iterable[str] = (), words: Iterable[tuple[s
     got = Checked(request)
     conf = _conf_of(words)
     cands = _candidates(names)
-    for start, end in site_spans(request):
+    for start, end, role in _spans(request):
         span = request[start:end].strip(" .,!?")
         if not span or _LOCAL.search(span) or _OWNED.match(span) or all(_NUMBER_WORD.match(w) for w in span.split()):
+            continue
+        if _is_file(request[start:end], names):
             continue
         if _joined(span) in cands:
             name = cands[_joined(span)]
@@ -156,11 +178,14 @@ def check_heard(request: str, names: Iterable[str] = (), words: Iterable[tuple[s
             i = request.casefold().rfind(heard_words.casefold(), start, end + 1)
             got.offer = request[:i] + best[1] + request[i + len(heard_words):]
             got.unsure = unsure
+            got.heard = heard_words
             return got
         unsure = _unsure(span, conf)
         if unsure:
             got.unsure = unsure
-            got.ask = f"Which site did you mean? I heard \"{span}\"."  # no offer: the reply names it
+            what = "Which site" if role == "site" else "What"
+            got.ask = f"{what} did you mean? I heard \"{span}\"."  # no offer: the reply names it
+            got.heard = span
             return got
         break
     if _SET.search(request):
@@ -171,7 +196,10 @@ def check_heard(request: str, names: Iterable[str] = (), words: Iterable[tuple[s
             alt = split_reading(float(v)) if v and v.replace(".", "", 1).isdigit() else None
             got.unsure = nums
             got.ask = f"Did you mean {alt} percent?" if alt is not None else f"Did you say {w}?"
-            got.offer = request.replace(w, f"{alt}%", 1) if alt is not None else request
+            # the number and the unit said after it go together: "220 percent" -> "20%", never "20% percent"
+            unit = re.compile(rf"(?i){re.escape(w)}(?:\s*(?:%|(?:percent|per\s+cent)\b))?")
+            got.offer = unit.sub(f"{alt}%", request, count=1) if alt is not None else request
+            got.heard = w
             return got
     if _SEND.search(request):
         m = _SAID.search(request)
@@ -188,14 +216,32 @@ YES = re.compile(r"(?i)^(?:yes|yeah|yep|yup|sure|right|correct|exactly|that's ri
 NO = re.compile(r"(?i)^(?:no|nope|nah|not that|wrong|cancel|never ?mind|stop)\b")
 
 
+# what may follow a refusal and still be only a refusal ("no thanks", "no, that's wrong")
+_BARE_NO = re.compile(r"(?i)^(?:thanks|thank you|that's (?:wrong|not it)|not that(?: one)?|i didn't|don't|never ?mind|"
+                      r"cancel|stop|no|nope)?[\s.,!?]*$")
+# a reply that is a request of its own, not just a name ("No, open Yelp", "no, search for tacos")
+_VERB = re.compile(r"(?i)^(?:please\s+)?(?:open|go|take|show|search|find|play|set|turn|send|look|pull|bring|navigate|"
+                   r"visit|check|launch|start|read|close|quit|put|make|move|copy|delete|rename)\b")
+
+
 def answer_to(checked: Checked, reply: str) -> tuple[str, str]:
-    """A reply to a heard-check question: ("run", request) for a yes with an offer, ("drop", "") for a no, ("new",
-    reply) for anything else (a new request, or the name said again)."""
+    """A reply to a heard-check question: ("run", request) for a yes with an offer, ("drop", "") for a bare no,
+    ("new", request) for anything else. After a no, the rest is the request: "No, open Yelp" -> "open Yelp", and a
+    bare name goes in place of the heard words ("No, Reddit" -> the asked request with Reddit)."""
     r = reply.strip()
     if YES.match(r) and checked.offer:
         return "run", checked.offer
-    if NO.match(r) and len(r.split()) <= 3:
-        return "drop", ""
+    m = NO.match(r)
+    if m:
+        rest = r[m.end():].strip(" ,.!?;:-")
+        if _BARE_NO.match(rest):
+            return "drop", ""
+        if checked.heard and not _VERB.match(rest) and len(rest.split()) <= 4:
+            req = checked.request
+            i = req.casefold().rfind(checked.heard.casefold())
+            if i >= 0:
+                return "new", req[:i] + rest + req[i + len(checked.heard):]
+        return "new", rest
     return "new", r
 
 
