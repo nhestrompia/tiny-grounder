@@ -2919,7 +2919,12 @@ class VoiceSession(SkillsSession):
                     read_from = seen + "\n" + body
                     value2, problem2, path2 = await self.answer_from(kind, read_from, title, step)
                 if not problem2:
+                    tree = body
                     value, problem, path, body = value2, problem2, path2 + "+ocr", read_from
+                    if kind == "translation" and flat(value) not in flat(tree):
+                        # v8: OCR drops or swaps accents ("bibliothèque" read as "bibliothéque") and the translator's
+                        # own copy button is not in Edge's tree: the answer says where it was read
+                        value = f"{value} {self.OCR_NOTE}"
         rep.path = path
         if not problem:
             rep.ok = rep.verified = True
@@ -2934,6 +2939,7 @@ class VoiceSession(SkillsSession):
                             + (f"; the closest text was {value[:80]!r}" if value else ""))
             self.unverified.append(rep.evidence)
 
+    OCR_NOTE = "(read from the screen; the accents may be off)"
     COPY_TRANSLATION = re.compile(r"(?i)^copy translation$")
 
     async def copied_translation(self, rep: StepReport) -> bool:

@@ -137,7 +137,7 @@ def test_v8_the_ocr_text_alone_is_read_first(monkeypatch) -> None:
     rep = vs.StepReport({})
     asyncio.run(s.do_read(vs.Step("read", {"question": "translation"}), rep))
     assert asked == ["good night\nBuona notte"]  # OCR alone, not after 400 tree lines
-    assert rep.verified and rep.path.endswith("+ocr") and s.answer == "Buona notte"
+    assert rep.verified and rep.path.endswith("+ocr") and s.answer == "Buona notte " + vs.VoiceSession.OCR_NOTE
 
 
 def test_v8_ocr_then_ocr_with_the_tree_text_and_still_grounded(monkeypatch) -> None:
@@ -812,3 +812,17 @@ def test_v8_a_play_never_follows_a_results_channel_avatar() -> None:
     r = SimpleNamespace(data={"other_controls": els}, payload={"other_controls": els})
     assert [e["ref"] for e in vs.organic_links(r, play=True)] == ["c"]
     assert [e["ref"] for e in vs.organic_links(r)][0] == "a"  # a non-play read keeps every content link
+
+
+def test_v8_a_translation_read_only_from_the_screen_says_so(monkeypatch) -> None:
+    s, _ = _read_session(monkeypatch, "windows", "Google Translate\nFrench", "library\nbibliothéque", ["bibliothéque"])
+    s.request = "what's the french word for library"
+    rep = vs.StepReport({})
+    asyncio.run(s.do_read(vs.Step("read", {"question": "translation"}), rep))
+    assert rep.verified and s.answer == "bibliothéque (read from the screen; the accents may be off)"
+    # in the tree text too: no note (the tree's text is the page's own)
+    s2, _ = _read_session(monkeypatch, "windows", "French\nbibliothèque", "bibliothèque", ["bibliothèque"])
+    s2.request = "what's the french word for library"
+    rep2 = vs.StepReport({})
+    asyncio.run(s2.do_read(vs.Step("read", {"question": "translation"}), rep2))
+    assert s2.answer == "bibliothèque"
