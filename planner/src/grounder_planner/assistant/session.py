@@ -828,7 +828,40 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
         return f"the question asks for a time or date and {v!r} has none"
+    other = counts_other_noun(request, v, body)
+    if other:
+        return f"{v!r} counts {other}, not what was asked"
     return ""
+
+
+COUNT_NOUN_ASK = re.compile(r"(?i)\bhow many ((?:[a-z]+ ){0,2}?[a-z]+?)(?= (?:has|have|had|is|are|was|were|do|does|did|got|in|on|of|for)\b|$)"
+                            r"|\b([a-z]+) (?:count|total)\b|\bnumber of ([a-z]+)")
+COUNT_MODIFIERS = {"k", "m", "b", "thousand", "million", "billion", "total", "in", "on", "of", "and", "or", "the", "a",
+                   "as", "at", "by", "to", "for", "from", "per", "people", "times", "times", "more", "over", "plus",
+                   "is", "are", "was", "were", "has", "have", "so", "now", "today", "this", "that"}
+
+
+def counts_other_noun(request: str, value: str, body: str) -> str:
+    """v8: a count question's answer must not be a number that counts another noun on the page ("Vue has 124
+    repositories" for "how many github stars"): the plural word right after every bare occurrence of the value, when it
+    is neither the asked noun nor a modifier; "" otherwise (no asked noun, a value with words of its own, or any
+    occurrence that fits)."""
+    m = COUNT_NOUN_ASK.search(request or "")
+    v = (value or "").strip()
+    if not m or not re.fullmatch(r"[\d.,]+\s?[kKmMbB]?", v):
+        return ""
+    asked = (m.group(1) or m.group(2) or m.group(3) or "").split()[-1].casefold()
+    stem = asked[:4]
+    others = []
+    for hit in re.finditer(r"(?<![\w.,])" + re.escape(v) + r"(?![\w.,])((?:[ \t]+[A-Za-z]+){0,3})", body or ""):
+        words = [w.casefold() for w in hit.group(1).split()]
+        if any(w.startswith(stem) for w in words):
+            return ""
+        nxt = words[0] if words else ""
+        if not nxt or nxt in COUNT_MODIFIERS or not nxt.endswith("s") or len(nxt) < 4:
+            return ""
+        others.append(nxt)
+    return others[0] if others else ""
 
 
 def quote_price(text: str, symbols: list[str], title: str = "") -> str:
@@ -2956,7 +2989,11 @@ class VoiceSession(SkillsSession):
         checks (in the text, of the asked type, a temperature for weather)."""
         value = extract_answer(kind, body, step) or (extract_typed(self.request, body) if kind in ("question", "") else "")
         path = "rule"
-        quote = quote_price(body, (getattr(self, "last_nav_args", None) or {}).get("expect") or [], title) if kind == "price" else ""
+        # the symbols the last verified open expected (last_expect is kept for every intent; last_nav_args only for
+        # the navigation intents, so a "price" open never reached this rule live)
+        symbols = [str(e).upper() for e in getattr(self, "last_expect", None) or []] \
+            or list((getattr(self, "last_nav_args", None) or {}).get("expect") or [])
+        quote = quote_price(body, symbols, title) if kind == "price" else ""
         if quote and (not value or not MONEY.search(value)):
             # v8: a quote page's price is the bare number right under the "Name (SYM)" heading (the ticker strip
             # above it holds other instruments' numbers)

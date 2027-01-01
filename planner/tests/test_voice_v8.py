@@ -770,3 +770,34 @@ def test_v8_a_translation_is_copied_with_the_pages_button_accents_kept(monkeypat
     assert not asyncio.run(s2.copied_translation(vs.StepReport({})))
     from grounder_planner.assistant import shell as vsh
     assert "Set-Clipboard" not in vsh.win_clipboard() and "pbcopy" not in vsh.mac_clipboard()
+
+
+def test_v8_a_price_open_reads_the_quote_from_its_casefolded_expect() -> None:
+    # live, a "price" open is not a navigation intent: only last_expect (casefolded) is kept, no last_nav_args
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.request = "what's apple's share price at the moment"
+    s.last_nav_args = None
+    s.last_expect = ["aapl"]
+
+    async def wrong(*a, **k):
+        return "7,265.61"
+    s.model_answer = wrong
+    text = "US Markets v\n7,265.61\n-65.83 -0.90%\nApple Inc. (AAPL)\nProfile\n337.33\n-2.65 (-0.78%)"
+    got = asyncio.run(s.answer_from("price", text, "Apple Inc. (AAPL) Stock Price", vs.Step("read", {"question": "price"})))
+    assert got[:2] == ("337.33", "")
+
+
+def test_v8_a_count_of_another_noun_is_not_the_answer() -> None:
+    body = "Vue • GitHub\nYour friendly JavaScript framework. Vue has 124 repositories available. Follow their code."
+    req = "roughly how many github stars has the vue framework got"
+    assert vs.counts_other_noun(req, "124", body) == "repositories"
+    assert "counts repositories" in vs.answer_problem(req, "124", body, "vue framework github stars - Search")
+    assert vs.counts_other_noun(req, "52.8k", "vuejs/core\n52.8k stars\n124 repositories") == ""
+    assert vs.counts_other_noun(req, "124", "Stars\n124\nForks") == ""  # a bare number on its own line
+    assert vs.counts_other_noun("check the github star count for the rust language repository", "110k",
+                                "Star 110k\n110k stars") == ""
+    assert vs.counts_other_noun("how many people live in tokyo", "14 million", "14 million people") == ""
+    assert vs.counts_other_noun("how many moons does jupiter have", "95", "Jupiter has 95 known moons") == ""
+    assert vs.counts_other_noun("how many moons does jupiter have", "95", "95 missions visited") == "missions"
+    assert vs.counts_other_noun("what's the weather", "124", "124 repositories") == ""
