@@ -1745,14 +1745,79 @@ A heard-check question counts as asked, not passed, and never as a claim.
   - play-2 ("range" for "rain").
 - **Misheard and failed with Parakeet:** remdone-1, play-1, textedit-1 ("and texted it"; TinyASR passed) and vol-2
   ("Sh, silence").
-- **Windows: not rerun yet.**
-  - The task said to wait while a t3/voice-v8 Windows run is going: the resident PowerShell state is shared.
-  - voice-v8's Windows chain ran without a break for over 2 hours. My watcher hit the 2-hour limit before it could
-    start, so no Windows task of mine ran.
-  - On the host (same clips, checks on), the round-1 Windows site failures now go:
-    - Craigslist: fixed.
-    - Yelp: a question.
-    - Louvmuseum: a host-checked search (louvre.fr shows "louv"), never louvmuseum.com.
+**Windows, round 2, shell skills on in both arms.**
+- The resident PowerShell belonged to voice-v8's run, so both arms ran shell steps as one-off scheduled-task jobs
+  (`TG_VOICESHELL_OFF=1`), with their own state dir. That makes each shell step about 2 s slower than usual.
+- 37 tasks in 10-task chunks, each task under the Windows lock, interleaved with voice-v8's tasks. 0 invalid or
+  skipped. **Timings are noisy** (shared VM, two agents).
+
+| Windows | pass | claimed but failed | asked | median done (noisy) |
+|---|---|---|---|---|
+| Parakeet | 30/37 | 2 (w5-quit-1, w5-rename-1) | 0 | 11.0 s |
+| TinyASR | 29/37 | 2 (same two tasks) | 1 (w5-site-5: "Did you mean Yelp?") | 11.0 s |
+
+- The two claimed-but-failed tasks are the same in both arms: they come from the agent, not the recognizer.
+- The one task between them is w5-site-5: TinyASR hears "yelled" and asks rather than acts. Craigslist and the
+  Louvre site (round-1 TinyASR failures) now pass.
+- **Misheard and failed with TinyASR:** w6-translate-1, w5-site-5 (asked), w6-read-2, w6-translate-2.
+- **Misheard and failed with Parakeet:** w6-read-2.
+
+### Round 3: short commands heard, a public stream API
+
+**Why "Stop.", "Mute the sound" and "Mm-hmm" came back empty.** The engine opens a turn at speech onset, so the
+audio starts with a word. The crate's Silero VAD marks speech about 0.5 s late, and the session drops what comes
+before the mark. A one-word turn is mostly gone. It was not the pad, the beam or `finish` itself: on 162 clips
+(9 commands × 6 natural `say` voices × 3 rates: 150, 200, 260 wpm), the old backend got 63 right and 85 empty, and a
+pad from 0 to 1500 ms barely moved that.
+
+Fixes (helper + backend):
+- **Span fallback.** When a turn's text is empty, it's ≤ 4 s and it has sound (rms ≥ 0.004), the helper decodes
+  the turn's audio again as one span with no VAD (`Models::decode_span`, in `confidence.patch`) with the turn's
+  phrases plus the short commands (stop, cancel, pause, mute, mute the sound, yes, no, okay, mm-hmm and the rest of
+  `SHORT_COMMANDS`, passed once as `--fallback-phrases`). It sends the n-best even when the top is still empty.
+- **Tried and narrowed: the short commands as every turn's context.** That heard one more clip (152/162), but on the
+  495 study clips it turned "Move Tax Documents 2025 to trash" into "Mute Tax Documents…" (a wrong result) and
+  "Dragon" into "Track hold on". Only the empty-turn decode gets them now.
+- **Short-turn picks** (turns of ≤ 3 words, `short_turn`): a command with ≥ 15% of the n-best's posterior replaces
+  a best hypothesis that isn't one; a command plus an ending the recognizer added ("Mutes." → "Mute."); a clear
+  near miss ("Mute the sand" → "Mute the sound."); humming → "Mm-hmm.". `Utterance.short_fix` says which.
+- **Tried and dropped: 800 ms of silence before each session (`--lead-ms 800`).** It got 154/162 on the tuned
+  voices, but it cost 1.4 points e2e on 150 of the study's clips (89.0 → 87.6). With it off and the rest on, that
+  subset scores the same as before (89.0 / 82.7). The flag stays, default 0. A 0.8 s fallback pad instead of 0.5 s
+  was worse too.
+
+| short commands (host, WAV clips) | before | after |
+|---|---|---|
+| 6 natural voices × 3 rates, 162 clips (tuned on) | 63 right, 85 empty | **151 (93.2%)**, 7 empty |
+| held out: 6 Eloquence voices × 2 rates, 108 | 38, 58 empty | 90 (83%), 8 empty |
+| held out: 4 robotic voices (Fred, Ralph, …), 72 | 17 | 33 |
+| 9 noise clips (silence, breath, clicks, hum, tone, white noise) | all empty | all empty |
+
+- **Below the 95% target:** 151/162 on the tuned voices, 83% held out. Mostly left empty: Daniel's "Mm-hmm" at all
+  three rates and "Pause" at two or three; Tessa's "Mute" at 150 wpm. No noise clip becomes a command.
+- **The 495 held-out study clips, with these settings: e2e 89.3 / 83.0** (crit / all-crit; was 89.1 / 82.6), 0 wrong
+  results, final p50 62 ms (53 before; the span decode runs only on empty turns). Only 2 of 495 transcripts
+  changed, both fixes: "" → "Stop!" and "Muse the sound." → "Mute the sound.". The listener's transcripts are
+  identical on all 495 clips, so it stays at 42/45 stops and 0/441 false fires.
+
+**Streams: one session per turn, closed when done.** `open_stream` replaces reusing names from a free list:
+
+```python
+speech = TinyASRSpeechInput()                          # one helper, one model
+with speech.open_stream(names, on_event) as turn:      # a turn: screen names as context
+    for frame in mic: turn.feed(frame)
+    utt = turn.finish()                                # final Utterance; the session and its thread are gone
+kw = speech.open_stream(keywords=INTERRUPT_WORDS, on_interrupt=cb)   # a keyword listener span
+...; kw.close()                                        # or kw.finish() for the final-stage hits
+```
+
+- Each stream gets its own ID (`s1`, `s2`, …). `feed` on a finished or closed stream raises. `drain()` waits until
+  the audio fed so far is decoded (for files).
+- `finish()` and `close()` end the helper's worker thread for that session. `speech.open_streams()` lists the ones
+  still open (a leak check). After 60 streams on the real helper, it still had 4 threads and no open streams.
+- `start_turn`/`finish_turn` and `start_interrupts` keep working as before.
+- Helper protocol changes are additive: `--lead-ms` (default 0); `--fallback-phrases` (U+001F-joined); `close SID` now also ends the worker thread (a close
+  for an unknown ID answers "closed"); the final event has `"fallback"` and may have empty text with an n-best.
 
 ## Known gaps
 

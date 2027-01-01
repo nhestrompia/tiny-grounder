@@ -42,9 +42,11 @@ PACK = "en-ru-uk"
 CONTEXT_SCORE = 1.3
 INTERRUPT_SCORE = 1.5
 PAD_MS = 300
-# silence the helper pushes before each session's first audio: a turn opened at speech onset starts with a word, and
-# the VAD marks speech late, so short commands came back empty ("Stop.", "Mute the sound"; see docs/voice-v0.md)
-LEAD_MS = 800
+# silence the helper can push before each session's first audio (--lead-ms). A turn opened at speech onset starts
+# with a word and the VAD marks speech late; 800 ms of lead fixed more short commands, but it cost 1.4 points e2e on
+# the 150-clip study subset (89.0 -> 87.6), so it's off: the empty-turn span decode, the command context and the
+# short-turn picks fix them without that cost (see docs/voice-v0.md)
+LEAD_MS = 0
 INTERRUPT_WORDS = ("stop", "cancel", "abort", "pause", "wait", "never mind", "hold on")
 # A hit counts when the word is in two live updates in a row ("repeat") or in the final text: on the study's clips
 # that catches 42/45 stops with 0 false fires on 441 commands; any single live update ("partial", "open") gave 6.
@@ -101,9 +103,10 @@ _HUM = r"(?:e?m+|h?m+|hu?m+|mhm+|mm-?hmm+|uh-?huh|ham|h)"
 _BACKCHANNEL = re.compile(rf"(?i)^{_HUM}(?:[\s.,!?-]+(?:and\s+)?{_HUM})*[\s.,!?-]*$")
 
 
-def turn_phrases(names: Iterable[str] | None, commands: Iterable[str] = SHORT_COMMANDS) -> list[str]:
-    """A turn's context phrases: the short commands (a one-word turn has no context to go on), then the on-screen
-    names, capped at MAX_PHRASES."""
+def turn_phrases(names: Iterable[str] | None, commands: Iterable[str] = ()) -> list[str]:
+    """A turn's context phrases: ``commands`` first, then the on-screen names, capped at MAX_PHRASES. The backend
+    passes no commands here: the short commands go to the helper's empty-turn span decode (``--fallback-phrases``)
+    instead, since as turn context they turned a long turn's "Move" into "Mute"."""
     return context_phrases(list(commands) + list(names or ()))
 
 
@@ -214,12 +217,15 @@ class Helper:
     """The resident process: one loaded model, sessions by name, events by name."""
 
     def __init__(self, pack: str = PACK, *, beam: int = 4, threads: int = 4, extra_pack: str = "",
-                 lead_ms: int = LEAD_MS) -> None:
+                 lead_ms: int = LEAD_MS, fallback_phrases: Iterable[str] = ()) -> None:
         why = available(pack)
         if why:
             raise RuntimeError(f"tinyasr unavailable: {why}")
         argv = [str(helper_path()), str(model_dir() / f"{pack}.tzf"), str(model_dir() / "silero_vad.onnx"),
                 "--beam", str(beam), "--threads", str(threads), "--lead-ms", str(int(lead_ms))]
+        fb = [p for p in fallback_phrases if p.strip()]
+        if fb:
+            argv += ["--fallback-phrases", "\x1f".join(fb)]
         if extra_pack:
             argv += ["--extra-pack", str(model_dir() / f"{extra_pack}.tzf")]
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -379,7 +385,7 @@ class TinyASRSpeechInput(SpeechInput):
         if self.helper is None:
             t = time.perf_counter()
             self.helper = Helper(self.pack, beam=self.beam, threads=self.threads, extra_pack=self.extra_pack,
-                                 lead_ms=self.lead_ms)
+                                 lead_ms=self.lead_ms, fallback_phrases=self.short_commands)
             self.load_s = time.perf_counter() - t
 
     def close(self) -> None:
@@ -400,7 +406,7 @@ class TinyASRSpeechInput(SpeechInput):
         assert self.helper is not None
         self._utt, self._on_event, self._t0, self._n, self._sid = Utterance(), on_event, time.perf_counter(), 0, sid
         self.helper.on(sid, self._main_event)
-        self.helper.start(sid, turn_phrases(context, self.short_commands), self.context_score)
+        self.helper.start(sid, turn_phrases(context), self.context_score)
         self._turn_open = sid == "main"
 
     def _main_event(self, ev: dict) -> None:
@@ -591,7 +597,7 @@ class TinyASRStream:
         if self.keywords is not None:
             self.helper.start(sid, self.keywords, speech.interrupt_score, keywords=True)
         else:
-            self.helper.start(sid, turn_phrases(context, speech.short_commands), speech.context_score)
+            self.helper.start(sid, turn_phrases(context), speech.context_score)
 
     def _event(self, ev: dict) -> None:
         kind = ev.get("ev")

@@ -1,13 +1,15 @@
 //! Resident TinyASR for grounder-voice: loads one model once and serves sessions over stdin/stdout.
 //!
 //!   tinyasr-helper <model.tzf> <silero_vad.onnx> [--lang en] [--beam 4] [--threads 4] [--lead-ms 0]
-//!                  [--extra-pack other.tzf]
+//!                  [--fallback-phrases P1<U+001F>P2...] [--extra-pack other.tzf]
 //!
 //! Every session is a `tinyasr::Session` over the same loaded `Models` (shared weights), named by the caller
 //! (grounder-voice: `main` for the turn, `kw` for the interrupt listener, `sN` for open_stream). Each session runs on
 //! its own worker thread, so the listener never delays the turn's final text; `close` ends that thread.
-//! `--lead-ms`: silence pushed before each session's first audio (the backend passes 800): a turn opened at speech
-//! onset starts with a word that the session's VAD marks late, and short commands came back empty without it.
+//! `--lead-ms`: silence pushed before each session's first audio (default 0; the backend passes 0 too: 800 ms heard
+//! more short commands but cost 1.4 points on the study's held-out clips).
+//! `--fallback-phrases`: extra context phrases for the empty-short-turn span decode only (the backend passes its short
+//! commands), so they never bias a normal turn.
 //!
 //! Input, one command per line, fields separated by TAB:
 //!   start  SID  SCORE  [KW]  PHRASES        new session SID (replaces an old one); PHRASES joined by U+001F; KW = 1
@@ -25,7 +27,8 @@
 //!   {"ev":"final","sid":..,"text":..,"audio_s":..,"finish_s":..,"nbest":[..]}   finish_s: wall time of finish()
 //!       alone; nbest: the turn's beam-search n-best lists (confidence.patch on the pinned crate), oldest search first;
 //!       "fallback":true when the session's text was empty and the turn (<= 4 s, with sound) was decoded again as
-//!       one span with no VAD (Models::decode_span)
+//!       one span with no VAD (Models::decode_span); then text and nbest are that decode's (text may still be ""
+//!       with a non-empty nbest: the caller can take a short command from lower in the beam)
 //!   {"ev":"interrupt","sid":..,"word":..,"text":..,"stage":S,"audio_s":..}   once per keyword and stage S:
 //!       "partial" (anywhere in the live text), "repeat" (two updates in a row), "open" (committed or full-context
 //!       re-decoded text, which the keyword bias acts on), "final" (after finish)
@@ -182,7 +185,7 @@ impl<'m> Live<'m> {
     }
 }
 
-fn worker(m: &tinyasr::Models, lang: &str, beam: usize, lead: usize, sid: String, rx: std::sync::mpsc::Receiver<Cmd>, out: Out) {
+fn worker(m: &tinyasr::Models, lang: &str, beam: usize, lead: usize, fbp: &[String], sid: String, rx: std::sync::mpsc::Receiver<Cmd>, out: Out) {
     let mut live: Option<Live> = None;
     for cmd in rx {
         match cmd {
@@ -229,9 +232,15 @@ fn worker(m: &tinyasr::Models, lang: &str, beam: usize, lead: usize, sid: String
                         let mut span = vec![0.0f32; 8000];
                         span.extend_from_slice(&l.raw);
                         span.extend(std::iter::repeat(0.0f32).take(8000));
-                        let p: Vec<&str> = l.phrases.iter().map(|x| x.as_str()).filter(|x| !x.trim().is_empty()).collect();
+                        // the session's phrases plus --fallback-phrases (the short commands: only short, empty turns
+                        // get them, so a long turn's "Move" never becomes "Mute")
+                        let mut p: Vec<&str> = fbp.iter().map(|x| x.as_str()).filter(|x| !x.trim().is_empty()).collect();
+                        p.extend(l.phrases.iter().map(|x| x.as_str()).filter(|x| !x.trim().is_empty()));
                         if let Ok(got) = m.decode_span(&span, lang, beam, &p, l.score) {
-                            if !got.trim().is_empty() { text = got; fallback = true; nb = m.take_nbest(); }
+                            // an empty top can still have the word lower in the beam: the n-best goes out either way
+                            let fb = m.take_nbest();
+                            if !got.trim().is_empty() { text = got; fallback = true; nb = fb; }
+                            else if fb.iter().flatten().any(|(w, _)| !w.is_empty()) { fallback = true; nb = fb; }
                         }
                     }
                     let fin = if fallback { t.elapsed().as_secs_f64() } else { fin };
@@ -260,6 +269,8 @@ fn main() {
     let lang = opt("--lang").unwrap_or_else(|| "en".into());
     let beam: usize = opt("--beam").and_then(|x| x.parse().ok()).unwrap_or(4);
     let lead: usize = opt("--lead-ms").and_then(|x| x.parse::<usize>().ok()).unwrap_or(0) * 16;
+    let fbp: Vec<String> = opt("--fallback-phrases").map(|x| x.split('\u{1f}').map(|s| s.to_string()).collect()).unwrap_or_default();
+    let fbp = &fbp;
     let threads: usize = opt("--threads").and_then(|x| x.parse().ok()).unwrap_or(4);
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
     let t0 = Instant::now();
@@ -288,7 +299,7 @@ fn main() {
             workers.entry(sid.to_string()).or_insert_with(|| {
                 let (tx, rx) = channel();
                 let (o, l, s) = (out.clone(), lang.clone(), sid.to_string());
-                scope.spawn(move || worker(m, &l, beam, lead, s, rx, o));
+                scope.spawn(move || worker(m, &l, beam, lead, fbp, s, rx, o));
                 tx
             }).clone()
         };

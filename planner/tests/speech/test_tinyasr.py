@@ -247,11 +247,25 @@ def test_short_turn_takes_a_command_the_beam_also_wrote():
         assert short_turn(keep, nb if keep == "Yes." else []) == (keep, "")
 
 
-def test_turn_phrases_put_the_short_commands_first():
-    from grounder_planner.speech.backends.tinyasr import SHORT_COMMANDS, turn_phrases
+def test_short_commands_go_to_the_fallback_not_the_turn_context(monkeypatch):
+    from grounder_planner.speech.backends import tinyasr
 
-    got = turn_phrases(["Notes"])
-    assert got[:len(SHORT_COMMANDS)] == list(SHORT_COMMANDS) and "Notes" in got
+    assert tinyasr.turn_phrases(["Notes"]) == tinyasr.context_phrases(["Notes"])
+    got = tinyasr.turn_phrases(["Notes"], ["stop"])
+    assert got[0] == "stop" and "Notes" in got
+    seen = {}
+
+    class P:
+        def __init__(self, argv, **kw):
+            seen["argv"] = argv
+            raise OSError("not started")
+
+    monkeypatch.setattr(tinyasr, "available", lambda pack: "")
+    monkeypatch.setattr(tinyasr.subprocess, "Popen", P)
+    with pytest.raises(OSError):
+        tinyasr.Helper(fallback_phrases=["stop", "mute the sound"])
+    argv = seen["argv"]
+    assert argv[argv.index("--fallback-phrases") + 1] == "stop\x1fmute the sound"
 
 
 def test_open_stream_sessions_have_their_own_ids_and_end(fake):

@@ -39,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--extra-pack", default="")
     ap.add_argument("--realtime", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--lead-ms", type=int, default=None, help="silence before each session (default: the backend's)")
+    ap.add_argument("--no-short", action="store_true", help="no short-command context or short-turn picks")
     a = ap.parse_args(argv)
     import numpy as np
 
@@ -51,7 +53,11 @@ def main(argv: list[str] | None = None) -> int:
             if "\t" in line:
                 clip, phrases = line.split("\t", 1)
                 ctx[clip] = [p for p in phrases.split("|") if p]
-    asr = TinyASRSpeechInput(pad_ms=a.pad_ms, extra_pack=a.extra_pack)
+    from grounder_planner.speech.backends.tinyasr import LEAD_MS, SHORT_COMMANDS
+
+    asr = TinyASRSpeechInput(pad_ms=a.pad_ms, extra_pack=a.extra_pack,
+                             lead_ms=LEAD_MS if a.lead_ms is None else a.lead_ms,
+                             short_commands=() if a.no_short else SHORT_COMMANDS)
     asr.load()
     assert asr.helper is not None
     meta = {"load_s": round(asr.load_s or 0, 4), "rss_after_load": asr.helper.ready.get("peak_rss"), "mode": a.mode,
