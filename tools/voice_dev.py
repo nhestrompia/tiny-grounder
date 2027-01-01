@@ -33,7 +33,17 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 TASKS = REPO / "tools" / "voice_dev_tasks.json"
 LOCKS = {"mac": Path("/tmp/tg-macvm.lock"), "win": Path("/tmp/tg-winvm.lock")}
-HEALTH = "http://127.0.0.1:8091/health"
+HEALTH = "http://127.0.0.1:8091/health"  # main() points it at the config's runtime.base_url
+
+
+def health_url(config: str) -> str:
+    """The config's model server /health (voice-v9-small serves on its own port)."""
+    import tomllib
+    try:
+        base = tomllib.loads(Path(config).read_text()).get("runtime", {}).get("base_url", "")
+    except (OSError, ValueError):
+        base = ""
+    return (base or "http://127.0.0.1:8091").rstrip("/") + "/health"
 DEAD_SERVER = ("llama-server request failed", "ConnectError", "Connection refused")
 
 
@@ -436,6 +446,8 @@ def main(argv: list[str]) -> int:
     plat = argv[argv.index("--platform") + 1] if "--platform" in argv else ""
     only = argv[argv.index("--only") + 1:] if "--only" in argv else []
     config = argv[argv.index("--config") + 1] if "--config" in argv else "planner/configs/voice-v0.toml"
+    global HEALTH
+    HEALTH = health_url(config)
     spec = argv[argv.index("--tasks") + 1] if "--tasks" in argv else str(TASKS)
     only = [a for a in only if a not in ("--tasks", spec, "--keep-browser")]
     # --tasks a.json,b.json: several task files (a sequence can mix their ids)

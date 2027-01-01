@@ -19,13 +19,14 @@ if ! mkdir /tmp/tg-llama.lock 2>/dev/null; then
   exit 1
 fi
 echo "grounder-voice serve $CFG $(date) pid $$" > /tmp/tg-llama.lock/owner
+PORT=$(planner/.venv/bin/python -c "import sys,tomllib; print(tomllib.load(open(sys.argv[1],'rb'))['runtime'].get('port', 8091))" "$CFG" 2>/dev/null || echo 8091)
 SRV=""
 cleanup() { [ -n "$SRV" ] && kill $SRV 2>/dev/null && wait $SRV 2>/dev/null; rm -f /tmp/tg-llama.lock/owner; rmdir /tmp/tg-llama.lock 2>/dev/null; }
 trap cleanup EXIT INT TERM
 planner/.venv/bin/grounder-planner serve --config "$CFG" &
 SRV=$!
 for i in {1..90}; do
-  curl -s -m 2 http://127.0.0.1:8091/health | grep -q ok && { echo "E4B ready on http://127.0.0.1:8091 (Ctrl-C to stop)"; break; }
+  curl -s -m 2 http://127.0.0.1:$PORT/health | grep -q ok && { echo "model server ready on http://127.0.0.1:$PORT (Ctrl-C to stop)"; break; }
   kill -0 $SRV 2>/dev/null || { echo "the server exited" >&2; exit 1; }
   sleep 2
 done

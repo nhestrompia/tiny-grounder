@@ -1,0 +1,67 @@
+# voice-v9-small: voice-v6 with the planner model server sized to what the voice agent uses (docs/voice-v0.md,
+# "Model size"). Same model, weights, prompts, grammar and sampling as voice-v6; only llama-server's memory settings
+# change:
+# - --cache-ram 0: no host-RAM prompt cache. llama-server's default (8 GiB) kept ~200 MiB per distinct prompt (the
+#   SWA context checkpoints) and was the bulk of the 5.8-8 GB; each slot still keeps its own prefix, so prefill is
+#   unchanged (split prefill median 76 -> 78 ms).
+# - ctx 18432 over 3 slots (6144 per slot): the largest call in 2,011 dev-trace calls was 3,413 tokens.
+# - KV cache q8_0 with flash attention.
+# - --lazy-mode on: the per-layer and token embeddings (2.2 GB of the 4.6 GB file) are read from disk row by row, not
+#   kept resident (identical outputs, same latency).
+# Offline (tools/voice_split_eval.py, tools/voice_model_replay.py): split exact-match identical to voice-v6 on all 385
+# pilot cases; 498 of 504 replayed dev calls identical (6 screen reads worded differently, same on-screen answers).
+# Peak after both evals: phys_footprint 7,978 -> 743 MB, RSS 5,016 -> 3,536 MB. Live Mac dev 31/35, 0 claimed (= E4B).
+name = "voice-v9-small"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "unsloth/gemma-4-E4B-it-GGUF"
+revision = "bfc15c382204943c3a8fff0c750b94ae2364d7a3"
+file = "gemma-4-E4B-it-Q4_K_M.gguf"
+quant = "Q4_K_M"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 18432
+gpu_layers = 99
+slots = 3
+extra_args = ["--spec-type", "ngram-map-k", "--spec-ngram-map-k-size-n", "4", "--spec-ngram-map-k-size-m", "16", "--spec-draft-n-max", "16",
+              "--cache-ram", "0", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--lazy-mode", "on"]
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+mode = "voice"
+voice_strict = false
+voice_learn = false  # benchmark integrity: learning is always off here
+voice_planner_fallback = false
+voice_splitter = "grammar"
+voice_speculate = true
+max_elements = 40
+
+[server]
+profile = "small"
+
+[speech]
+asr = "tinyasr"
+tinyasr_pack = "en-ru-uk"
+context_score = 1.3
+interrupt_score = 1.5
+pad_ms = 300
+beam = 4
+threads = 4
