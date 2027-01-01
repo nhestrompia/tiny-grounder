@@ -13,6 +13,7 @@ a particular benchmark task (tests/test_assistant.py keeps benchmark ids and phr
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field
@@ -526,17 +527,36 @@ GENERIC_SITE_WORDS = frozenset(("museum", "university", "college", "school", "ba
                                 "city", "council", "gallery", "theater", "theatre", "center", "centre", "club", "the"))
 
 
+# the kinds a recognizer runs onto the end of a name ("louvmuseum"); never a prefix ("newsweek", "thesaurus",
+# "parkrun", "banking" are one word each)
+SPLIT_ENDINGS = ("university", "foundation", "restaurant", "institute", "airlines", "college", "gallery", "library",
+                 "theater", "theatre", "airline", "airways", "council", "museum", "school", "center", "centre",
+                 "hotels", "hotel")
+
+
+@functools.lru_cache(maxsize=1)
+def _dictionary() -> frozenset[str]:
+    """The system word list when there is one (macOS, most Linux): a dictionary word is never split."""
+    for p in ("/usr/share/dict/words", "/usr/dict/words"):
+        try:
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                return frozenset(w.strip().casefold() for w in f if w.strip())
+        except OSError:
+            continue
+    return frozenset()
+
+
 def split_generic(name: str) -> str:
-    """A joined name split at a generic word it starts or ends with ("louvmuseum" -> "louv museum", "cityhall" stays
-    when nothing is left): a recognizer often runs a name and its kind together."""
+    """A joined name split off a kind it ends with ("louvmuseum" -> "louv museum"): a recognizer often runs a name
+    and its kind together. Only the endings in ``SPLIT_ENDINGS`` split, with at least 3 letters left in front, and
+    a known site's name or a dictionary word stays whole."""
+    sites = {re.sub(r"[^a-z0-9]", "", k.casefold()) for k in SITES}
     out = []
     for w in name.split():
-        hit = next((g for g in sorted(GENERIC_SITE_WORDS, key=len, reverse=True)
-                    if len(w) >= len(g) + 3 and (w.endswith(g) or w.startswith(g))), "")
-        if hit:
-            out += [w[:-len(hit)], hit] if w.endswith(hit) else [hit, w[len(hit):]]
-        else:
-            out.append(w)
+        k = w.casefold()
+        hit = "" if k in sites or k in _dictionary() else next(
+            (g for g in SPLIT_ENDINGS if len(k) >= len(g) + 3 and k.endswith(g)), "")
+        out += [w[:-len(hit)], w[-len(hit):]] if hit else [w]
     return " ".join(out)
 
 

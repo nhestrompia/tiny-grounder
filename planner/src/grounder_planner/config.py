@@ -115,8 +115,7 @@ class SpeechConfig:
     asr: str = "tinyasr"
     tinyasr_pack: str = "en-ru-uk"
     context_score: float = 1.3  # on-screen names (the study's best one-pack setting)
-    interrupts: bool = True  # tinyasr: the always-on interrupt listener, a second session on the same model
-    interrupt_score: float = 1.5
+    interrupt_score: float = 1.5  # tinyasr: keyword bias for a listener stream (the listening engine opens one)
     pad_ms: int = 300  # silence appended before a turn is finished
     beam: int = 4
     threads: int = 4

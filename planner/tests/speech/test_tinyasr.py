@@ -223,7 +223,7 @@ def test_grounder_voice_audio_clips_stream_through_tinyasr(fake, tmp_path):
         w.setframerate(16000)
         w.writeframes(np.zeros(4800, dtype="<i2").tobytes())
     args = argparse.Namespace(once="", typed=False, audio=[str(clip)], config="", asr="tinyasr")
-    (heard, _, asr_ms, request, checked), = list(inputs(args, lambda: ["invoice.pdf"]))
+    (heard, _, asr_ms, request, checked), = list(inputs(args, lambda wait=False: ["invoice.pdf"]))
     assert checked is not None and not checked.ask
     # streamed in 0.1 s blocks, the 300 ms pad at finish, the first screen name as context
     assert heard == "heard 4800 pad 300 invoice.pdf" and request == heard and asr_ms >= 0

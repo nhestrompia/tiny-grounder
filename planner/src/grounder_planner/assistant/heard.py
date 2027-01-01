@@ -152,6 +152,18 @@ class ScreenNames:
         return dedupe([*self.extra, *file_labels(labels), *self.apps])[: self.limit]
 
 
+def names_arg(value: str) -> list[str]:
+    """``--names-json``: inline JSON first (tools/voice_dev passes lists longer than a file name may be: a path test
+    on that raises ENAMETOOLONG), then a path to a JSON file."""
+    if not value:
+        return []
+    try:
+        got = json.loads(value)
+    except ValueError:
+        got = json.loads(Path(value).read_text())
+    return [str(x) for x in got]
+
+
 def main(argv: list[str] | None = None) -> int:
     from ..config import load_config
     from ..speech.audio import read_wav
@@ -166,10 +178,7 @@ def main(argv: list[str] | None = None) -> int:
 
     overrides = {"speech.asr": a.asr} if a.asr else {}
     cfg = load_config(a.config or None, overrides)
-    names: list[str] = []
-    if a.names_json:
-        raw = Path(a.names_json).read_text() if Path(a.names_json).exists() else a.names_json
-        names = [str(x) for x in json.loads(raw)]
+    names = names_arg(a.names_json)
     asr = make_asr(cfg.speech)
     load_s = getattr(asr, "load_s", 0.0) or 0.0
     for clip in a.clips:

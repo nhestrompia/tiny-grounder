@@ -8,7 +8,7 @@
 
 Speech in: the host microphone at 16 kHz (sounddevice); the recognizer is the config's ``[speech] asr`` (or --asr):
 Parakeet TDT 0.6B v2 int8 (onnx-asr), or TinyASR en-ru-uk through its resident helper, biased with the on-screen names
-(voice-v8-tinyasr.toml). File names are repaired against the on-screen names, the transcript is cleaned (fillers,
+(voice-v6-tinyasr.toml). File names are repaired against the on-screen names, the transcript is cleaned (fillers,
 "X, actually Y"), compiled into steps and executed on the target through
 tiny-grounder (assistant/session.py). The result is printed, and spoken with macOS ``say`` when --say is given.
 No cloud model is called at any point: E4B runs in the local llama-server (``tools/voice_serve.sh``).
@@ -394,8 +394,9 @@ def run(args: argparse.Namespace) -> int:
 
 def inputs(args: argparse.Namespace, names: Any = None):
     """The requests of the run, one at a time: (heard, speech end, ASR ms, request); blocking (keyboard, microphone).
-    ``names()``: the on-screen names for the next spoken turn (recognizer context and resolver candidates)."""
-    names = names or (lambda: [])
+    ``names(wait=False)``: the on-screen names for the next spoken turn (recognizer context and resolver candidates);
+    WAV clips pass wait=True, a live turn never waits."""
+    names = names or (lambda wait=False: [])
     if args.once:
         yield args.once, time.monotonic(), 0.0, "", None
         return
@@ -422,7 +423,7 @@ def inputs(args: argparse.Namespace, names: Any = None):
                     raise SystemExit(f"{clip}: want {SAMPLE_RATE} Hz, got {rate}")
                 audio = np.asarray(samples, dtype="float32")  # already in [-1, 1]
                 print(f"[{Path(clip).name}]")
-                screen = names()  # collected before the turn ends (live: while the user speaks)
+                screen = names(wait=True)  # a clip loses nothing while the first app list comes in
                 if asr.streams:
                     # fed as a mic would (the decoder keeps up live; here it is drained before speech end)
                     asr.begin(screen)
@@ -444,7 +445,7 @@ def inputs(args: argparse.Namespace, names: Any = None):
         while True:
             try:
                 input("[Enter] to talk ")
-                screen = names()
+                screen = names()  # never waits on the target shell: the last list, refreshed in the background
                 if asr.streams:
                     asr.begin(screen)
                 rec.start(asr.feed if asr.streams else None)
@@ -482,24 +483,40 @@ def screen_names(runner: Runner) -> Any:
 
     import threading
 
+    busy = threading.Lock()
+
     def refresh() -> None:
+        if not busy.acquire(blocking=False):
+            return  # one refresh at a time; the running one serves this turn too
         try:
             asyncio.run(screen.refresh())
         except RuntimeError:
             pass
+        finally:
+            busy.release()
 
-    def names() -> list[str]:
-        # the target shell runs only inside the connected session (it holds the VM lock: tools/vm_shell.py). The first
-        # turn waits for the app list; later turns use the last one and refresh it in the background, so recording and
-        # the recognizer's context never wait on the shell.
+    def preload() -> None:
+        """Ask for the app list in the background as soon as the session is up (before the first turn)."""
         if shell is not None and runner.client is not None:
-            if not screen.apps:
-                refresh()
+            threading.Thread(target=refresh, name="screen-names", daemon=True).start()
+
+    def names(wait: bool = False) -> list[str]:
+        # the target shell runs only inside the connected session (it holds the VM lock: tools/vm_shell.py), and a
+        # call can take up to 20 s. A live turn never waits on it (the mic would lose the start of the request): it
+        # takes the last list and refreshes in the background. ``wait`` (WAV clips: nothing is lost) waits for the
+        # first list.
+        if shell is not None and runner.client is not None:
+            if wait and not screen.apps:
+                with busy:
+                    pass  # a preload in flight: let it finish
+                if not screen.apps:
+                    refresh()
             else:
                 threading.Thread(target=refresh, name="screen-names", daemon=True).start()
         client = runner.client
         return screen.names(getattr(client, "labels", {}) if client is not None else {})
 
+    names.preload = preload  # type: ignore[attr-defined]
     return names
 
 
@@ -507,12 +524,15 @@ async def session(args: argparse.Namespace, log: Path) -> int:
     """The run: requests in order on one MCP session (closed, with its VM lock, on exit or Ctrl-C)."""
     runner = Runner(args)
     spoken = bool(args.audio or not (args.once or args.typed))
-    source = inputs(args, screen_names(runner) if spoken else None)
+    names = screen_names(runner) if spoken else None
+    source = inputs(args, names)
     done = object()
     pending = None  # a heard check's open question (heard_check.Checked)
     try:
         if spoken and not args.fresh_session:
             await runner.connect()  # the session (and its VM lock) first: the first turn's names come from it
+            if names is not None:
+                names.preload()  # the app list comes in while the user starts talking
         while True:
             got = await asyncio.to_thread(next, source, done)
             if got is done:

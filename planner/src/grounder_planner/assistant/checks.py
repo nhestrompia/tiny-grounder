@@ -12,8 +12,10 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-# controls whose level is a percentage whatever the unit said ("set the brightness to 70")
-PERCENT_CONTROLS = re.compile(r"(?i)\b(?:volume|sound|audio|speaker|speakers|output|brightness|display|screen)\b")
+# level controls: a value there is a 0-100 level whatever the unit said ("set the brightness to 70"). Display
+# scaling (125%), zoom (150%) or a screen timeout (300) are not levels and are never checked here.
+PERCENT_CONTROLS = re.compile(r"(?i)\b(?:volume|brightness)\b|^(?:the\s+)?(?:(?:sound|audio|speakers?|output|screen|"
+                              r"display)\s+)?level$|^(?:the\s+)?(?:sound|audio|speakers?)$")
 LOW, HIGH = 0, 100
 # words a recognizer merges into the number after them: "to twenty" -> "220", "for fifty" -> "450"
 MERGED_LEAD = {"2": "to", "4": "for"}
@@ -53,7 +55,8 @@ def value_question(steps: Iterable[Any], request: str = "") -> str:
         if kind not in ("set_value", "setting") or "value" not in args:
             continue
         control = str(args.get("control") or args.get("name") or "")
-        percent = str(args.get("unit") or "") == "percent" or bool(PERCENT_CONTROLS.search(control))
+        # only level controls: "percent" alone is also display scaling and zoom, which go past 100
+        percent = bool(PERCENT_CONTROLS.search(control.strip()))
         v = _number(args.get("value"))
         if v is None or not percent or LOW <= v <= HIGH:
             continue

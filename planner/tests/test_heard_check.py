@@ -140,3 +140,118 @@ def test_an_unsure_message_or_site_asks() -> None:
 def test_sure_words_and_known_sites_never_ask() -> None:
     words = [("show", 0.6), ("me", 0.6), ("hiking", 0.6), ("boots", 0.6), ("on", 0.6), ("ebay", 0.6)]
     assert not check_heard("show me hiking boots on ebay", words=words).ask  # a known site said as is
+
+
+# ------------------------------------------------------------------ PR #59 review fixes
+
+def test_the_percent_offer_replaces_the_number_and_its_unit() -> None:
+    from grounder_planner.assistant.steps import compile_request
+
+    for said, w in (("set the volume to 220 percent", "220"), ("set the volume to 220 per cent", "220"),
+                    ("set the volume to 220%", "220%"), ("set the volume to 220 %", "220")):
+        got = check_heard(said, words=[(w, 0.6)])
+        assert got.ask == "Did you mean 20 percent?" and "percent" not in got.offer and "20%" in got.offer, said
+        steps, _ = compile_request(got.offer, "windows")
+        assert [(s.type, s.args.get("value")) for s in steps] == [("set_value", 20)], got.offer
+
+
+def test_a_page_that_mentions_a_browser_error_is_not_an_error_page() -> None:
+    article = " ".join(["Fix the server not found and ERR_NAME_NOT_RESOLVED errors in Firefox and Chrome."] * 12)
+    page = SimpleNamespace(data={"breadcrumb": ["How to fix DNS errors - Example"], "items": [{"text": article}]}, text="")
+    assert error_page("How to fix DNS errors - Microsoft Edge", page) == ""
+    bare = SimpleNamespace(data={"items": [{"text": "Hmm, can't reach this page. ERR_NAME_NOT_RESOLVED"}]}, text="")
+    assert error_page("louvmuseum.com - Microsoft Edge", bare)  # a near-empty page still is one
+
+
+def test_a_search_landing_that_mentions_an_error_is_not_refused() -> None:
+    from grounder_planner.assistant.session import landing_error
+
+    results = SimpleNamespace(data={"breadcrumb": ["ERR_NAME_NOT_RESOLVED - Search"]}, text="")
+    for intent in ("search", "wiki", "news"):
+        assert landing_error(intent, "ERR_NAME_NOT_RESOLVED - Search - Microsoft Edge", results) == ""
+    assert landing_error("site", "louvmuseum.com - Network error - Microsoft Edge", None) == "Network error"
+
+
+@pytest.mark.parametrize("control, value", [("display scaling", 125), ("zoom", 150), ("zoom level", 150),
+                                            ("screen timeout", 300), ("display", 125), ("text size", 200)])
+def test_non_level_controls_may_go_past_100(control: str, value: int) -> None:
+    assert value_question([Step("set_value", {"control": control, "value": value, "unit": "percent"})]) == ""
+
+
+@pytest.mark.parametrize("control", ["volume", "output volume", "alert volume", "brightness", "display brightness",
+                                     "sound", "sound level", "speakers"])
+def test_level_controls_stay_0_to_100(control: str) -> None:
+    assert value_question([Step("set_value", {"control": control, "value": 220, "unit": "percent"})])
+
+
+def test_no_with_a_name_or_a_request_is_a_new_request() -> None:
+    asked = check_heard("look up tacos on yelled")
+    assert asked.ask == "Did you mean Yelp?"
+    assert answer_to(asked, "No, Reddit") == ("new", "look up tacos on Reddit")
+    assert answer_to(asked, "No, open Yelp") == ("new", "open Yelp")
+    assert answer_to(asked, "no, search for tacos on google") == ("new", "search for tacos on google")
+    for bare in ("No.", "no thanks", "Nope", "No, that's wrong", "no no"):
+        assert answer_to(asked, bare) == ("drop", ""), bare
+    assert answer_to(asked, "Yes") == ("run", "look up tacos on yelp")
+
+
+@pytest.mark.parametrize("word, whole", [("newsweek", True), ("thesaurus", True), ("parkrun", True), ("banking", True),
+                                         ("shopify", True), ("louvmuseum", False), ("harvarduniversity", False)])
+def test_split_generic_splits_only_known_endings(word: str, whole: bool) -> None:
+    assert (split_generic(word) == word) is whole
+
+
+def test_a_file_is_never_asked_about_as_a_site() -> None:
+    got = check_heard("open budget report.docx", words=[("budget", 0.4), ("report.docx", 0.5)])
+    assert not got.ask
+    got = check_heard("open budget report", ["budget report.docx"], words=[("budget", 0.4)])
+    assert not got.ask
+    got = check_heard("open budgit thing", words=[("budgit", 0.4)])
+    assert got.ask.startswith("What did you mean?")  # "open" also opens apps and files: no "site" in the question
+    got = check_heard("go to budgit thing", words=[("budgit", 0.4)])
+    assert got.ask.startswith("Which site did you mean?")
+
+
+def test_inline_names_json_longer_than_a_file_name(tmp_path) -> None:
+    import json
+
+    from grounder_planner.assistant.heard import names_arg
+
+    names = [f"Quarterly report {i} final version.docx" for i in range(20)]
+    inline = json.dumps(names)
+    assert len(inline) > 255 and names_arg(inline) == names
+    f = tmp_path / "names.json"
+    f.write_text(json.dumps(["Notes"]))
+    assert names_arg(str(f)) == ["Notes"] and names_arg("") == []
+
+
+def test_a_live_turn_never_waits_for_the_app_list(monkeypatch) -> None:
+    import threading
+    import time
+
+    from grounder_planner.assistant import cli, heard, shell
+
+    gate = threading.Event()
+
+    class Slow:
+        def __init__(self, sh):
+            self.apps: list[str] = []
+
+        async def refresh(self):
+            gate.wait(5)  # a VM shell call that takes a while
+            self.apps = ["Notes"]
+            return self.apps
+
+        def names(self, labels):
+            return list(self.apps)
+
+    monkeypatch.setattr(heard, "ScreenNames", Slow)
+    monkeypatch.setattr(shell, "shell_from_env", lambda os_key: object())
+    runner = SimpleNamespace(args=SimpleNamespace(server_command="x", platform="windows", target="win-vm"),
+                             client=SimpleNamespace(labels={}))
+    names = cli.screen_names(runner)
+    names.preload()
+    t = time.monotonic()
+    assert names() == [] and time.monotonic() - t < 0.5  # the mic starts now; the list comes in the background
+    gate.set()
+    assert names(wait=True) == ["Notes"]  # a WAV clip may wait for it

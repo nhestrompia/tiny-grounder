@@ -1925,7 +1925,8 @@ second pack, the fine-tune and the Blood ports aren't used.
   - the listener: `start_interrupts(on_interrupt)` / `restart_interrupts()` / `stop_interrupts()`.
   `feed` goes to every open session, so one mic stream serves both the turn and the listener.
 - **Config** `[speech]` (config.py `SpeechConfig`): `asr` (default `tinyasr`), `tinyasr_pack`, `context_score` 1.3,
-  `interrupts`, `interrupt_score` 1.5, `pad_ms` 300, `beam`, `threads`. `planner/configs/voice-v6-tinyasr.toml` is
+  `interrupt_score` 1.5, `pad_ms` 300, `beam`, `threads`. grounder-voice is push-to-talk and opens no listener; the
+  listening engine (t3/voice-ux) opens one with `start_interrupts` or `open_stream(keywords=…)`. `planner/configs/voice-v6-tinyasr.toml` is
   voice-v6 with the section spelled out. I named it after v6 because the t3/voice-v8 branch owns `voice-v8*`.
 - **Where the names come from** (assistant/heard.py, shared by every backend): the same source the resolver
   already used, the file names in the session's receipts (`voice.known_names` → `TrackedClient.labels`), plus the
@@ -2213,6 +2214,24 @@ kw = speech.open_stream(keywords=INTERRUPT_WORDS, on_interrupt=cb)   # a keyword
 - `start_turn`/`finish_turn` and `start_interrupts` keep working as before.
 - Helper protocol changes are additive: `--lead-ms` (default 0); `--fallback-phrases` (U+001F-joined); `close SID` now also ends the worker thread (a close
   for an unknown ID answers "closed"); the final event has `"fallback"` and may have empty text with an n-best.
+
+### Review fixes (PR #59 review)
+
+- The "20 percent?" offer replaces the number and the unit said after it ("220 percent" → "20%", which compiles to
+  `set_value 20`; it was "20% percent", a select).
+- A browser error page is read from the title and breadcrumb, or from a near-empty page. Search, wiki and news
+  landings are never refused for one, so an article about ERR_NAME_NOT_RESOLVED is a real page.
+- The 0–100 check covers level controls only (volume, brightness, a sound or speaker level). Display scaling
+  125%, zoom 150% and a screen timeout of 300 pass.
+- A live turn never waits on the app list (a VM shell call, up to 20 s): the session asks for it in the background
+  as soon as it connects, and each turn uses the last one. WAV clips still wait for the first list.
+- "No, Reddit" puts Reddit in place of the heard name; "No, open Yelp" is a new request. Only a bare no drops.
+- `split_generic` splits only known endings (museum, university, …) and never a known site or a dictionary word
+  (newsweek, thesaurus, parkrun, banking stay whole).
+- A file ("budget report.docx", or a screen file's name) is never asked about as a site. After "open"/"pull up"
+  the question is "What did you mean?", not "Which site".
+- `--names-json` parses inline JSON before it tries a path (a long list raised ENAMETOOLONG).
+- `[speech] interrupts` is gone: grounder-voice is push-to-talk and never read it.
 
 ## Known gaps
 
