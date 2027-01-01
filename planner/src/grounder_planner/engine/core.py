@@ -338,7 +338,7 @@ class Engine:
             self.set_state("starting", "target")
             self.runner = self.make_runner()
             self.connecting = self._spawn(self.connect_target())
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:  # speech backends exit when a helper is missing
             self.set_state("error", f"{type(exc).__name__}: {exc}"[:300])
             self.emit("error", code="startup_failed", message=f"{type(exc).__name__}: {exc}"[:500])
             self.ready.set()

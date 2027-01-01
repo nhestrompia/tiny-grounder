@@ -71,7 +71,7 @@ def stage(bundle: Path, triple: str, clips: list[Path], exe: str) -> bytes:
         tar.add(bundle / "resources" / "engine", "engine")
         tar.add(bundle / "binaries" / f"tinyasr-helper-{triple}{exe}", f"bin/tinyasr-helper-{triple}{exe}")
         for src, rel in speech_files():
-            tar.add(src, rel)
+            tar.add(src.resolve(), rel)  # the Hugging Face cache holds symlinks to blobs
         for c in clips:
             tar.add(c, f"clips/{c.name}")
     return buf.getvalue()
@@ -343,7 +343,7 @@ async def one(vm, clip: Path, args: argparse.Namespace) -> dict:
         checks["engine_file_private"] = out["engine_file_access"] == "600" if vm.name == "mac" else True
         await vec.drive(f"ws://127.0.0.1:{local_port}/", info["token"], args, t0, seen, checks, out)
         await asyncio.sleep(3)  # the engine's shutdown
-    except (asyncio.TimeoutError, OSError) as exc:
+    except Exception as exc:  # a timeout, a dropped connection: this request failed, the next one still runs
         out["error"] = f"{type(exc).__name__}: {exc}"[:300]
     finally:
         sampler.stop_ev.set()

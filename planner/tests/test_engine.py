@@ -772,3 +772,37 @@ def test_engine_setup_with_remote_llm_downloads_no_gguf(monkeypatch, tmp_path):
     eng2 = core.Engine(core.EngineOptions(check_permissions=False, model="e4b", llm_url="http://h:1"))
     eng2.setup()
     assert eng2.choice.key == "e4b" and eng2.llm_url == "http://h:1"  # flags win over the file
+
+
+def test_find_binary_takes_the_bundles_triple_whatever_the_arch(monkeypatch, tmp_path):
+    # an x64 build emulated on ARM64 Windows (or any arch mismatch): the one suffixed binary in the bundle is used
+    (tmp_path / "tinyasr-helper-x86_64-pc-windows-msvc.exe").write_bytes(b"MZ")
+    monkeypatch.setenv("GROUNDER_VOICE_BIN_DIR", str(tmp_path))
+    monkeypatch.setattr(paths.sys, "platform", "win32")
+    monkeypatch.setattr(paths, "target_triple", lambda: "aarch64-pc-windows-msvc")
+    monkeypatch.setattr(paths.shutil, "which", lambda name: None)
+    assert paths.find_binary("tinyasr-helper").endswith("tinyasr-helper-x86_64-pc-windows-msvc.exe")
+    assert paths.find_binary("llama-server") == ""
+
+
+def test_a_speech_backend_exit_is_a_startup_error_not_a_dead_daemon():
+    class NoHelper(FakeEngine):
+        def make_asr(self):
+            raise SystemExit("speech unavailable: tinyasr-helper not built")
+
+    async def go():
+        eng = NoHelper()
+        srv, port = await running(eng)
+        c = Client(await connect(srv, port))
+        try:
+            st = await c.until(lambda m: m["type"] == "state" and m["phase"] == "error")  # replayed on connect
+            assert "tinyasr-helper" in st["detail"] and eng.phase == "error"
+            await c.send(type="text", request="open notes")  # still answering
+            err = await c.until(lambda m: m["type"] == "error")
+            assert err["code"] in ("not_ready", "unavailable")
+        finally:
+            await c.ws.close()
+            await eng.shutdown()
+            await srv.close()
+
+    asyncio.run(go())

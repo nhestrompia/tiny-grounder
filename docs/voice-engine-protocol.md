@@ -25,7 +25,9 @@ grounder-engine serve --parent-pid <app pid>        # the product: drives this c
 | `--parent-pid PID` | exit when the app process is gone (pass the app's own pid) |
 | `--target local\|mac-vm\|win-vm` | the computer to drive for this run; default: the saved setting (`local` the first time) |
 | `--no-download` | never download models; a missing one is a `setup` failure |
-| `--model e4b\|e2b` | skip the RAM-based choice |
+| `--model KEY` | a model from the engine config (`e4b`, `e2b`, or one added in `engine.toml`): skip the RAM-based choice |
+| `--engine-config PATH` | an `engine.toml` in place of the per-user one (see "Engine config") |
+| `--llm-url URL` | use the llama-server at this URL (e.g. another computer): none is started here, no GGUF is downloaded |
 | `--reuse-llama URL` | reuse a running llama-server when it serves the same GGUF (development; never stopped by the daemon) |
 | `--llama-server PATH`, `--tinyasr-helper PATH` | explicit binaries (default: the bundle layout below, then PATH) |
 | `--audio a.wav ...` | 16 kHz mono WAV clips instead of the microphone (tests and VM checks) |
@@ -119,9 +121,10 @@ crashed), and the engine stays usable.
 |---|---|
 | `permission.microphone`, `permission.accessibility`, `permission.screen_recording` (macOS) | `granted`, `denied`, `not_determined`, `restricted`, `unknown` |
 | `permission.windows_microphone` (Windows: Settings > Privacy > Microphone, incl. desktop apps) | `granted`, `denied`, `unknown` |
-| `ram` | `ok`, `warning` (`detail` says which model is used), with `ram_gb` |
+| `config` | `ok`, with `model` (the chosen key), `llm` (`"local"` or the remote URL), `planner_config`, `sources` (the engine config files read) |
+| `ram` | `ok`, `warning` (`detail` says which model is used), with `ram_gb` and `model` |
 | `model.e4b` / `model.e2b`, `model.tinyasr`, `model.silero`, `model.smart-turn` | `verifying`, `downloading` (with `progress`, `bytes`, `total`), `ok`, `missing`, `failed` |
-| `llm` | `starting`, `ok` (`shared: true` when reused), `failed`, `restarted` |
+| `llm` | `starting`, `ok` (`shared: true` when reused; `remote: true` and `served` with `llm_url`), `failed`, `restarted` |
 | `speech` | `loading`, `ok`, `restarted` |
 | `target` | `connecting`, `ok` (`ms`), `failed` (`detail`) |
 
@@ -208,6 +211,48 @@ A question: `← ask{id:"a1", question:"I can't find 'alerts' here. Did you mean
 - **Shell skills** (volume, appearance, screenshots): `GROUNDER_VOICE_SHELL=local` for the local target (bash or
   PowerShell in the user's session), the VM shell for the VM targets.
 
+## Engine config
+
+The model choice and the llama-server arguments come from files, not code, so a new model or quantization drops in
+without a build:
+
+- `configs/engine/models.toml`, shipped in the bundle (`planner/configs/engine/models.toml`): the catalog of
+  `[models.<key>]` and the RAM rule (`default`, `low_ram_model`, `low_ram_gb`);
+- the per-user `engine.toml` in the state folder (or `--engine-config PATH`, or `$GROUNDER_VOICE_ENGINE_CONFIG`),
+  optional, overriding the catalog key by key. Flags (`--model`, `--config`, `--llm-url`, `--reuse-llama`,
+  `--llama-server`) override both. Unknown keys are an error (`startup_failed`), so typos don't pass silently.
+
+```toml
+model = "e4b-q3"                 # a catalog key; "" or "auto": the RAM rule
+low_ram_gb = 16                  # under this, low_ram_model (only when the model runs on this computer)
+config = ""                      # a planner config in place of the model's (a bare name: a shipped config)
+llm_url = ""                     # a llama-server elsewhere, e.g. "http://127.0.0.1:18091": nothing started here,
+                                 # no GGUF downloaded, no RAM rule; health-checked, never restarted or stopped
+
+[llama]                          # llama-server arguments, over the planner config's [runtime]
+ctx = 16384
+slots = 3
+gpu_layers = 99
+# extra_args = [...]             # replaces the config's extra_args (speculative decoding, ...)
+add_args = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]   # appended after them
+binary = ""                      # a llama-server binary in place of the bundled one
+
+[models.e4b-q3]                  # a new model: downloaded (url + sha256 required) ...
+label = "Gemma 4 E4B (Q3_K_M)"
+url = "https://huggingface.co/<repo>/resolve/<revision>/<file>.gguf"
+file = "<file>.gguf"
+sha256 = "<64 hex>"
+size = 0
+config = "voice-v6-tinyasr.toml" # the planner config it runs with (default voice-v6-tinyasr.toml)
+overrides = { "planner.max_elements" = 40 }   # optional planner-config overrides for this model
+
+[models.mine]                    # ... or a GGUF already on disk (path relative to this file), sha256 optional
+path = "models/my-model.gguf"
+```
+
+The chosen model's `file` and `sha256` go into the planner config the runner uses (`model.file`, `model.sha256`),
+so traces record the GGUF that actually ran. `grounder-engine serve --check-bins` prints the resolved engine config.
+
 ## Models (first run)
 
 Downloaded into `<data>/models/`, pinned by URL revision and sha256, resumed with HTTP Range from a `.part` file,
@@ -222,7 +267,7 @@ Hugging Face cache or `~/.cache/grounder-voice` is used in place.
 | Silero VAD v6.3 | `snakers4/silero-vad` @ `63d4a2a7` | 2 MB | `f6f4407b…` |
 | Smart Turn v3.2 CPU | `pipecat-ai/smart-turn-v3` @ `f766f81d` | 8 MB | `2bb02631…` |
 
-Full hashes: `engine/setup.py`. Nothing is bundled in the installer and nothing is committed.
+Full hashes: `planner/configs/engine/models.toml` (speech models: `engine/setup.py`). Nothing is bundled in the installer and nothing is committed.
 
 ### Low-RAM model
 

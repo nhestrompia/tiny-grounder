@@ -118,17 +118,26 @@ def find_binary(name: str, explicit: str = "", dev: list[Path] | None = None) ->
         return explicit
     exe = exe_name(name)
     triple = target_triple()
-    for d in [*bin_candidates(), *(dev or [])]:
+    dirs = [*bin_candidates(), *(dev or [])]
+    for d in dirs:
         for cand in (d / exe, d / exe_name(f"{name}-{triple}")):
             if cand.is_file():
                 return str(cand)
+    os_part = target_triple().split("-", 1)[1]
+    for d in bin_candidates():  # the bundle ships one build per OS: take its triple whatever the arch says
+        found = sorted(d.glob(exe_name(f"{name}-*-{os_part}"))) if d.is_dir() else []
+        if found:
+            return str(found[0])
     return shutil.which(name) or ""
 
 
 def target_triple() -> str:
     import platform
+    import sysconfig
 
     mach = platform.machine().lower()
+    if sys.platform == "win32":  # this build's arch: an x64 build emulated on ARM64 still runs x64 binaries
+        mach = sysconfig.get_platform().split("-")[-1].lower()  # win-amd64 | win-arm64
     arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}.get(mach, mach)
     if sys.platform == "darwin":
         return f"{arch}-apple-darwin"
