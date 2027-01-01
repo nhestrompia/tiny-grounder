@@ -2341,9 +2341,9 @@ sets. Pass counts use the fixed checkers (see Disclosure). No Haiku runs on this
 | set | before: pass / claimed-but-failed | after: pass / claimed-but-failed | code measured |
 |---|---|---|---|
 | Win web v8 (34) | 15 / 2 | **31 / 0** | composite, 709fc07b → 1e6fbb91 (below) |
-| Mac v8 (12) | 3 / 3 | **9 / 0** | 9bf2d8ab (Mac VM down after) |
+| Mac v8 (12) | 3 / 3 | **10 / 0** | efbb77b8, after the VM restart (9 / 0 at 9bf2d8ab) |
 | Win v5+v6 regression (37) | 32 / 0 (first pass 29) | **36 / 0**, first pass | f786d4d1 |
-| Mac v5+v6 regression (35) | 31 / 0 | **34 / 0** | 9bf2d8ab |
+| Mac v5+v6 regression (35) | 31 / 0 | **34 / 0** | efbb77b8 (also 34 / 0 at 9bf2d8ab) |
 | keep-browser sequence, Win (8) | 6 / 0 (first attempt 0/8) | **8 / 0**, first attempt | f786d4d1 |
 
 The Win v8 composite takes each task's last run. 27 tasks come from 709fc07b. The rows later rounds changed were rerun:
@@ -2500,14 +2500,52 @@ flagged a task value. Planner tests: 1075 passed, 8 skipped. Root `tests/`: 3416
 - **Still needed:** the VM's GUI session has to be fixed, which is not mine to do: it needs the VM GUI. The last
   valid Mac measurement is still 9bf2d8ab (Mac v8 9/12, Mac v5+v6 34/35).
 
+### Mac after the VM restart (efbb77b8)
+
+- **VM state before the runs:** the user restarted the VM. `NSWorkspace.frontmostApplication` works over ssh again
+  (TextEdit in front, so no `open -a Finder` was needed). One read-only tiny-grounder snapshot through
+  `tools/vm_mcp` returned a normal ax tree. macOS had restored the earlier leftover apps (Calculator, Safari,
+  TextEdit, Notes, Maps, Tips, Contacts, Photos). They were closed the way the Mac bench's `quit_app` does it (quit
+  saving no, then kill), Finder's windows were closed, and only Finder was left, in light mode. Before that, another
+  agent's Grounder Voice test app was in front (mock engine, its own screenshots). The runs waited until it had quit
+  on its own.
+- **Guard:** the same VM guard as before, plus the host load gate at 6. Free memory stayed between 57% and 83% with
+  0 swapouts, WindowServer stayed up, and every task ended in light mode.
+
+| set | 9bf2d8ab (last valid) | **efbb77b8** | claimed-but-failed |
+|---|---|---|---|
+| Mac v8 (12) | 9 / 12 | **10 / 12** | 0 |
+| Mac v5+v6 regression (35) | 34 / 35 | **34 / 35** | 0 |
+
+- **Changed rows:**
+  - m8-convert-2 now passes: Bing's consent buttons are declined (decline_button).
+  - m8-play-4 now fails, honestly: YouTube's first result was a sponsored card that leads to epidemicsound.com. The
+    click left youtube.com, and the agent stopped and said so.
+- **Still failing:** m8-settings-1 and m8-settings-2 (TextEdit settings, no skill for them), and m6-playfile-1.
+  m6-playfile-1 is now an honest stop within the open budget ("did not start playing in Music") instead of raising
+  the window by the file's name.
+- **Latency (plan / first / done, median, p90):**
+  - Mac v8: 1.75 / 1.75 / 17.31 s, p90 4.16 / 4.17 / 37.52 s (9bf2d8ab: 0.67 / 0.67 / 11.88 s, p90 21.27 s).
+  - Mac v5+v6: 0.64 / 0.69 / 6.21 s, p90 1.95 / 2.69 / 22.58 s (9bf2d8ab: 0.62 / 0.62 / 4.59 s, p90 16.19 s).
+- **Why the runs are slower:** the VM is slower after the restart, not the code. tiny-grounder's own `open` and
+  Safari acts take longer: `open Maps` took 9.6 s against 5.4 s, with identical planner steps. An interleaved A/B
+  in the same window (old, new, old, new; the 9bf2d8ab and efbb77b8 worktrees) gave:
+  - m5-maps-1: 7.9 / 5.7 s old against 7.3 / 5.4 s new;
+  - m5-read-1: 23.6 / 29.2 s old against 32.0 / 28.4 s new.
+  No file under grounder_tool/, grounder/ or demo/ differs between the two heads. The Mac v8 plan median is also
+  higher (1.75 s against 0.67 s). During the runs the host shared the GPU with other agents' model servers and a
+  distillation job; the load gate only holds a task's start. These latencies are therefore not comparable with the
+  9bf2d8ab ones, and they are not claimed as a regression or an improvement.
+- **The m8 play answers** say "opened ''" (the opened video's name is empty on macOS), although the checker sees the
+  video playing. It's cosmetic; left for later.
+
 ## Known gaps
 
-- **voice-v8:** Win web v8 31/34 with 0 claimed-but-failed (15/34, 2 before). Mac v8 9/12 with 0 (3/12, 3 before), but
-  only measured up to 9bf2d8ab: the Mac VM went down, and after its re-login ssh processes can't see the front app
-  (no GUI automation). Regressions: Win v5+v6 36/37, Mac v5+v6 34/35, keep-browser
-  sequence 8/8. Mac v8's median done is 0.8 s slower. Still open: the Windows "Select an app" picker is not in
-  tiny-grounder's window list, a named site's sub-page (lichess puzzle), the GitHub star counts, a Bing cookie banner
-  in Safari, and TextEdit settings. See the voice-v8 section.
+- **voice-v8:** Win web v8 31/34 with 0 claimed-but-failed (15/34, 2 before). Mac v8 10/12 with 0 (3/12, 3 before), on
+  efbb77b8 after the VM restart. Regressions: Win v5+v6 36/37, Mac v5+v6 34/35, keep-browser sequence 8/8. The Mac
+  medians after the restart are slower, as is 9bf2d8ab's code in the same window (VM speed, not the code). Still open: the Windows "Select an app" picker is not in
+  tiny-grounder's window list, a named site's sub-page (lichess puzzle), the GitHub star counts, YouTube's
+  sponsored first result on Mac, and TextEdit settings. See the voice-v8 section.
 
 - **voice-ux v3:** short commands are at 90.6% tuned and 81.9% held-out (target 95%). The listener no longer drops
   short words. What's left is the recognizer. Held-out interrupts are at 88% (target 90%). Background requests
