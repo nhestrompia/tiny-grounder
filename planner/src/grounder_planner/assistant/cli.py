@@ -71,12 +71,18 @@ class Recorder:
         self.frames: list[Any] = []
         self.stream = None
 
-    def start(self) -> None:
+    def start(self, on_audio: Any = None) -> None:
+        """``on_audio(samples)``: each block as it arrives (a streaming recognizer decodes while the user speaks)."""
         import sounddevice as sd
 
         self.frames = []
-        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-                                     callback=lambda data, n, t, status: self.frames.append(data.copy()))
+
+        def block(data, n, t, status) -> None:
+            self.frames.append(data.copy())
+            if on_audio is not None:
+                on_audio(data[:, 0].copy())
+
+        self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=block)
         self.stream.start()
 
     def stop(self):
@@ -99,12 +105,30 @@ class Transcriber:
         self.speech = cfg.speech
         self.asr = make_asr(cfg.speech)
 
+    @property
+    def streams(self) -> bool:
+        return hasattr(self.asr, "start_turn")
+
     def __call__(self, samples, names: list[str] | None = None) -> tuple[str, str]:
-        """(what was heard, the request to act on)."""
+        """(what was heard, the request to act on): one decode of the whole span."""
         from .heard import resolve_request
 
         heard = str(self.asr.transcribe(samples, context=names or [])).strip()
         return heard, (resolve_request(heard, names or []) if heard else "")
+
+    # streaming recognizers (TinyASR): the turn is decoded while it is spoken; only the finish follows speech end
+    def begin(self, names: list[str] | None = None) -> None:
+        self.names = list(names or [])
+        self.asr.start_turn(self.names)
+
+    def feed(self, samples) -> None:
+        self.asr.feed(samples)
+
+    def end(self) -> tuple[str, str]:
+        from .heard import resolve_request
+
+        heard = self.asr.finish_turn().text.strip()
+        return heard, (resolve_request(heard, self.names) if heard else "")
 
     def close(self) -> None:
         close = getattr(self.asr, "close", None)
@@ -369,8 +393,17 @@ def inputs(args: argparse.Namespace, names: Any = None):
                 audio = np.asarray(samples, dtype="float32")  # already in [-1, 1]
                 print(f"[{Path(clip).name}]")
                 screen = names()  # collected before the turn ends (live: while the user speaks)
-                heard_at = time.monotonic()  # the clip has ended: speech end
-                text, request = asr(audio, screen)
+                if asr.streams:
+                    # fed as a mic would (the decoder keeps up live; here it is drained before speech end)
+                    asr.begin(screen)
+                    for i in range(0, len(audio), 1600):
+                        asr.feed(audio[i:i + 1600])
+                    asr.asr.drain()
+                    heard_at = time.monotonic()  # the clip has ended: speech end
+                    text, request = asr.end()
+                else:
+                    heard_at = time.monotonic()  # the clip has ended: speech end
+                    text, request = asr(audio, screen)
                 yield text, heard_at, (time.monotonic() - heard_at) * 1000, request
         finally:
             asr.close()
@@ -381,14 +414,21 @@ def inputs(args: argparse.Namespace, names: Any = None):
         while True:
             try:
                 input("[Enter] to talk ")
-                rec.start()
                 screen = names()
+                if asr.streams:
+                    asr.begin(screen)
+                rec.start(asr.feed if asr.streams else None)
                 input("listening... [Enter] when done ")
             except (EOFError, KeyboardInterrupt):
                 return
             samples = rec.stop()
             heard_at = time.monotonic()
-            text, request = asr(samples, screen) if len(samples) > SAMPLE_RATE // 4 else ("", "")
+            if asr.streams:
+                text, request = asr.end()
+                if len(samples) <= SAMPLE_RATE // 4:
+                    text, request = "", ""
+            else:
+                text, request = asr(samples, screen) if len(samples) > SAMPLE_RATE // 4 else ("", "")
             asr_ms = (time.monotonic() - heard_at) * 1000
             if not text:
                 print("  (heard nothing)")
@@ -410,13 +450,23 @@ def screen_names(runner: Runner) -> Any:
     shell = shell_from_env(WIN if platform == "windows" else MAC)
     screen = ScreenNames(shell)
 
+    import threading
+
+    def refresh() -> None:
+        try:
+            asyncio.run(screen.refresh())
+        except RuntimeError:
+            pass
+
     def names() -> list[str]:
-        # the target shell runs only inside the connected session (it holds the VM lock: tools/vm_shell.py)
+        # the target shell runs only inside the connected session (it holds the VM lock: tools/vm_shell.py). The first
+        # turn waits for the app list; later turns use the last one and refresh it in the background, so recording and
+        # the recognizer's context never wait on the shell.
         if shell is not None and runner.client is not None:
-            try:
-                asyncio.run(screen.refresh())
-            except RuntimeError:
-                pass
+            if not screen.apps:
+                refresh()
+            else:
+                threading.Thread(target=refresh, name="screen-names", daemon=True).start()
         client = runner.client
         return screen.names(getattr(client, "labels", {}) if client is not None else {})
 

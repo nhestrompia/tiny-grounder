@@ -189,3 +189,21 @@ def test_real_helper_silence_and_rss():
         assert 20e6 < asr.peak_rss() < 1e9
     finally:
         asr.close()
+
+
+def test_grounder_voice_audio_clips_stream_through_tinyasr(fake, tmp_path):
+    import argparse
+    import wave
+
+    from grounder_planner.assistant.cli import inputs
+
+    clip = tmp_path / "c.wav"
+    with wave.open(str(clip), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(np.zeros(4800, dtype="<i2").tobytes())
+    args = argparse.Namespace(once="", typed=False, audio=[str(clip)], config="", asr="tinyasr")
+    (heard, _, asr_ms, request), = list(inputs(args, lambda: ["invoice.pdf"]))
+    # streamed in 0.1 s blocks, the 300 ms pad at finish, the first screen name as context
+    assert heard == "heard 4800 pad 300 invoice.pdf" and request == heard and asr_ms >= 0
