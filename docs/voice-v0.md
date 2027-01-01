@@ -2468,10 +2468,43 @@ Ten fixes from the PR review, each with a regression test that fails on the old 
 - **Screen-read note:** it also lands on translations without accents ("Vielen Dank (read from the screen; …)").
 - **Planner tests at 4c2206dd:** 1072 passed, 8 skipped.
 
+### Mac after the VM came back (4bf8d39a)
+
+**Two Mac fixes from the dev traces** (unit-tested; not measured live, see below):
+- **m6-playfile-1:** Finder's open sent the .aiff to Music, the Mac's default. The step then:
+  - read Music's now-playing track once, about 2 s later, before Music had imported and started the file;
+  - raised a "doorbell recording" window that a player never has, in two 5.8 s timeouts, which used up the 14 s
+    budget.
+
+  A player (Music, TV) is now polled for its now-playing track within the budget and never raised by the file's
+  name.
+- **m8-convert-2:** Safari's find lists Bing's consent buttons as role-less navigation matches (`{"type":
+  "navigation", "text": "Reject"}`). The decline wanted role "button", so the banner stayed over the converter. On
+  macOS, a role-less navigation match whose whole label is a decline now counts. A sentence or plain text that
+  mentions "Reject" does not.
+
+**4bf8d39a also:** two comments now use a generic file name, since `test_planner_comments_name_no_task_values`
+flagged a task value. Planner tests: 1075 passed, 8 skipped. Root `tests/`: 3416 passed, 81 skipped.
+
+**Mac passes at 4bf8d39a: not counted.**
+- **What happened:** the Mac v8 set (12) and the Mac v5+v6 regression (35) ran under a VM guard. Before each task
+  the guard checked that WindowServer was up, free memory was at least 25% and the VM's load was at most 12. It also
+  read the appearance after each task.
+- **The VM stayed healthy:** 66–71% free memory, 0 swapouts, WindowServer up, light mode after every task.
+- **Why the rows don't count:** since the VM's re-login, `NSWorkspace.frontmostApplication` is nil for every ssh
+  process (a JXA probe over ssh returns nil, while System Events still sees Safari in front). tiny-grounder's
+  `axdump` therefore reports "no frontmost application" / "the target application did not become frontmost", and
+  every GUI step failed. Only shell-verified tasks passed (1/12, 11/35), with 0 claimed-but-failed.
+- **Where they are:** the rows are in `mac-no-frontmost-4bf8d39a/`.
+- **The guard now stops at once** when that probe returns nil.
+- **Still needed:** the VM's GUI session has to be fixed, which is not mine to do: it needs the VM GUI. The last
+  valid Mac measurement is still 9bf2d8ab (Mac v8 9/12, Mac v5+v6 34/35).
+
 ## Known gaps
 
 - **voice-v8:** Win web v8 31/34 with 0 claimed-but-failed (15/34, 2 before). Mac v8 9/12 with 0 (3/12, 3 before), but
-  only measured up to 9bf2d8ab: the Mac VM went down. Regressions: Win v5+v6 36/37, Mac v5+v6 34/35, keep-browser
+  only measured up to 9bf2d8ab: the Mac VM went down, and after its re-login ssh processes can't see the front app
+  (no GUI automation). Regressions: Win v5+v6 36/37, Mac v5+v6 34/35, keep-browser
   sequence 8/8. Mac v8's median done is 0.8 s slower. Still open: the Windows "Select an app" picker is not in
   tiny-grounder's window list, a named site's sub-page (lichess puzzle), the GitHub star counts, a Bing cookie banner
   in Safari, and TextEdit settings. See the voice-v8 section.
