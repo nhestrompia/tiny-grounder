@@ -2253,7 +2253,157 @@ Checked after the fixes:
   w6-read-2 ("Lake Beckle").
 - w6-translate-1 ("goodnight" for "good night"), w6-define-1 and w5-open-1 fail with a correct transcript.
 
+## voice-aec: talk over spoken replies on laptop speakers (Jan 1, 2027)
+
+MVP requirement: people talk however they want. No headphones: the user talks over the agent's spoken replies on
+normal laptop speakers, and the agent never hears itself. Branch t3/voice-aec, on t3/voice-v0 after PR #60.
+
+### What runs (`speech/duplex.py` `make_duplex`, best first)
+
+| platform | mic path | gate while a reply plays | status |
+|---|---|---|---|
+| macOS | voice-processing I/O (`VPIOSource`, planner/speech/vpio_helper): Apple's AEC and noise suppression against the reply the helper itself plays; other apps' audio ducked as little as macOS allows (`AVAudioVoiceProcessingOtherAudioDuckingConfiguration`, advanced ducking off, level `.min`, macOS 14+) | `LevelGate` | built and type-checked; **never run** (it would open this Mac's mic). The default with spoken replies on once the helper is built. |
+| Windows | communications capture (`WasapiSource`, planner/speech/wasapi_helper): shared-mode WASAPI on the default communications endpoints, `AudioCategory_Communications`, `IAcousticEchoCancellationControl::SetEchoCancellationRenderEndpoint` to our render endpoint (Windows 11 22H2+), `IAudioEffectsManager` to see whether an AEC effect is on | `LevelGate` when Windows' AEC is on; else WebRTC AEC3 + `EchoGate` on the helper's raw capture | compiled with Windows' own csc and started once on the Windows VM: it opened both streams and reported `"aec":"none"` (the VM's virtual device has no AEC effect), then exited cleanly. **Not verified on real audio** (the VMs have none). |
+| both | `DeviceDuplex`: WebRTC AEC3 (the `aec` extra) + `EchoGate` | `EchoGate` | what the numbers below measure |
+| both | no canceller | — | headphones only |
+
+A helper that won't start (no mic permission, no device) falls back to AEC3 + the gate (`OSFirst`). AEC3 is the
+last fallback everywhere.
+
+### The double-talk gate (`speech/echogate.py`)
+
+The barge-in misses of v2/v3 were AEC3's suppressor removing the user's onset under loud echo, and the self-triggers
+were its residual in reverberant rooms, which Silero calls speech at any level. A gate on AEC3's output alone can't fix
+both (best v2 gate: 1 self-trigger and 43/60 barge-ins). So the gate looks at the raw mic beside AEC3:
+
+- **Echo prediction**, per FFT bin (512 window, 256 hop): the reference delayed by the output latency, smeared by a
+  reverb tail (110 dB/s), times a coupling learned only while AEC3 says the mic is echo alone. It starts at 0 dB and
+  moves up fast and down slowly, so it over-predicts rather than under.
+- **Unexplained energy**: mic power 13 dB above the predicted echo. A Wiener gain gives a near-end estimate (echo out
+  where it dominates, the user kept where they dominate); the gate's own Silero runs on it.
+- **Decision**, per listener frame while a reply (or its tail) is on: the user iff unexplained ≥ -42 dBFS and Silero
+  ≥ 0.5 on the near-end estimate, or ≥ -55 dBFS and ≥ 0.9. Otherwise the listener's VAD decides as before.
+- **Output latency** on a device: unknown at first (0–160 ms searched), then estimated by correlating the mic's and
+  the reference's per-bin log power; the window moves only when the peak moves ≥ 2 hops, and moving it keeps the
+  prediction continuous (the coupling is scaled up by at most 10 dB where the new window is lower).
+- **Clicks**: a 2 ms block of AEC3's output 12 dB above the rest of the window carries no unexplained energy
+  (keyboard clicks over the echo were the stress set's last self-triggers).
+- The decision rides on the audio: the gate pushes `gated` chunks (an ndarray with per-sample probabilities), released
+  one 512-sample frame at a time once decided (16–48 ms after the frame ends). The daemon's GatedSource, taps and its
+  inserted silence forward chunks unchanged, so decisions stay aligned.
+- **Own words**: a committed transcript that is ≥ 85% of our current or just-finished reply's words in order (3+
+  words) is ignored (`turns.is_echo`, "echo of our reply"), in case anything gets past the gate.
+- **VPIO / Windows AEC path** (`LevelGate`, no raw mic): while the reference's tail is loud, a frame counts only with
+  Silero ≥ 0.7, above -50 dBFS and within 25 dB of the reference tail. Untested on real devices.
+
+Rejected on the way (offline, runs/voice-aec/study, local only): a linear NLMS/FDAF canceller of our own (about 7 dB
+ERLE against the speaker's clipping: abandoned), an energy gate on AEC3's output (0 self-triggers cost 11/30
+barge-ins), `min` over a frame's two hops against clicks (barge-in 30 → 24 on the stress set), a harsher near-end
+suppression (no better), a stricter threshold until the latency is known (didn't fix the two stress cases; the
+window switch did).
+
+### Loopback rig (tools/voice_ux_echo.py, real time, AEC3 + the gate with the latency estimated as on a device)
+
+Same rig and cases as v2/v3: seed 0 is the set the earlier rounds tuned on, seed 1 the held-out draw. `--stress` is
+new: latency 10–120 ms, echo up to -3 dB, RT60 0.35–0.7 s, speaker drive 1–3, -42 dBFS noise and keyboard clicks (4 a
+second, -20 dBFS peaks). Stress seed 2 was looked at while fixing the click and latency-switch cases; stress seed 3
+was never looked at.
+
+| test | target | seed 0 (tuned in v2/v3) | seed 1 (held-out) | stress seed 2 (looked at) | stress seed 3 (never looked at) |
+|---|---|---|---|---|---|
+| 50 replies: self-triggers | 0 | **0** | **0** | **0** | **0** |
+| 30 barge-ins: detected | all | 30 | 30 | 28 ✗ | 29 ✗ |
+| barge-in ≤ 300 ms | ≥ 90% | **29/30 (97%)** | **29/30 (97%)** | 25/30 (83%) ✗ | **27/30 (90%)** |
+| barge-in p50 / p90 / max | — | 116 / 245 / 327 ms | 129 / 239 / 396 ms | 129 / 269 / 429 ms | 97 / 239 / 444 ms |
+| routed right | — | 23/30 | 21/30 | 18/30 | 15/30 |
+
+Before (AEC3 alone, the same rig): v2/v3 seed 1 had 10/50 self-triggers and 23/30 ≤ 300 ms; this round's no-gate runs
+had 9/50 and 23/30 (seed 1) and 11/50 and 21/30 (stress seed 2).
+
+- Every self set includes rooms with RT60 ≥ 0.35 s (167 of the 200 replies: 32 and 35 of seeds 0 and 1, all 100 stress replies; 101 at RT60 ≥ 0.5 s).
+- Barge-in latency is wall time from the user's first sample to the listener's onset event (when the reply ducks),
+  including the gate's release delay.
+- AEC3 + gate CPU: 0.018 s per audio second (AEC3 alone was 0.024 in v3 on a less loaded machine: the gate costs little).
+
+Offline, the same cases without real time or ducking (runs/voice-aec/study; s3 is the stress rooms with quieter users,
+-24/-30/-36 dBFS):
+
+| set | self-triggers / 50 | barge-ins ≤ 300 ms / 30 | p50 |
+|---|---|---|---|
+| s0 (seed 0) | 0 (AEC3 alone: 10) | 29 (22) | 93 ms (141) |
+| s1 (seed 1) | 0 (9) | 29 (22) | 104 ms (114) |
+| s2 (stress) | 0 (8) | 28 (16) | 110 ms (180) |
+| s3 (stress, quieter users) | 0 (10) | 19 (11) | 138 ms (191) |
+
+The thresholds were chosen on s0; s2 broke ties and found the click and latency-switch cases; s3 was examined for the
+two latency-switch self-triggers. With the rig's true latency instead of the estimate: 0 self-triggers on all four, 30/29/28/18 within 300 ms.
+
+### What routing still misses (not a gate problem)
+
+"Routed right" (the reply stops, pauses or goes on as it should) is 23/30 and 21/30 on seeds 0 and 1, about where v2/v3 were (17–22/30). The
+onsets are caught; the words aren't. Short commands said over the reply reach TinyASR through AEC3's suppressor, which
+removes them under double talk ("Stop." came back empty, "Open Notes." as "Over notes."). Neither the gate's near-end
+estimate (it carries the echo residual, which gets transcribed) nor the raw mic does better offline, and pausing the
+reply sooner (duck -30 dB, pause after 0.15 s) got 22/30, the same as the defaults. The OS cancellers (VPIO, the
+Windows AEC APO) are full-duplex designs and should do better here, but can't be measured without a device.
+
+### The echo test (user-run)
+
+`grounder-voice echo-test [--aec auto|os|webrtc|none] [--tries 3] [--json]` plays three short replies while recording
+(stay quiet: any onset is a self-trigger), then a longer reply that asks you to talk over it, three times: caught or
+not, and the time from your voice starting (estimated from the gate's unexplained energy) to the reply ducking. Plain
+output, nothing recorded or sent; `--json` adds one line for the app's settings button. Tested on the loopback rig in
+the unit tests; never run here.
+
+On a Mac, from the repo root (speakers at your usual volume, no headphones; the terminal asks for microphone access the
+first time):
+
+```sh
+cd planner
+uv sync --extra speech --extra aec
+speech/vpio_helper/build.sh
+uv run grounder-voice echo-test               # macOS voice processing (what spoken replies use by default)
+uv run grounder-voice echo-test --aec webrtc  # the fallback: WebRTC AEC3 + the double-talk gate
+```
+
+On Windows: `powershell -File planner\speech\wasapi_helper\build.ps1`, then `uv run grounder-voice echo-test`.
+
+### For the engine daemon (t3/voice-engine)
+
+`speech.duplex.DuplexFeed` is an `engine.audio.Feed` (`start(push)` / `stop()`) for when `voice_replies` is on:
+
+- `source.open(DuplexFeed(device=settings.mic_device))` instead of `MicFeed(...)`;
+- `_speak(text)`: `samples = await asyncio.to_thread(tts.render, text)`, then `feed.say(samples, text)`; the phase
+  is `speaking` while `feed.speaking`, and `feed.player.done` is the event to wait on;
+- `_stop_speaking()`: `feed.stop_speaking()`;
+- `ReplyController(feed.player, listener)` ducks, pauses and stops the reply on the user's speech, and
+  `classifier.replying = lambda: feed.speaking`, `classifier.spoken = feed.player.recent_text`;
+- `feed.mode` says which path runs ("os (os)", "os (webrtc)", "webrtc", "none"), for the app's settings.
+
+Nothing on their branch was changed.
+
+### Left
+
+- Real devices: VPIO and the Windows communications path are built but unmeasured; `grounder-voice echo-test` on the
+  user's Mac is the first check.
+- Routing of short commands said over the reply (above).
+- The quiet-user stress set: barge-in | set | self-triggers / 50 | barge-ins ≤ 300 ms / 30 | p50 |
+|---|---|---|---|
+| s0 (seed 0) | 0 (AEC3 alone: 10) | 29 (22) | 93 ms (141) |
+| s1 (seed 1) | 0 (9) | 29 (22) | 104 ms (114) |
+| s2 (stress) | 0 (8) | 28 (16) | 110 ms (180) |
+| s3 (stress, quieter users) | 0 (10) | 19 (11) | 138 ms (191) |
+
+The thresholds were chosen on s0; s2 broke ties and found the click and latency-switch cases; s3 was examined for the
+two latency-switch self-triggers. With the rig's true latency instead of the estimate: 0 self-triggers on all four, 30/29/28/18 within 300 ms._S3 offline at -30/-36 dBFS users under -3 dB echo.
+
 ## Known gaps
+
+- **voice-aec:** on the loopback rig, 0/50 self-triggers on all four sets (seeds 0 and 1, two stress sets with
+  RT60 up to 0.7 s and keyboard clicks), and 29/30 barge-ins within 300 ms on seeds 0 and 1. Stress seed 2 is at
+  25/30 (target 90%). Routing of short commands said over the reply is still 21–23/30: AEC3 removes the words. VPIO
+  (now the macOS default) and Windows communications capture are built but not measured on real audio: the user's
+  `grounder-voice echo-test` is the first check. See the voice-aec section.
 
 - **voice-ux v3:** short commands are at 90.6% tuned and 81.9% held-out (target 95%). The listener no longer drops
   short words. What's left is the recognizer. Held-out interrupts are at 88% (target 90%). Background requests
