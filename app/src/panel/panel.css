@@ -1,0 +1,442 @@
+/* The island. The native window is transparent and click-through except over #island. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+/* Browser preview only (dev server, Playwright): a desktop-ish backdrop so the island is visible. */
+body.preview {
+  background: #dcdde3;
+}
+@media (prefers-color-scheme: dark) {
+  body.preview {
+    background: #2a2b31;
+  }
+}
+
+.island {
+  --accent: var(--c-idle);
+  --w: 136px;
+  --h: 34px;
+  --r: 17px;
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: var(--w);
+  height: var(--h);
+  border-radius: var(--r);
+  transform: translateX(-50%);
+  background: var(--island-bg);
+  color: var(--island-text);
+  box-shadow: var(--island-shadow);
+  outline: 0.5px solid var(--island-line);
+  overflow: hidden;
+  transition:
+    width var(--dur-morph) var(--ease-out),
+    height var(--dur-morph) var(--ease-out),
+    border-radius var(--dur-morph) var(--ease-out),
+    opacity var(--dur-fade) ease-out,
+    scale var(--dur-morph) var(--ease-out);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.island[data-align="left"] {
+  left: 0;
+  transform: none;
+}
+.island[data-align="right"] {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.island[data-mode="hidden"] {
+  opacity: 0;
+  scale: 0.92;
+  pointer-events: none;
+}
+.island[data-mode="expanded"] {
+  --w: 392px;
+  --r: 22px;
+}
+
+.island[data-phase="listening"],
+.island[data-phase="hearing"] {
+  --accent: var(--c-listen);
+}
+.island[data-phase="thinking"] {
+  --accent: var(--c-think);
+}
+.island[data-phase="acting"],
+.island[data-phase="speaking"] {
+  --accent: var(--c-act);
+}
+.island[data-phase="asking"] {
+  --accent: var(--c-ask);
+}
+.island[data-phase="error"],
+.island.has-error {
+  --accent: var(--c-error);
+}
+.island.has-result {
+  --accent: var(--c-ok);
+}
+.island[data-conn="closed"],
+.island[data-conn="incompatible"] {
+  --accent: var(--c-idle);
+}
+
+/* ---- top bar ---- */
+.bar {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 14px;
+  box-sizing: border-box;
+}
+.island[data-mode="pill"] .bar {
+  justify-content: center;
+  padding: 0 14px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+  transition: background-color var(--dur-fade) ease-out;
+}
+.island[data-conn="closed"] .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.island[data-phase="thinking"] .dot,
+.island[data-phase="acting"] .dot {
+  animation: breathe 1.4s ease-in-out infinite;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.label {
+  font-weight: 600;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: var(--island-text);
+  display: none;
+}
+.island[data-mode="expanded"] .label {
+  display: block;
+}
+.label .sub {
+  font-weight: 450;
+  color: var(--island-text-2);
+  margin-left: 6px;
+}
+
+.wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+}
+.island[data-mode="expanded"] .wave {
+  margin-left: auto;
+}
+.wave i {
+  display: block;
+  width: 2.5px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.9;
+  transform: scaleY(0.12);
+  transform-origin: center;
+  transition: transform 90ms linear;
+}
+.island:not([data-phase="listening"]):not([data-phase="hearing"]) .wave i {
+  opacity: 0.35;
+}
+
+.stop {
+  display: none;
+  margin-left: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--island-text);
+  background: var(--island-chip);
+  cursor: pointer;
+}
+.stop:hover {
+  background: var(--island-chip-hover);
+}
+.island.busy[data-mode="expanded"]:not(.has-result):not(.has-error) .stop {
+  display: block;
+}
+/* Expanded but not listening: the mic is not the story, so the waveform steps aside. */
+.island[data-mode="expanded"]:not([data-phase="listening"]):not([data-phase="hearing"]) .wave,
+.island.has-result .wave,
+.island.has-error .wave {
+  display: none;
+}
+.island.has-result .dot,
+.island.has-error .dot {
+  animation: none !important;
+}
+
+/* ---- body ---- */
+.body {
+  opacity: 0;
+  transition: opacity var(--dur-fade) ease-out;
+}
+.island[data-mode="expanded"] .body {
+  opacity: 1;
+  transition-delay: 80ms;
+}
+.island[data-mode="pill"] .body,
+.island[data-mode="hidden"] .body {
+  visibility: hidden;
+}
+.body-inner {
+  padding: 2px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.transcript {
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--island-text);
+  overflow-wrap: anywhere;
+}
+.transcript.partial {
+  color: var(--island-text-2);
+}
+.transcript.partial::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--accent);
+  animation: caret 1s steps(1) infinite;
+}
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.steps li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 8px;
+  align-items: start;
+  color: var(--island-text-2);
+}
+.steps li .ic {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  opacity: 0.6;
+  position: relative;
+}
+.steps li.running {
+  color: var(--island-text);
+  font-weight: 560;
+}
+.steps li.running .ic {
+  opacity: 1;
+  border-color: var(--accent);
+  border-right-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
+.steps li.done .ic {
+  opacity: 1;
+  border: 0;
+  background: var(--c-ok);
+}
+.steps li.done .ic::after {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 2px;
+  width: 3px;
+  height: 6.5px;
+  border: solid #fff;
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+.steps li.failed {
+  color: var(--c-error);
+}
+.steps li.failed .ic {
+  opacity: 1;
+  border: 0;
+  background: var(--c-error);
+}
+.steps li.failed .ic::after {
+  content: "!";
+  position: absolute;
+  inset: 0;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+}
+.steps .evidence {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--island-text-2);
+  opacity: 0.85;
+}
+.steps .more {
+  padding-left: 24px;
+  font-size: 11.5px;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ask .q {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 0;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--island-text);
+  background: var(--island-chip);
+  cursor: pointer;
+}
+.chip:hover {
+  background: var(--island-chip-hover);
+}
+.chip.primary {
+  background: var(--accent);
+  color: #fff;
+}
+.chip:focus-visible,
+.stop:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.chip .n {
+  opacity: 0.55;
+  margin-right: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.result .summary {
+  font-size: 14px;
+}
+.result .answer {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.result .meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--island-text-2);
+}
+.result .meta .chip {
+  height: 24px;
+  margin-left: auto;
+  font-size: 12px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.badge.ok {
+  color: var(--c-ok);
+}
+
+.err .msg {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.err .code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--island-text-2);
+  margin-top: 2px;
+}
+.err .chips {
+  margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island[data-phase="thinking"] .dot,
+  .island[data-phase="acting"] .dot,
+  .transcript.partial::after {
+    animation: none;
+  }
+  .steps li.running .ic {
+    animation-duration: 2.4s;
+  }
+  .wave i {
+    transition: none;
+  }
+  .island[data-mode="hidden"] {
+    scale: 1;
+  }
+}

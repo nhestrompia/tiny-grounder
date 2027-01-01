@@ -1,0 +1,98 @@
+name: Voice app (Windows installer)
+
+# Builds the Tauri app's NSIS installer on windows-latest. Unsigned unless a code-signing certificate secret
+# exists (see app/README.md, "Windows signing").
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [t3/voice-app, t3/voice-v0]
+    paths: ["app/**", ".github/workflows/voice-app-windows.yml"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/voice-app-windows.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Unit tests (protocol client against the mock engine)
+        run: npm test
+
+      - name: Rust tests
+        working-directory: app/src-tauri
+        run: cargo test --locked
+
+      # Optional signing: only when the WINDOWS_CERTIFICATE secret (base64 .pfx) exists. Tauri then signs the app
+      # exe before NSIS packs it, and the installer itself, through scripts/sign-windows.ps1.
+      - name: Check for a signing certificate
+        id: cert
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          if ($env:WINDOWS_CERTIFICATE) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            "present=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "::notice::No WINDOWS_CERTIFICATE secret; building an unsigned installer."
+            "present=false" >> $env:GITHUB_OUTPUT
+          }
+
+      # The engine sidecar is bundled only if a build step put it at
+      # src-tauri/binaries/grounder-voice-x86_64-pc-windows-msvc.exe (see the engine's docs/voice-engine-protocol.md).
+      - name: Build NSIS installer
+        shell: pwsh
+        env:
+          SIGN: ${{ steps.cert.outputs.present }}
+          WINDOWS_CERTIFICATE_PATH: ${{ runner.temp }}/cert.pfx
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $cfg = @()
+          if (Test-Path src-tauri/binaries/grounder-voice-x86_64-pc-windows-msvc.exe) {
+            $cfg += @('--config', 'src-tauri/tauri.engine.conf.json')
+          } else {
+            Write-Host "::notice::No engine sidecar; the installer contains the app only."
+          }
+          if ($env:SIGN -eq 'true') {
+            # Absolute path: Tauri runs signCommand from its own working directory.
+            $script = (Resolve-Path scripts/sign-windows.ps1).Path -replace '\\', '/'
+            $signCfg = Join-Path $env:RUNNER_TEMP 'sign.conf.json'
+            @{ bundle = @{ windows = @{ signCommand = "pwsh -NoProfile -File $script %1" } } } | ConvertTo-Json -Depth 5 | Set-Content $signCfg
+            $cfg += @('--config', $signCfg)
+          }
+          npx tauri build --bundles nsis @cfg
+
+      - name: Remove the certificate file
+        if: ${{ always() && steps.cert.outputs.present == 'true' }}
+        shell: pwsh
+        run: Remove-Item -Force (Join-Path $env:RUNNER_TEMP 'cert.pfx') -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grounder-voice-windows-installer
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

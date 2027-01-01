@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Grounder Voice listens for your requests. Audio is processed on this Mac and never leaves it.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Grounder Voice controls apps on your behalf when you ask it to.</string>
+</dict>
+</plist>

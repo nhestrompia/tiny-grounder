@@ -1,0 +1,63 @@
+// Demo session in protocol v1. Hand-written in the shape the engine emits; replace with a capture from the
+// real engine once `grounder-voice serve` lands (one {"t": ms, "ev": event} per line).
+{"section": "boot"}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "loading models"}}
+{"t": 80, "ev": {"type": "setup", "item": "microphone", "status": "ok"}}
+{"t": 80, "ev": {"type": "setup", "item": "accessibility", "status": "missing"}}
+{"t": 80, "ev": {"type": "setup", "item": "screen_recording", "status": "missing"}}
+{"t": 80, "ev": {"type": "setup", "item": "model:asr", "status": "downloading", "progress": 0.35}}
+{"t": 80, "ev": {"type": "setup", "item": "model:planner", "status": "downloading", "progress": 0.1}}
+{"t": 80, "ev": {"type": "setup", "item": "model:grounder", "status": "ready", "progress": 1}}
+{"mark": "setup"}
+{"t": 300, "ev": {"type": "setup", "item": "model:asr", "status": "downloading", "progress": 0.8}}
+{"t": 300, "ev": {"type": "setup", "item": "model:planner", "status": "downloading", "progress": 0.6}}
+{"t": 300, "ev": {"type": "setup", "item": "model:asr", "status": "ready", "progress": 1}}
+{"t": 300, "ev": {"type": "setup", "item": "model:planner", "status": "ready", "progress": 1}}
+{"t": 50, "ev": {"type": "state", "phase": "idle"}}
+{"mark": "idle"}
+
+{"section": "task"}
+{"t": 0, "ev": {"type": "state", "phase": "listening"}}
+{"levels": {"ms": 600, "shape": "room"}}
+{"mark": "collapsed"}
+{"t": 0, "ev": {"type": "state", "phase": "hearing"}}
+{"levels": {"ms": 300, "shape": "speech"}}
+{"t": 0, "ev": {"type": "partial", "text": "make a note"}}
+{"levels": {"ms": 400, "shape": "speech"}}
+{"t": 0, "ev": {"type": "partial", "text": "make a note that says buy"}}
+{"levels": {"ms": 400, "shape": "speech"}}
+{"mark": "hearing"}
+{"t": 0, "ev": {"type": "partial", "text": "make a note that says buy milk and eggs"}}
+{"levels": {"ms": 300, "shape": "room"}}
+{"t": 120, "ev": {"type": "turn", "text": "Make a note that says buy milk and eggs"}}
+{"mark": "turn"}
+{"t": 60, "ev": {"type": "state", "phase": "thinking"}}
+{"t": 250, "ev": {"type": "plan", "steps": [{"id": "1", "label": "Open Notes"}, {"id": "2", "label": "New note"}, {"id": "3", "label": "Type “buy milk and eggs”"}]}}
+{"t": 40, "ev": {"type": "state", "phase": "acting"}}
+{"t": 0, "ev": {"type": "step", "id": "1", "status": "running", "label": "Open Notes"}}
+{"t": 700, "ev": {"type": "step", "id": "1", "status": "done", "label": "Open Notes", "evidence": "Notes is frontmost"}}
+{"t": 0, "ev": {"type": "step", "id": "2", "status": "running", "label": "New note"}}
+{"mark": "acting"}
+{"t": 600, "ev": {"type": "state", "phase": "asking"}}
+{"t": 0, "ev": {"type": "ask", "id": "a1", "question": "Which folder should the note go in?", "options": ["iCloud", "On My Mac", "Groceries"]}}
+{"mark": "ask"}
+{"wait": "answer"}
+{"t": 100, "ev": {"type": "state", "phase": "acting"}}
+{"t": 400, "ev": {"type": "step", "id": "2", "status": "done", "label": "New note", "evidence": "Empty note in Groceries"}}
+{"t": 0, "ev": {"type": "step", "id": "3", "status": "running"}}
+{"t": 800, "ev": {"type": "step", "id": "3", "status": "done", "evidence": "Note body reads “buy milk and eggs”"}}
+{"t": 100, "ev": {"type": "done", "summary": "Made a note in Groceries: buy milk and eggs.", "verified": true}}
+{"mark": "done"}
+{"t": 0, "ev": {"type": "state", "phase": "speaking"}}
+{"t": 900, "ev": {"type": "state", "phase": "listening"}}
+{"levels": {"ms": 800, "shape": "room"}}
+
+{"section": "error"}
+{"t": 0, "ev": {"type": "state", "phase": "thinking"}}
+{"t": 300, "ev": {"type": "plan", "steps": [{"id": "1", "label": "Open Wi-Fi settings"}]}}
+{"t": 0, "ev": {"type": "state", "phase": "acting"}}
+{"t": 0, "ev": {"type": "step", "id": "1", "status": "running"}}
+{"t": 600, "ev": {"type": "step", "id": "1", "status": "failed", "evidence": "No Wi-Fi control on screen"}}
+{"t": 0, "ev": {"type": "error", "code": "blocked", "message": "I couldn’t find Wi-Fi here."}}
+{"mark": "error"}
+{"t": 0, "ev": {"type": "state", "phase": "listening"}}

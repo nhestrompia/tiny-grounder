@@ -1,0 +1,98 @@
+/* Shared design tokens. Light is the default; dark follows the OS unless a page forces data-theme. */
+:root {
+  color-scheme: light dark;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --bg: #f6f6f7;
+  --surface: #ffffff;
+  --surface-2: #f1f1f3;
+  --text: #17171a;
+  --text-2: #5b5b63;
+  --text-3: #8a8a93;
+  --line: rgba(0, 0, 0, 0.09);
+  --focus: #0a64d8;
+  --fill: #0a64d8;
+
+  --island-bg: rgba(252, 252, 253, 0.97);
+  --island-line: rgba(0, 0, 0, 0.1);
+  --island-shadow: 0 8px 28px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.1);
+  --island-text: #17171a;
+  --island-text-2: #55555d;
+  --island-chip: rgba(0, 0, 0, 0.055);
+  --island-chip-hover: rgba(0, 0, 0, 0.1);
+
+  --c-idle: #9a9aa2;
+  --c-listen: #1f9d4d;
+  --c-think: #6c5ce7;
+  --c-act: #0a64d8;
+  --c-ask: #c76a00;
+  --c-error: #d63a2f;
+  --c-ok: #1f9d4d;
+
+  --ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-morph: 380ms;
+  --dur-fade: 160ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161618;
+    --surface: #1f1f22;
+    --surface-2: #27272b;
+    --text: #f2f2f4;
+    --text-2: #b0b0b8;
+    --text-3: #85858e;
+    --line: rgba(255, 255, 255, 0.1);
+    --focus: #5aa2ff;
+    --fill: #2a64c8;
+
+    --island-bg: rgba(12, 12, 14, 0.96);
+    --island-line: rgba(255, 255, 255, 0.09);
+    --island-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    --island-text: #f4f4f6;
+    --island-text-2: #a9a9b2;
+    --island-chip: rgba(255, 255, 255, 0.08);
+    --island-chip-hover: rgba(255, 255, 255, 0.14);
+
+    --c-idle: #7c7c85;
+    --c-listen: #34c759;
+    --c-think: #9d92ff;
+    --c-act: #4c9dff;
+    --c-ask: #ffa53a;
+    --c-error: #ff6259;
+    --c-ok: #34c759;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161618;
+  --surface: #1f1f22;
+  --surface-2: #27272b;
+  --text: #f2f2f4;
+  --text-2: #b0b0b8;
+  --text-3: #85858e;
+  --line: rgba(255, 255, 255, 0.1);
+  --focus: #5aa2ff;
+  --fill: #2a64c8;
+  --island-bg: rgba(12, 12, 14, 0.96);
+  --island-line: rgba(255, 255, 255, 0.09);
+  --island-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --island-text: #f4f4f6;
+  --island-text-2: #a9a9b2;
+  --island-chip: rgba(255, 255, 255, 0.08);
+  --island-chip-hover: rgba(255, 255, 255, 0.14);
+  --c-idle: #7c7c85;
+  --c-listen: #34c759;
+  --c-think: #9d92ff;
+  --c-act: #4c9dff;
+  --c-ask: #ffa53a;
+  --c-error: #ff6259;
+  --c-ok: #34c759;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-morph: 0ms;
+    --dur-fade: 90ms;
+  }
+}
