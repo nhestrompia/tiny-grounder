@@ -831,20 +831,21 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
     return ""
 
 
-def quote_price(text: str, symbols: list[str]) -> str:
-    """v8: the first bare price ("337.33") within a few lines after a line that ends with the instrument's own
-    "(SYM)" heading ("Apple Inc. (AAPL)"); "" when the page has no such heading."""
+def quote_price(text: str, symbols: list[str], title: str = "") -> str:
+    """v8: a quote page's price: the first bare price followed by its change line with the percent in parentheses
+    ("337.33" then "-2.65 (-0.78%)"; a ticker strip's lines read "-7.14 -0.98%"), only on the page of the instrument
+    the step opened (its title or text names "(SYM)"); "" otherwise."""
     syms = [str(x) for x in symbols if re.fullmatch(r"[A-Z][A-Z.\-]{0,5}", str(x))]
     if not syms:
         return ""
+    named = re.compile(r"\((?:" + "|".join(re.escape(x) for x in syms) + r")\)")
+    if not named.search(title or "") and not named.search(text or ""):
+        return ""
     lines = [ln.strip() for ln in (text or "").splitlines()]
-    head = re.compile(r"\((?:" + "|".join(re.escape(x) for x in syms) + r")\)\s*$")
-    for i, ln in enumerate(lines):
-        if head.search(ln) and not re.search(r"(?i)stock price|quote|news", ln):
-            for nxt in lines[i + 1:i + 12]:
-                m = re.fullmatch(r"\$?(\d{1,3}(?:,\d{3})*\.\d{2,4})", nxt)
-                if m:
-                    return m.group(1)
+    for ln, nxt in zip(lines, lines[1:]):
+        m = re.fullmatch(r"\$?(\d{1,3}(?:,\d{3})*\.\d{2,4})", ln)
+        if m and re.match(r"^[+\-\u2212]\s?\d[\d.,]*\s*\(\s*[+\-\u2212]?\d[\d.,]*\s?%\s*\)", nxt):
+            return m.group(1)
     return ""
 
 
@@ -2904,7 +2905,7 @@ class VoiceSession(SkillsSession):
         checks (in the text, of the asked type, a temperature for weather)."""
         value = extract_answer(kind, body, step) or (extract_typed(self.request, body) if kind in ("question", "") else "")
         path = "rule"
-        quote = quote_price(body, (getattr(self, "last_nav_args", None) or {}).get("expect") or []) if kind == "price" else ""
+        quote = quote_price(body, (getattr(self, "last_nav_args", None) or {}).get("expect") or [], title) if kind == "price" else ""
         if quote and (not value or not MONEY.search(value)):
             # v8: a quote page's price is the bare number right under the "Name (SYM)" heading (the ticker strip
             # above it holds other instruments' numbers)
@@ -2917,7 +2918,8 @@ class VoiceSession(SkillsSession):
         if not problem:
             value = page_span(value, body)  # v8: the page's own spelling across a line wrap ("companionship:SOCIABLE")
         asked, _ = ask_pattern(self.request)
-        if not problem and value and asked is not None and asked is not TEMP and not asked.search(value) and value != quote:
+        if not problem and value and asked is not None and asked is not TEMP and not asked.search(value) and value != quote \
+                and not (kind == "amount" and re.fullmatch(r"[\d.,]+", value.strip())):  # v8: a calculator's bare amount
             # the question asks a typed value (a length, a price): an answer of another type is not one
             problem = f"{value!r} is not the kind of value asked"
         if not problem and kind == "temperature" and not TEMP.search(value):

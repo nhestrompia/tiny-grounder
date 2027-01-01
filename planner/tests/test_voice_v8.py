@@ -664,9 +664,10 @@ def test_v8_stick_on_one_of_those_videos() -> None:
 
 
 def test_v8_a_quote_page_price_is_the_number_under_its_heading() -> None:
-    text = "Apple Inc. (AAPL) Stock Price, News\nETF\n723.41\n-7.14 -0.98%\nApple Inc. (AAPL)\nStatistics\n337.33\n-2.65 (-0.78%)"
+    text = ("Apple Inc. (AAPL) Stock Price, Nev, X +\nETF\n723.41\n-7.14 -0.98%\nApple Inc. (AAPL)\nRussell 2000 ETF\n259.94\n"
+            "-3.15 -1.20%\nTrending tickers\n337.33\n-2.65 (-0.78%)\n7,265.61\n-65.83 (-0.80%)")
     assert vs.quote_price(text, ["AAPL"]) == "337.33"
-    assert vs.quote_price(text, ["apple"]) == "" and vs.quote_price("no heading\n12.50", ["AAPL"]) == ""
+    assert vs.quote_price(text, ["apple"]) == "" and vs.quote_price("12.50\n-1.00 (-2%)", ["AAPL"]) == ""
 
 
 def test_v8_check_the_count_is_a_lookup_that_reads() -> None:
@@ -675,3 +676,24 @@ def test_v8_check_the_count_is_a_lookup_that_reads() -> None:
                      "check the github star count for the rust language repository", "windows")
     assert [s.type for s in st] == ["open", "read"]
     assert not sp.is_question("check my email") and not sp.is_question("check spelling while typing")
+
+
+def test_v8_a_calculator_amount_and_a_quote_price_pass_the_shape_check() -> None:
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.request = "what's a twenty percent tip on 64 dollars"
+
+    async def model(*a, **k):
+        return "12.8"
+    s.model_answer = model
+    got = asyncio.run(s.answer_from("amount", "20% of 64\nCalculator\n12.8", "20% of 64 - Search", vs.Step("read", {"question": "amount"})))
+    assert got[0] == "12.8" and not got[1]
+    s.request = "what's apple's share price at the moment"
+    s.last_nav_args = {"expect": ["AAPL"], "intent": "price"}
+
+    async def wrong(*a, **k):
+        return "723.41"
+    s.model_answer = wrong
+    text = "ETF\n723.41\n-7.14 -0.98%\nApple Inc. (AAPL)\n337.33\n-2.65 (-0.78%)"
+    got = asyncio.run(s.answer_from("price", text, "Apple Inc. (AAPL) Stock Price", vs.Step("read", {"question": "price"})))
+    assert got[:2] == ("337.33", "")
