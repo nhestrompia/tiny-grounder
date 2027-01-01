@@ -1797,6 +1797,103 @@ Planner tests: 1030 passed, 2 skipped.
 - A correction still doesn't undo a step that already ran. Partial-text speculative start (phase 7). Real voices: all
   numbers still come from TTS clips.
 
+## voice-ux v3: short commands, the stream API, requests that must name an action (host clips only)
+
+This round merges t3/voice-tinyasr at 575776c5. The adapter now uses its public stream API (`speech.open_stream`):
+each utterance gets its own session and worker thread, and the final text goes through the backend's short-command
+fix (`short_turn`, the n-best and the `--fallback-phrases` span decode). No backend files were changed. The Mac VM
+was down, so this round ran only host clip benches.
+
+### Short commands: where the empty turns came from
+
+A new clip set (`tools/voice_ux_clips.py --short`) has Stop, Cancel, Mute, Pause, Yes, No, Mm-hmm and Okay: every
+tuned voice (96 clips), and every held-out voice at every rate (72 clips), each with the set's noise.
+`tools/voice_ux_bench.py short` runs them while acting and checks that the turn's text is the word.
+
+- **Onset in our listener isn't late.** The listener's VAD onset is 12 ms p50 after the speech starts (p90 44 ms
+  tuned, 108 ms held-out). The stream already got 0.5 s of pre-roll. Offline decodes with 0.2 s, 0.6 s, 1.0 s and
+  1.6 s of lead-in, and with a 100 or 300 ms pad, all landed within ±2 clips of each other: 80–84/96 and 56–61/72.
+  The late start the TinyASR study found doesn't happen on this path. The pre-roll is now a 600 ms ring buffer
+  (`ListenConfig.preroll_s`, a deque), as asked, but that's not what fixed anything.
+- **Cause 1, ours: short words were dropped as noise.** "Stop." or "No." can have less than 0.2 s of VAD speech, and
+  the listener threw those utterances away ("too short") before decoding. Streaming turns now decode them anyway
+  (`ListenConfig.decode_short`). The stream is already open and mostly decoded, and noise comes back empty ("no
+  words"). Span ASR keeps the old filter.
+- **Cause 2, the decoder: empty or misheard one-word turns** ("Milled." for Mute, "Cause…" for Pause). A turn that's
+  empty, or at most three words with no short command among them, is decoded again as a keyword session over the
+  short commands (`open_stream(keywords=…)`). The word counts only if it reaches the backend's fire stages (repeat
+  or final). On the clips this recovers "Cause…" → pause, "Capsule…" → cancel and some empty "Mm-hmm"s. It costs
+  one extra decode, about 80 ms, on those turns only. `VOICE_UX_RECHECK=0` turns it off.
+
+| short commands, correct (non-empty) | target | before (v2 listener) | after |
+|---|---|---|---|
+| tuned, 96 | ≥ 95% | 82 (83 non-empty), 85.4% | **87 (89), 90.6%** ✗ |
+| held-out, 72 | ≥ 95% | 55 (56), 76.4% | **59 (60), 81.9%** ✗ |
+
+What's left is the recognizer itself. Per word (tuned / held-out): Mute 8/12 / 6/9, Pause 10/12 / 5/9, No 12/12 /
+5/9, Cancel 10/12 / 8/9; all other words are 100% on both sets, except Mm-hmm at 11/12 / 8/9. The misses come back
+empty, or as another word, from both the turn decode and the keyword session. The TinyASR study's own numbers on
+its clips, 151/162 tuned and 90/108 held-out, show the same ceiling.
+
+### Interrupts and the rest of the clip benches (TinyASR, after these changes)
+
+| test | target | tuned | held-out |
+|---|---|---|---|
+| 34 interrupts: correct | ≥ 90% | **33/34 (97%)** | **30/34 (88%)** ✗ |
+| interrupts: speech end → verdict, p50 | ≤ 400 ms | 311 ms (rules 306 ms) | 299 ms |
+| 44 complete: speech end → commit, p50 | ≤ 350 ms | 308 ms (30/44 ≤ 350, 4 timeouts) | 343 ms (22/44 ≤ 350) |
+| 22 paused: cut early | ≤ 1 | 0 | 2 ✗ |
+| background short gaps / spaced: work started | 0 | 0 / 0 | — / **0** |
+
+- **Held-out interrupt misses:**
+  - "Cancel that." heard as "Cance that?"; the keyword recheck didn't fire.
+  - "Hang on." came back empty.
+  - "Actually, don't bother." heard as "Actually, somebody…" (a correction).
+  - "Wait, no, I meant Notes." is a hold, then the correction "No, I meant both." The bench counts only the first
+    verdict. By the last verdict it's 31/34.
+- **Recheck bug (found and fixed mid-round).** The first pass had 29/34 held-out. "No, no, stop…" (three words) went
+  to the recheck and came back "no". The recheck now skips any text that already holds a short command.
+- **The 2 held-out pause cuts** are new transcripts of the same clips. "Open YouTube, man." was "Open YouTube and."
+  before; the trailing word now reads as a YouTube search. "Open the cam of the rand…" now reads as a place. The
+  unknown-app guard only covers `open` of an app. Streamed decodes of the same clip vary from run to run with the
+  chunk timing.
+- **Held-out background 1 → 0.** Requests from the model path must now name something this computer does: an action
+  verb it has steps for, or a question it answers, after any opener such as "can you" or "please"
+  (`turns.names_an_action`). "Can you hear about the new restaurant…" asks the listener about its own hearing.
+  - Every E4B-accepted request in the earlier bench runs still passes ("Bookmark this page.", "Set a timer…", "What
+    does…", "Show me directions…").
+  - Background model calls on the tuned set: 3 and 7 E4B calls, 0 work started.
+- **Hold words** now take "one" and "the" as well ("hang on one second", "hang on the second", a mishearing from the
+  echo bench).
+
+### Echo bench (AEC3, same rig as v2)
+
+| test | target | v2 | v3 |
+|---|---|---|---|
+| 50 replies: self-triggers | 0 | 10/50 (4 commits) | 10/50 ✗ (10 commits: short bursts are decoded now; 0 directed) |
+| 30 barge-ins: detected / ≤ 300 ms | all / ≤ 300 ms | 26 / 23 | 26 / **23** ✗ (two runs, p50 129–144 ms, p90 314 ms) |
+| barge-ins routed right | — | 17/30 | 19/30, 18/30 |
+
+**The 7 barge-in misses, with the pre-roll in.** None of them is a late onset the pre-roll could fix. The pre-roll
+changes what the decoder gets, not when the VAD fires.
+- 3 started while an echo-triggered utterance was already open. The reply was already ducked, and the user's words
+  joined that turn ("The pizza guy is here.", "SHH, stop talking!", which stopped the reply). The bench sees no new
+  speech_started to time, so they count as misses.
+- 2 were detected late, at 334 and 335 ms, with the echo at -6 dB.
+- 2 were never detected: "Sure." at -12 dB and "Cancel that." at -6 dB. AEC3's suppressor takes the user's onset
+  down with the echo during double talk.
+
+Planner tests: 1084 passed, 5 skipped.
+
+### Left for later (v3)
+
+- **Short commands to 95%.** This is the recognizer: held-out Mute, Pause and No. A keyword model, or training on
+  one-word commands, belongs to t3/voice-tinyasr.
+- **Barge-in under loud echo:** a double-talk detector in front of the VAD, or VPIO on a VM with audio.
+- **Bench scoring:** time a barge-in that joins an already-open utterance, and score interrupts by their last
+  verdict.
+- All earlier items (voice-ux v2) still stand.
+
 ## TinyASR in the agent (Jan 1, 2027; stacks on the ASR study, PR #58)
 
 TinyASR replaces Parakeet as grounder-voice's speech recognizer. The setup is the study's best one-pack setting
@@ -2118,6 +2215,11 @@ kw = speech.open_stream(keywords=INTERRUPT_WORDS, on_interrupt=cb)   # a keyword
   for an unknown ID answers "closed"); the final event has `"fallback"` and may have empty text with an n-best.
 
 ## Known gaps
+
+- **voice-ux v3:** short commands are at 90.6% tuned and 81.9% held-out (target 95%). The listener no longer drops
+  short words. What's left is the recognizer. Held-out interrupts are at 88% (target 90%). Background requests
+  started: 0 on both sets. Echo: 10/50 self-triggers (0 directed) and 23/30 barge-ins within 300 ms. See the
+  voice-ux v3 section.
 
 - **voice-ux v2:** TinyASR streams (commit → final text 0 ms p50). Replies can be talked over, with WebRTC AEC3, but
   they still self-trigger on 10/50 replies in reverberant rooms, and 23/30 barge-ins are detected within 300 ms. VPIO

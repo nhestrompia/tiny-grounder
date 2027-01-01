@@ -239,3 +239,9 @@ def test_model_request_about_hearing_is_not_work():
     v = c.classify("Can you hear about the new restaurant that opened by the river?", acting=False)
     assert v.kind == "other" and "names nothing" in v.reason
     assert c.classify("Bookmark this page.", acting=False).kind == "request"
+
+
+def test_hold_takes_one_and_the():
+    c = turns.TurnClassifier(None, "macos")
+    for t in ("Hang on one second.", "Hang on the second.", "Wait one minute.", "Hold on one sec."):
+        assert c.classify(t, acting=True).kind == "hold", t

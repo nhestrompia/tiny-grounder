@@ -182,10 +182,13 @@ def _norm(text: str) -> str:
 
 
 def needs_recheck(text: str, commands: Any = SHORT_RECHECK) -> bool:
-    """A turn the keyword recheck looks at: no words, or at most three that aren't already a short command
-    ("Cause..." for "Pause.", "Capsule..." for "Cancel."). Longer turns are left alone."""
+    """A turn the keyword recheck looks at: no words, or at most three with no short command among them
+    ("Cause..." for "Pause.", "Capsule..." for "Cancel."; not "No, no, stop."). Longer turns are left alone."""
     n = _norm(text)
-    return not n or (len(n.split()) <= 3 and n not in {_norm(c) for c in commands})
+    if not n:
+        return True
+    padded = f" {n} "
+    return len(n.split()) <= 3 and not any(f" {_norm(c)} " in padded for c in commands)
 
 
 class TinyASRStreaming:

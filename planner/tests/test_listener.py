@@ -300,7 +300,8 @@ def test_short_turn_recheck_uses_a_keyword_session():
     from grounder_planner.speech import asr as A
 
     assert A.needs_recheck("") and A.needs_recheck("Cause...") and A.needs_recheck("Capsule.")
-    assert not A.needs_recheck("Stop.") and not A.needs_recheck("Mm-hmm.") and not A.needs_recheck("Open Safari and go to the news.")
+    assert not A.needs_recheck("Stop.") and not A.needs_recheck("Mm-hmm.") and not A.needs_recheck("No, no, stop.")
+    assert not A.needs_recheck("You know, stop...") and not A.needs_recheck("Open Safari and go to the news.")
     opened: list = []
 
     class Turn:

@@ -71,8 +71,9 @@ STOP = re.compile(
 # hold: the whole utterance says "pause"
 HOLD = re.compile(
     r"^" + FILLER + r"(?:"
-    r"wait(?:\s+(?:wait|a\s+(?:sec(?:ond)?|minute|moment|bit)|up|for\s+me))*|hang\s+on(?:\s+a\s+(?:sec(?:ond)?|minute|moment))?|"
-    r"hold\s+(?:on|up|it)(?:\s+a\s+(?:sec(?:ond)?|minute|moment))?|"
+    r"wait(?:\s+(?:wait|(?:a|one|the)\s+(?:sec(?:ond)?|minute|moment|bit)|up|for\s+me))*|"
+    r"hang\s+on(?:\s+(?:a|one|the)\s+(?:sec(?:ond)?|minute|moment))?|"
+    r"hold\s+(?:on|up|it)(?:\s+(?:a|one|the)\s+(?:sec(?:ond)?|minute|moment))?|"
     r"(?:just\s+)?(?:one|a)\s+(?:sec(?:ond)?|moment|minute)|give\s+me\s+a\s+(?:sec(?:ond)?|moment|minute)|"
     r"pause(?:\s+(?:it|that|for\s+a\s+(?:sec(?:ond)?|moment)))?|let\s+me\s+(?:think|see|check)|not\s+yet|"
     r"(?:hold|wait)\s+(?:on\s+)?a\s+(?:sec(?:ond)?|minute|moment)"
