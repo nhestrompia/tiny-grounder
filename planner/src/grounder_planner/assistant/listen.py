@@ -44,6 +44,15 @@ def classifier_provider(args: argparse.Namespace) -> Any:
     return LlamaCppProvider(cfg.runtime.base_url, 0.0, 1.0, 0, 0, 64)
 
 
+def make_listener_asr(args: argparse.Namespace) -> Any:
+    """--listen's recognizer: the config's [speech] section (--asr overrides its asr), TinyASR by default."""
+    from ..config import load_config
+    from ..speech.asr import listener_asr
+
+    cfg = load_config(args.config, {"speech.asr": args.asr} if getattr(args, "asr", "") else {})
+    return listener_asr(cfg.speech)
+
+
 COMMON_SITES = ("YouTube", "Google", "Wikipedia", "Amazon", "GitHub", "BBC", "Reddit", "Netflix", "Spotify", "Gmail")
 
 
@@ -150,7 +159,6 @@ def duplex_source(args: argparse.Namespace, listener: Any, classifier: Any) -> t
 async def listen_session(args: argparse.Namespace, log: Path) -> int:
     import numpy as np
 
-    from ..speech.asr import make_asr
     from ..speech.audio import read_wav
     from ..speech.earcons import NullPlayer, SoundPlayer
     from ..speech.listener import ListenConfig, Listener, MicSource, StreamSource
@@ -164,7 +172,7 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
     clips = [np.asarray(read_wav(Path(c))[0], dtype=np.float32) for c in args.audio]
     use_mic = not clips
     player = SoundPlayer() if (use_mic and not args.no_earcons) else NullPlayer()
-    listener = Listener(make_asr(args.asr), classify=classifier.classify, player=player,
+    listener = Listener(make_listener_asr(args), classify=classifier.classify, player=player,
                         config=ListenConfig(partials=use_mic), text_complete=lambda t, acting: complete_request(t, acting, platform))
     print("loading the listener (VAD, turn model, ASR)...", flush=True)
     await asyncio.to_thread(listener.load)

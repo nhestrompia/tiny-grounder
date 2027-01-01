@@ -144,7 +144,7 @@ class _HelperStream:
             word = self._keyword()
             self.recheck_ms = (time.perf_counter() - t2) * 1000
             self.finish_ms += self.recheck_ms
-            if word:
+            if word and (not _norm(text) or sounds_like(text, word)):
                 self.short_fix, text = f"keyword:{text or '(empty)'}", word
         return text
 
@@ -189,6 +189,19 @@ def needs_recheck(text: str, commands: Any = SHORT_RECHECK) -> bool:
         return True
     padded = f" {n} "
     return len(n.split()) <= 3 and not any(f" {_norm(c)} " in padded for c in commands)
+
+
+def sounds_like(text: str, word: str) -> bool:
+    """The first pass is a mishearing of ``word``, not other words: "Cause" / pause, "Cance that" / cancel, "Capsule" /
+    cancel; not "Go now" / no, "Not now" / no, "Music" / mute. Spelling similarity (difflib) >= 0.6, or >= 0.45 with
+    the same first letter."""
+    from difflib import SequenceMatcher
+
+    a, b = _norm(text), _norm(word)
+    if not a or not b:
+        return False
+    r = SequenceMatcher(None, a, b).ratio()
+    return r >= 0.6 or (r >= 0.45 and a[0] == b[0])
 
 
 class TinyASRStreaming:
@@ -250,8 +263,28 @@ _REGISTRY.setdefault("tinyasr", _tinyasr)
 _REGISTRY.setdefault("tinyasr-spans", _tinyasr_spans)
 
 
+def listener_asr(speech: Any) -> TurnASR:
+    """The listening engine's recognizer from the config's ``[speech]`` section (``config.SpeechConfig``), the way
+    ``assistant.heard.make_asr`` builds the push-to-talk one: tinyasr (the default) streams with the configured pack,
+    context and interrupt scores, beam and threads; ``pad_ms`` is the span-decode pad, while the stream's finish keeps
+    ``TinyASRStreaming.PAD_MS`` (the engine has fed 64 ms of real silence by then; docs/voice-v0.md, voice-ux v2)."""
+    if speech.asr == "tinyasr":
+        from .backends.tinyasr import TinyASRSpeechInput, TinyASRTurn, available  # type: ignore[import-not-found]
+
+        why = available(speech.tinyasr_pack)
+        if why:
+            raise SystemExit(f"speech unavailable: {why}")
+        inner = TinyASRSpeechInput(speech.tinyasr_pack, context_score=speech.context_score,
+                                   interrupt_score=speech.interrupt_score, pad_ms=speech.pad_ms, beam=speech.beam,
+                                   threads=speech.threads)
+        return TinyASRStreaming(TinyASRTurn(inner))
+    if speech.asr in _REGISTRY:
+        return _REGISTRY[speech.asr]()
+    raise SystemExit(f"unknown speech.asr {speech.asr!r} (parakeet | tinyasr)")
+
+
 def make_asr(name: str = "") -> TurnASR:
-    name = name or os.environ.get("GROUNDER_VOICE_ASR", "parakeet")
+    name = name or os.environ.get("GROUNDER_VOICE_ASR", "tinyasr")
     if name not in _REGISTRY:
         raise ValueError(f"unknown ASR backend {name!r}; known: {', '.join(sorted(_REGISTRY))}")
     return _REGISTRY[name]()

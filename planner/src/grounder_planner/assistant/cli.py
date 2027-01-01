@@ -340,6 +340,11 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "recipes":
         return cmd_recipes(argv[1:])
+    args = build_parser().parse_args(argv)
+    return run(args)
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--typed", action="store_true", help="type requests instead of speaking them")
     p.add_argument("--once", default="", help="run one typed request and exit")
@@ -361,7 +366,6 @@ def main(argv: list[str] | None = None) -> int:
                    help="a new MCP session (relay, VM lock) per request instead of one for the whole run")
     p.add_argument("--listen", action="store_true",
                    help="hands-free: one listening session, no key per turn; talk over the agent to interrupt it")
-    p.add_argument("--asr", default="", help="--listen: the recognizer backend (default parakeet; GROUNDER_VOICE_ASR)")
     p.add_argument("--interrupt-delay", type=float, default=1.5,
                    help="--listen --audio: seconds after a request starts before the next clip plays (an interrupt)")
     p.add_argument("--no-earcons", action="store_true", help="--listen: no heard-you / got-it tones")
@@ -370,7 +374,10 @@ def main(argv: list[str] | None = None) -> int:
                         "when the aec extra is installed; os: macOS voice processing, planner/speech/vpio_helper; "
                         "none: use headphones)")
     p.add_argument("--no-model-turns", action="store_true", help="--listen: rules only for turn kinds (no E4B call)")
-    args = p.parse_args(argv)
+    return p
+
+
+def run(args: argparse.Namespace) -> int:
     if args.desktop_model:
         args.config = str(PLANNER_DIR / "configs" / f"{args.desktop_model}.toml") if not args.desktop_model.endswith(".toml") else args.desktop_model
     log = Path(args.log)

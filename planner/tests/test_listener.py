@@ -245,6 +245,24 @@ def test_streaming_decodes_a_short_word_and_drops_empty_noise():
     assert "request" not in kinds(lis) and "interrupt" not in kinds(lis)
 
 
+def test_failed_early_finish_falls_back_to_a_span_decode():
+    class Broken(FakeStream):
+        def finish(self) -> str:
+            self.state = "finished"
+            raise RuntimeError("tinyasr: helper died")
+
+    class BrokenASR(FakeStreamASR):
+        def open_stream(self, on_partial=None):
+            self.streams.append(Broken(self, on_partial))
+            return self.streams[-1]
+
+    asr = BrokenASR()
+    lis = run(np.concatenate([silence(0.5), tone(1.0), silence(1.0)]), asr=asr)
+    c = next(e for e in lis.history if e.kind == "turn_committed")
+    assert c.text == "open notes" and asr.span_calls == 1
+    assert not any(e.kind == "ignored" and e.data.get("reason") == "no words" for e in lis.history)
+
+
 def test_stream_off_uses_span_decodes():
     asr = FakeStreamASR()
     run(np.concatenate([silence(0.5), tone(1.0), silence(1.0)]), asr=asr, stream=False)
@@ -323,7 +341,12 @@ def test_short_turn_recheck_uses_a_keyword_session():
             return Kw(kw_word) if keywords is not None else Turn(turn_text)
         return SimpleNamespace(open_stream=open_stream)
 
+    for t, w in [("Cause...", "pause"), ("Cance that?", "cancel"), ("Capsule...", "cancel"), ("Muse.", "mute")]:
+        assert A.sounds_like(t, w), (t, w)
+    for t, w in [("Go now", "no"), ("Not now", "no"), ("Music", "mute"), ("Open Notes", "no"), ("Go on", "no")]:
+        assert not A.sounds_like(t, w), (t, w)
     for turn_text, kw, want in [("Cause...", "pause", "pause"), ("", "", ""), ("Stop.", "cancel", "Stop."),
+                                ("Go now", "no", "Go now"), ("Open Notes", "no", "Open Notes"), ("", "stop", "stop"),
                                 ("Open Safari and go to the news.", "stop", "Open Safari and go to the news.")]:
         opened.clear()
         turn = SimpleNamespace(name="t", speech=speech_with(turn_text, kw), context=[])
@@ -526,3 +549,44 @@ def test_session_without_a_hook_keeps_its_plan():
     plan = [Step("open", {"app": "Notes"})]
     got = asyncio.run(VoiceSession.interrupt_point(SimpleNamespace(), plan, [], None))  # type: ignore[arg-type]
     assert got is plan
+
+
+
+def test_busy_drops_only_after_the_interrupt_is_queued():
+    import threading
+
+    async def go():
+        lis = L.Listener(FakeASR())
+        lis._loop = asyncio.get_running_loop()
+        q = lis.subscribe()
+        lis._pending(1)
+
+        def classify_thread():
+            lis._emit("interrupt", "", 0.0, kind="stop")
+            lis._classified()
+
+        th = threading.Thread(target=classify_thread)
+        th.start()
+        th.join()
+        assert lis.busy and q.empty()  # the put hasn't run on the loop yet, so the gate must keep waiting
+        await asyncio.sleep(0)
+        assert not lis.busy and q.get_nowait().kind == "interrupt"
+
+    asyncio.run(go())
+
+
+def test_pending_count_is_safe_across_threads():
+    import threading
+
+    lis = L.Listener(FakeASR())
+
+    def bump(d):
+        for _ in range(20000):
+            lis._pending(d)
+
+    ts = [threading.Thread(target=bump, args=(d,)) for d in (1, -1, 1, -1)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert lis.pending_classify == 0

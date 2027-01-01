@@ -300,7 +300,8 @@ class Listener:
         self.history: list[ListenEvent] = []
         self.sample = 0  # samples consumed
         self.utt: _Utterance | None = None
-        self.pending_classify = 0
+        self.pending_classify = 0  # turns committed but not classified yet; changed only through _pending()
+        self._pending_lock = threading.Lock()
         self.stopped = threading.Event()
         self.cpu = {"vad_s": 0.0, "turn_s": 0.0, "asr_s": 0.0, "vad_frames": 0, "turn_calls": 0, "asr_calls": 0}
         self._sync = False
@@ -351,6 +352,23 @@ class Listener:
     def busy(self) -> bool:
         """The user is talking, or a turn is committed but not yet classified: a pause point should wait."""
         return self.utt is not None or self.pending_classify > 0
+
+    def _pending(self, d: int) -> None:
+        with self._pending_lock:
+            self.pending_classify += d
+
+    def _classified(self) -> None:
+        """A turn is classified: drop it from ``pending_classify`` on the loop, after the events it emitted are in the
+        subscribers' queues (call_soon_threadsafe runs in order), so a pause point that sees ``busy`` go False
+        finds the interrupt already queued."""
+        loop = self._loop
+        if loop is not None and self._subs:
+            try:
+                loop.call_soon_threadsafe(self._pending, -1)
+                return
+            except RuntimeError:  # the loop is closed: nobody is waiting on it
+                pass
+        self._pending(-1)
 
     # ------------------------------------------------------------------ events
     def _emit(self, event_kind: str, text: str = "", audio_t: float = 0.0, /, **data: Any) -> ListenEvent:
@@ -620,9 +638,11 @@ class Listener:
             self._emit("ignored", "", end / SAMPLE_RATE, reason="too short", speech_s=u.speech_frames * FRAME / SAMPLE_RATE)
             return
         if u.spec is not None and u.spec_sample == end:
-            if not u.spec.done():
-                u.spec.result()  # end of stream / max length while decoding: wait for it
-            text = self._spec_text(u)
+            try:
+                text = u.spec.result() or ""  # end of stream / max length while decoding: waits for it
+            except Exception:
+                # the early finish failed (helper error, a closed stream): decode the span, as the stream branch does
+                text = self._asr(u.audio(end))
         elif u.stream is not None:
             stream, u.stream = u.stream, None
             try:
@@ -638,7 +658,7 @@ class Listener:
         if not text.strip():
             self._emit("ignored", "", end / SAMPLE_RATE, reason="no words", short=short)
             return
-        self.pending_classify += 1
+        self._pending(1)
         acting, ask_open = self.acting, self.ask_open
         # idle, within the follow-up window: the last request is the context ("actually Lisbon" right after it ends)
         request = self.request if acting else (self.last_request if self.clock() < self.engaged_until else "")
@@ -650,7 +670,7 @@ class Listener:
                 self._emit("ignored", "", ev.audio_t, reason=f"classifier error: {type(exc).__name__}: {exc}"[:300],
                            heard=ev.text)
             finally:
-                self.pending_classify -= 1
+                self._classified()
 
         if self._sync or self._classify_pool is None:
             classify()

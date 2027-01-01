@@ -267,8 +267,10 @@ def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = 
     if ask_open and not acting:
         from .session import VoiceSession
 
-        if VoiceSession.CONFIRM.match(raw.strip()) or VoiceSession.NAMED.match(raw.strip()):
-            return Verdict("answer", raw.strip(), reason="answers the open question")
+        said = raw.strip().rstrip(".!?…").strip()  # the recognizer's "Yes." / "Okay!"
+        if VoiceSession.CONFIRM.match(said) or VoiceSession.NAMED.match(raw.strip()):
+            return Verdict("answer", said if VoiceSession.CONFIRM.match(said) else raw.strip(),
+                           reason="answers the open question")
     m = CORRECTION_HEAD.match(t)
     if m and m.group("rest") and t[:len(t) - len(m.group("rest"))].split()[-1:] in (["no"], ["nope"], ["nah"], ["noo"]) \
             and not re.search(r"\bno+(?:pe)?\s*[,.;!?-]|\bnah\s*[,.;!?-]", (raw or "").lower()) \
@@ -356,7 +358,8 @@ class TurnClassifier:
 
     def classify(self, raw: str, acting: bool, ask_open: bool = False, request: str = "") -> Verdict:
         t0 = self.clock()
-        if not acting and self.replying():
+        if not acting and not ask_open and self.replying():
+            # a reply that asks something ("Did you mean 20 percent?") takes "yes" / "okay" as the answer, below
             t = _norm(raw)
             if RESUME.match(t) or BACKCHANNEL.match(t):
                 return Verdict("other", "", reason="resume words" if RESUME.match(t) else "backchannel",

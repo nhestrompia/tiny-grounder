@@ -245,3 +245,33 @@ def test_hold_takes_one_and_the():
     c = turns.TurnClassifier(None, "macos")
     for t in ("Hang on one second.", "Hang on the second.", "Wait one minute.", "Hold on one sec."):
         assert c.classify(t, acting=True).kind == "hold", t
+
+
+def test_yes_to_a_spoken_question_is_an_answer_not_a_backchannel():
+    c = turns.TurnClassifier(None, "macos")
+    c.replying = lambda: True
+    v = c.classify("Yes.", acting=False, ask_open=True)
+    assert v.kind == "answer", v
+    assert c.classify("Yes.", acting=False, ask_open=False).reason == "backchannel"
+
+
+def test_vpio_source_drains_the_helpers_stderr(tmp_path):
+    import sys
+    import threading
+
+    helper = tmp_path / "fake-vpio"
+    helper.write_text(f"""#!{sys.executable}
+import sys
+sys.stderr.write('{{"ev": "ready"}}\\n'); sys.stderr.flush()
+for i in range(4000):  # ~200 KB: more than a pipe holds
+    sys.stderr.write("notice %05d " % i + "x" * 40 + "\\n")
+sys.stderr.flush()
+sys.stdout.buffer.write(b"\\x00\\x01" * 512); sys.stdout.flush()
+""")
+    helper.chmod(0o755)
+    got, done = [], threading.Event()
+    src = D.VPIOSource(SimpleNamespace(next=lambda n: np.zeros(n, dtype=np.float32)), helper=str(helper))
+    src.start(got.append, done.set)
+    assert done.wait(10), "the helper blocked on a full stderr pipe"
+    src.stop()
+    assert sum(len(x) for x in got) == 512 and src.log and src.log[-1].startswith("notice 03999")

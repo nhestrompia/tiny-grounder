@@ -381,6 +381,9 @@ class VPIOSource(AudioSource):
         self.helper = helper or str(self.HELPER)
         self.proc: Any = None
         self._stop = threading.Event()
+        from collections import deque
+
+        self.log: deque[str] = deque(maxlen=200)  # the helper's stderr after the ready line
 
     @classmethod
     def available(cls) -> bool:
@@ -401,6 +404,10 @@ class VPIOSource(AudioSource):
             self.proc.kill()
             raise RuntimeError(f"vpio-helper: {ready.get('msg')}")
         self.t0 = self.clock()
+
+        def drain() -> None:  # the helper's later stderr (notices, errors): keep the tail, never let the pipe fill
+            for raw in iter(self.proc.stderr.readline, b""):
+                self.log.append(raw.decode(errors="replace").rstrip())
 
         def play() -> None:
             k = 0
@@ -424,6 +431,7 @@ class VPIOSource(AudioSource):
                 push(np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32767.0)
             done()
 
+        threading.Thread(target=drain, name="vpio-stderr", daemon=True).start()
         threading.Thread(target=play, name="vpio-play", daemon=True).start()
         threading.Thread(target=capture, name="vpio-capture", daemon=True).start()
 
