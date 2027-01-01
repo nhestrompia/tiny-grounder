@@ -191,7 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-local", action="store_true", help="refuse the local target (development machines)")
     p.add_argument("--no-model-turns", action="store_true", help="rules only for turn kinds (no E4B turn calls)")
     p.add_argument("--port", type=int, default=0, help="the WebSocket port (default: a free one)")
-    p.add_argument("--state-dir", default="", help="where engine.json and settings.json go (default: per-user)")
+    p.add_argument("--state-dir", default="", help="where engine.json and preferences.json go (default: per-user)")
     p.add_argument("--data-dir", default="", help="where models go (default: per-user)")
     p.add_argument("--parent-pid", type=int, default=0, help="exit when this process (the app) is gone")
     p.add_argument("--max-seconds", type=float, default=180.0, help="wall limit per request")

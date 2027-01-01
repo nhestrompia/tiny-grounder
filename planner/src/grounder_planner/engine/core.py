@@ -118,7 +118,7 @@ def undo_request(steps: list[dict[str, Any]]) -> str:
 class Engine:
     def __init__(self, options: EngineOptions | None = None) -> None:
         self.opts = options or EngineOptions()
-        self.settings_file = paths.state_dir() / "settings.json"
+        self.settings_file = paths.state_dir() / "preferences.json"
         self.settings = Settings.load(self.settings_file)
         if self.opts.target:
             self.settings.target = self.opts.target

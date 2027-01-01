@@ -1,7 +1,7 @@
 """Per-user locations: the engine file (port + token), settings, models, and the bundled binaries.
 
     macOS    state + data  ~/Library/Application Support/GrounderVoice/
-    Windows  state         %APPDATA%\\GrounderVoice\\          (engine.json, settings.json)
+    Windows  state         %APPDATA%\\GrounderVoice\\          (engine.json, preferences.json)
              data          %LOCALAPPDATA%\\GrounderVoice\\     (models: not roamed)
     Linux    state + data  $XDG_DATA_HOME/GrounderVoice (default ~/.local/share/GrounderVoice)
 

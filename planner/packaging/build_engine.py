@@ -91,10 +91,22 @@ def build_llama(work: Path) -> Path:
     raise SystemExit("llama-server was not built")
 
 
+def bash() -> str:
+    """Git Bash on Windows (``bash`` on PATH there is usually WSL's System32 launcher), else bash."""
+    if WIN:
+        git = shutil.which("git")
+        for cand in ([Path(git).resolve().parents[1] / "bin" / "bash.exe"] if git else []) + \
+                [Path(r"C:\Program Files\Git\bin\bash.exe")]:
+            if cand.is_file():
+                return str(cand)
+        raise SystemExit("Git Bash not found (fetch.sh needs it)")
+    return "bash"
+
+
 def build_tinyasr() -> Path:
     helper = PLANNER / "speech" / "tinyasr_helper"
     env = {**os.environ, "SKIP_WEIGHTS": "1"}
-    run(["bash", str(helper / "fetch.sh")], helper, env)
+    run([bash(), str(helper / "fetch.sh")], helper, env)
     out = helper / "target" / "release" / exe("tinyasr-helper")
     if not out.is_file():
         raise SystemExit(f"{out} was not built")

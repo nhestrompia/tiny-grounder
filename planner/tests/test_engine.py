@@ -411,7 +411,7 @@ def test_settings_get_set_persist_and_validate():
         assert s["values"]["target"] == "mac-vm" and "win-vm" in s["options"]["target"]
         await c.send(type="settings", set={"target": "win-vm", "voice_replies": False})
         s = await c.until(lambda m: m["type"] == "settings" and m["values"]["target"] == "win-vm")
-        assert json.loads((paths.state_dir() / "settings.json").read_text())["target"] == "win-vm"
+        assert json.loads((paths.state_dir() / "preferences.json").read_text())["target"] == "win-vm"
         await c.send(type="settings", set={"target": "local"})
         err = await c.until(lambda m: m["type"] == "error")
         assert err["code"] == "target_refused"

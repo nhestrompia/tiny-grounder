@@ -25,6 +25,10 @@ jobs:
         shell: bash
         working-directory: planner
     steps:
+      # LF checkouts: fetch.sh and the pinned crate's sha256 are computed over LF files
+      - name: No CRLF conversion
+        working-directory: .
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
