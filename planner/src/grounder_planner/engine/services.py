@@ -84,13 +84,14 @@ def available_gb() -> float:
 class LlamaService:
     def __init__(self, cfg: Any, model_path: Path | None, emit: Callable[..., None], *, binary: str = "",
                  reuse_url: str = "", remote_url: str = "", remote_timeout: float = 60.0, reuse_running: bool = True,
-                 log_path: Path | None = None, max_restarts: int = 3,
+                 never_reuse_ports: tuple[int, ...] | list[int] = (), log_path: Path | None = None, max_restarts: int = 3,
                  restart_window_s: float = 600.0, ready_timeout: float = 240.0) -> None:
         self.cfg = cfg
         self.model_path = Path(model_path) if model_path else None
         self.remote_url = remote_url.rstrip("/")
         self.remote_timeout = remote_timeout
         self.reuse_running = reuse_running
+        self.never_reuse_ports = {int(p) for p in never_reuse_ports}
         self.emit = emit
         self.binary = binary or paths.find_binary("llama-server")
         self.reuse_url = reuse_url.rstrip("/")
@@ -142,6 +143,7 @@ class LlamaService:
             self.emit("llm", "ok", 1.0, detail=f"reusing {self.reuse_url}", shared=True)
             return self.base_url
         others = running_llama_servers(self.model_path.name) if (self.model_path and self.reuse_running) else []
+        others = [(pid, url) for pid, url in others if int(url.rsplit(":", 1)[-1]) not in self.never_reuse_ports]
         for pid, url in others:
             # one model server per machine: another app instance's (or a developer's) server with the same GGUF
             if await self.serves_model(url):

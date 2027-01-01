@@ -135,7 +135,7 @@ crashed), and the engine stays usable.
 | `model.e4b` / `model.e2b`, `model.tinyasr`, `model.silero`, `model.smart-turn` | `verifying`, `downloading` (with `progress`, `bytes`, `total`), `ok`, `missing`, `failed` |
 | `llm` | `starting`, `ok` (`shared: true` when reused; `remote: true` and `served` with `llm_url`), `failed`, `restarted` |
 | `speech` | `loading`, `ok`, `restarted` |
-| `target` | `connecting`, `ok` (`ms`), `failed` (`detail`) |
+| `target` | `connecting`, `ok` (`ms`), `failed` (`detail`), `busy` (VM targets: another session has the test VM, `detail`) |
 
 Permissions are **reported, never requested**: the daemon reads the current state only (`AXIsProcessTrusted`,
 `CGPreflightScreenCaptureAccess`, `AVCaptureDevice authorizationStatusForMediaType:`, the Windows
@@ -210,17 +210,24 @@ A question: `← ask{id:"a1", question:"I can't find 'alerts' here. Did you mean
   machine with the same GGUF (another app instance, a developer's server: found from the process list, checked on
   `/v1/models`) is reused and never stopped. Only when there is none, one is started from the bundle on a free
   loopback port with the verified GGUF, the voice config's arguments and the engine config's `[llama]`: for the app
-  **1 slot, ctx 8192, `--cache-ram 0`, `-fa on`, q8_0 KV** (the t3/voice-model-size numbers: the default 8 GiB host
-  prompt cache is what grew a server to ~8 GB; with these E4B measured 4.9 GB RSS, almost all of it the mapped GGUF,
-  and a 326 MB physical footprint on the bundled b13368).
+  **1 slot, ctx 8192, `--cache-ram 0`, `-fa on`, q8_0 KV, `--lazy-mode on`** (the t3/voice-model-size numbers: the
+  default 8 GiB host prompt cache is what grew a server to ~8 GB; lazy mode reads the per-layer-embedding rows from
+  disk on demand, outputs identical. E4B on the bundled b13368: 3.2 GB RSS, 4.9 GB without lazy mode).
   A server with the same model that is there but not answering is never doubled when free memory is short
   (`setup{item:"llm", status:"failed"}`). Health-checked every 15 s, restarted at most 3 times in 10 minutes, stopped
-  on shutdown. `[llama] reuse_running = false` turns the reuse off.
+  on shutdown. `[llama] reuse_running = false` turns the reuse off; `[llama] never_reuse_ports` lists servers that
+  are never reused though they run the model (the catalog has 8092, a benchmark's candidate server).
 - **tinyasr-helper**: one resident process owned by the recognizer; restarted when it dies while idle.
 - **Listening engine**: always loaded; the mic is open only while `listen` is on or push-to-talk is held. A
   push-to-talk turn is always a request, however long the turn classifier takes.
-- **VM targets** (development): the relay, and with it the VM lock, is let go after 60 s idle; the next request
-  reconnects first (`state{thinking, "connecting to the computer"}`), before its progress clock starts.
+- **VM targets** (development only; the local target never reads or takes a VM lock): the VM lock is held for one
+  request. It is taken at turn commit (the relay, `tools/vm_mcp.py --session`, is opened then and holds the lock for
+  its life) and let go at `done`, stop or error, so other sessions' VM runs get their turn between requests. When
+  another session holds it, the request says so (`state{thinking, "The test VM is busy"}`), waits up to 30 s
+  (`vm_lock_wait_s`) and then ends as `done{outcome:"blocked", summary:"The test VM is busy, so I couldn't do that.
+  Try again in a moment."}`, `evidence` naming the holder. A lock whose holder process is dead counts as free. At
+  start the engine checks the connection once and lets the lock go (`setup{item:"target", status:"busy"}` when
+  another session has it). Each request pays the relay's start, ~3.5 s on the Windows VM.
 - **tiny-grounder**: one MCP session for the daemon's life, opened at start; a dropped connection is reopened once
   per request (a request that had not acted yet reruns). For `--target local` it is launched as any MCP client
   launches it: `$TINY_GROUNDER`, else a `tiny-grounder` executable (bundle folder or PATH), else

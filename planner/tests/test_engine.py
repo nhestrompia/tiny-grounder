@@ -686,7 +686,7 @@ def test_engine_config_catalog_is_the_shipped_default(monkeypatch, tmp_path):
     over = ec.llama.overrides(["--spec-type", "ngram-map-k"])
     assert over["runtime.ctx"] == 8192 and over["runtime.slots"] == 1 and len(ec.sources) == 1
     assert over["runtime.extra_args"] == ["--spec-type", "ngram-map-k", "--cache-ram", "0", "-fa", "on",
-                                          "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+                                          "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--lazy-mode", "on"]
 
 
 def test_engine_config_user_file_adds_a_model_and_llama_args(monkeypatch, tmp_path):
@@ -1054,16 +1054,120 @@ def test_verified_steps_keep_the_request_going_past_the_limit():
     run_engine(fn, runner=steady, slow_after_s=1.0, give_up_after_s=1.5)
 
 
-def test_vm_targets_release_the_relay_when_idle():
+class RelayRunner(FakeRunner):
+    """A VM relay: connected means it holds the VM lock (tools/vm_mcp.py holds it for its process's life)."""
+
+    def __init__(self, lock: Path, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.lock, self.client = lock, None
+        self.held_during: list[bool] = []
+        self.strict, self.opened_in = False, None
+
+    async def connect(self) -> float:
+        self.lock.mkdir()
+        (self.lock / "owner").write_text(f"t3/voice-v0 voice 2027-01-01 18:29:26 pid={os.getpid()}\n")
+        self.client = object()
+        self.opened_in = asyncio.current_task()
+        return await super().connect()
+
+    async def close(self) -> None:
+        if self.strict and self.client is not None and asyncio.current_task() is not self.opened_in:
+            # the MCP client's anyio scopes: closed from another task, the close cancels the caller
+            raise asyncio.CancelledError("closed from another task")
+        if self.client is not None:
+            (self.lock / "owner").unlink()
+            self.lock.rmdir()
+        self.client = None
+        await super().close()
+
+    async def request(self, text: str) -> dict[str, Any]:
+        self.held_during.append(self.lock.exists())
+        return await super().request(text)
+
+
+def vm_lock(monkeypatch, tmp_path) -> Path:
+    from grounder_planner.engine import vmlock
+
+    lock = tmp_path / "tg-winvm.lock"
+    monkeypatch.setattr(vmlock, "VM_LOCKS", {"win-vm": lock, "mac-vm": tmp_path / "tg-macvm.lock"})
+    return lock
+
+
+def test_vm_targets_hold_the_vm_lock_for_one_request(monkeypatch, tmp_path):
+    lock = vm_lock(monkeypatch, tmp_path)
+    relay = RelayRunner(lock)
+
     async def fn(eng, c):
         eng.settings.target = "win-vm"
-        eng.fake_runner.client = object()
+        await relay.close()  # the start-up connection was made as the local target
+        relay.connected, relay.strict = 0, True
+        for text in ("open notes", "open calculator"):
+            await c.send(type="text", request=text)
+            await c.until(lambda m: m["type"] == "done")
+            await asyncio.sleep(0.05)
+            assert not lock.exists()  # released at done: other sessions' VM runs get their turn
+        assert relay.held_during == [True, True] and relay.connected == 2
+        relay.delay = 5.0
         await c.send(type="text", request="open notes")
+        await c.until(lambda m: m["type"] == "state" and m["phase"] == "acting")
+        assert lock.exists()
+        await c.send(type="stop")
         await c.until(lambda m: m["type"] == "done")
-        await asyncio.sleep(0.6)
-        assert eng.fake_runner.closed == 1  # the relay, and with it the VM lock, is let go
+        await asyncio.sleep(0.05)
+        assert not lock.exists()  # a stop frees it too
 
-    run_engine(fn, vm_idle_release_s=0.3)
+    run_engine(fn, runner=relay)
+
+
+def test_a_busy_test_vm_is_said_not_waited_on_silently(monkeypatch, tmp_path):
+    from grounder_planner.engine import vmlock
+
+    lock = vm_lock(monkeypatch, tmp_path)
+    relay = RelayRunner(lock)
+
+    async def fn(eng, c):
+        eng.settings.target = "win-vm"
+        await relay.close()  # the start-up connection was made as the local target
+        relay.connected, relay.strict = 0, True
+        lock.mkdir()
+        (lock / "owner").write_text(f"t3/voice-model-size 2027-01-01 18:29:26 pid={os.getpid()}\n")
+        assert vmlock.vm_lock_holder("win-vm") == "t3/voice-model-size"
+        await c.send(type="text", request="open notes")
+        busy = await c.until(lambda m: m["type"] == "state" and m.get("detail") == "The test VM is busy")
+        assert busy["phase"] == "thinking"
+        done = await c.until(lambda m: m["type"] == "done", timeout=5)
+        assert done["outcome"] == "blocked" and done["summary"].startswith("The test VM is busy")
+        assert "t3/voice-model-size" in done["evidence"] and relay.connected == 0 and relay.requests == []
+        (lock / "owner").write_text("t3/voice-model-size 2027-01-01 18:29:26 pid=999999\n")  # its holder died
+        assert vmlock.vm_lock_holder("win-vm") is None
+        (lock / "owner").unlink()
+        lock.rmdir()
+        await c.send(type="text", request="open notes")
+        done = await c.until(lambda m: m["type"] == "done")
+        assert done["outcome"].startswith("done") and relay.connected == 1 and not lock.exists()
+
+    run_engine(fn, runner=relay, vm_lock_wait_s=0.6)
+
+
+def test_the_local_target_never_reads_a_vm_lock(monkeypatch, tmp_path):
+    from grounder_planner.engine import vmlock
+
+    vm_lock(monkeypatch, tmp_path)
+    monkeypatch.setattr(core, "vm_lock_holder", lambda t: pytest.fail("the product never reads a VM lock"))
+
+    async def fn(eng, c):
+        assert eng.settings.target == "local"
+        await c.send(type="text", request="open notes")
+        done = await c.until(lambda m: m["type"] == "done")
+        assert done["outcome"].startswith("done")
+
+    run_engine(fn)
+
+
+def ec_never_reuse() -> list[int]:
+    from grounder_planner.engine.engine_config import load_engine_config
+
+    return load_engine_config(None).llama.never_reuse_ports
 
 
 def test_one_model_server_reuses_a_running_one_or_refuses_a_second(monkeypatch, tmp_path):
@@ -1098,6 +1202,18 @@ def test_one_model_server_reuses_a_running_one_or_refuses_a_second(monkeypatch, 
     svc = fresh.LlamaService(cfg, gguf, emit, binary="/bin/false")
     assert asyncio.run(svc.start()) == "http://127.0.0.1:8091" and not svc.owned
     assert "pid 41" in got[-1][3]["detail"]
+    monkeypatch.setenv("GROUNDER_VOICE_STATE_DIR", str(tmp_path))  # the catalog alone, no user engine.toml
+    assert ec_never_reuse() == [8092]  # the catalog's opt-out: the model-size work's benchmark server
+    shy = fresh.LlamaService(cfg, gguf, emit, binary="/bin/false", never_reuse_ports=[8091])
+    spawned: list = []
+
+    async def fake_spawn():
+        spawned.append(1)
+        shy.base_url = "http://127.0.0.1:1"
+
+    monkeypatch.setattr(shy, "_spawn", fake_spawn)
+    asyncio.run(shy.start())
+    assert spawned and shy.base_url != "http://127.0.0.1:8091"  # never reused though it runs the model
     healthy[0] = False  # there, but not answering: with too little memory, no second E4B
     monkeypatch.setenv("GROUNDER_VOICE_AVAILABLE_GB", "0.5")
     svc2 = fresh.LlamaService(cfg, gguf, emit, binary="/bin/false")

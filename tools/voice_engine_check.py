@@ -65,9 +65,9 @@ async def drive(url: str, token: str, args: argparse.Namespace, t0: float, seen:
         out["error"] = seen[-1].get("detail")
         return
     out["startup_s"] = seen[-1]["_t"]
-    await until(lambda m: m["type"] == "setup" and m.get("item") == "target" and m.get("status") in ("ok", "failed"),
+    await until(lambda m: m["type"] == "setup" and m.get("item") == "target" and m.get("status") in ("ok", "failed", "busy"),
                 args.start_timeout)
-    checks["target_connected"] = seen[-1]["status"] == "ok"
+    checks["target_connected"] = seen[-1]["status"] in ("ok", "busy")  # busy: each request takes the VM lock itself
     listen_at = time.monotonic() - t0
     await ws.send(json.dumps({"type": "listen", "on": True}))
     done = await until(lambda m: m["type"] in ("done", "ask"), args.max_seconds + 60)

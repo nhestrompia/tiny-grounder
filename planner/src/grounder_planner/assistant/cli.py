@@ -56,7 +56,9 @@ def target_command(target: str, session: bool = False) -> tuple[str, str]:
     kind = {"win-vm": "win", "mac-vm": "mac"}.get(target)
     if kind:
         inner = (f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(py_cmd)} -m tools.vm_mcp {kind} --label 't3/voice-v0 voice'"
-                 + (" --session" if session else ""))
+                 + (" --session" if session else "")
+                 + (f" --lock-wait {float(os.environ['GROUNDER_VOICE_LOCK_WAIT']):g}"
+                    if os.environ.get("GROUNDER_VOICE_LOCK_WAIT") else ""))
         # what tiny-grounder can't set or read in the VM (volume, appearance, screenshots) goes through the VM's own
         # shell, inside the session that holds the VM lock (assistant/shell.py)
         os.environ.setdefault("GROUNDER_VOICE_SHELL", vm_shell_command(kind))

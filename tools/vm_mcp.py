@@ -141,13 +141,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log", default="", help="proxy log (JSONL); default: a temp file")
     parser.add_argument("--no-lock", action="store_true", help="the caller already holds the VM lock")
     parser.add_argument("--session", action="store_true", help="one process for a voice session (see above)")
+    parser.add_argument("--lock-wait", type=float, default=900.0, help="seconds to wait for a VM lock another holds")
     args = parser.parse_args(argv)
     if args.session:
         args.max_calls = max(args.max_calls, 100000)
         if args.kind == "win":
             os.environ["PATH"] = f"{MUX}{os.pathsep}{os.environ.get('PATH', '')}"
     log = Path(args.log) if args.log else Path(f"/tmp/vm_mcp-{os.getpid()}.jsonl")
-    lock = None if args.no_lock else take_lock(args.kind, args.label)
+    lock = None if args.no_lock else take_lock(args.kind, args.label, args.lock_wait)
     bridge = None
     tunnel = None
     child = None

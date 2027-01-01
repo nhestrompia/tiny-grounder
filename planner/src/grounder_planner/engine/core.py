@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import ENGINE_VERSION, PROTOCOL, paths
+from .vmlock import VMBusy, vm_lock_holder
 
 PHASES = ("starting", "idle", "listening", "hearing", "thinking", "acting", "asking", "speaking", "error")
 TARGETS = ("local", "mac-vm", "win-vm")
@@ -76,7 +77,7 @@ class EngineOptions:
     debug_log: bool = True  # the per-session listener/request log (engine/debuglog.py), local only
     slow_after_s: float = 8.0  # no verified progress this long: a "Still loading YouTube…" state detail
     give_up_after_s: float = 20.0  # no verified progress this long: the request stops and says what blocked it
-    vm_idle_release_s: float = 60.0  # VM targets: close the relay (and its VM lock) after this long idle
+    vm_lock_wait_s: float = 30.0  # VM targets: how long a request waits for a VM lock another session holds
 
 
 class EngineError(Exception):
@@ -182,7 +183,6 @@ class Engine:
         self.debug: Any = None  # DebugLog
         self.ptt_turn = 0.0  # until then, the released push-to-talk turn is still to be classified: it is directed
         self.timeout_reason = ""  # set when the progress watchdog stops a request
-        self.idle_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ events
     def add_sink(self, fn: Callable[[dict[str, Any]], None]) -> None:
@@ -295,7 +295,8 @@ class Engine:
         self.llama = LlamaService(self.load_cfg(), self.models.llm, self.setup_emit,
                                   binary=self.opts.llama_server or (ec.llama.binary if ec else ""),
                                   reuse_url=self.opts.reuse_llama or (ec.reuse_llama if ec else ""),
-                                  remote_url=self.llm_url, reuse_running=ec.llama.reuse_running if ec else True)
+                                  remote_url=self.llm_url, reuse_running=ec.llama.reuse_running if ec else True,
+                                  never_reuse_ports=ec.llama.never_reuse_ports if ec else ())
         return await self.llama.start()
 
     def make_asr(self) -> Any:
@@ -354,6 +355,9 @@ class Engine:
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
         os.environ.setdefault("GROUNDER_VOICE_HOME", str(paths.state_dir() / "session"))
+        if self.is_vm():
+            # the engine waits for a busy VM itself (saying so); the relay's own lock wait only covers a lost race
+            os.environ.setdefault("GROUNDER_VOICE_LOCK_WAIT", "5")
         from ..assistant import cli as voice_cli
 
         voice_cli.STATE_DIR = Path(os.environ["GROUNDER_VOICE_HOME"])  # traces, recipes: per-user, never the repo
@@ -418,8 +422,18 @@ class Engine:
             self._clips = [np.asarray(read_wav(Path(c))[0], dtype=np.float32) for c in self.opts.audio]
             self.feed = ClipFeed()
 
+    def is_vm(self) -> bool:
+        return self.settings.target in ("mac-vm", "win-vm")
+
     async def connect_target(self) -> None:
         self.setup_emit("target", "connecting", None, target=self.settings.target)
+        holder = vm_lock_holder(self.settings.target) if self.is_vm() else None
+        if holder:
+            # another session has the test VM: never wait for it at start; each request takes the lock itself
+            self.setup_emit("target", "busy", None, target=self.settings.target,
+                            detail=f"The test VM is busy ({holder})")
+            self.dbg("target", status="busy", holder=holder, at="start")
+            return
         try:
             ms = await self.runner.connect()
         except Exception as exc:
@@ -428,6 +442,41 @@ class Engine:
             await self._close_runner()
             return
         self.setup_emit("target", "ok", 1.0, target=self.settings.target, ms=ms)
+        if self.is_vm():
+            await self._release_vm("connection checked")
+
+    async def _release_vm(self, why: str) -> None:
+        """VM targets: close the relay, and with it the VM lock (tools/vm_mcp.py holds it for its process's life)."""
+        if getattr(self.runner, "client", None) is not None:
+            await self._close_runner()
+            self.dbg("target", status="released", reason=why)
+
+    async def _take_vm(self, rid: int) -> None:
+        """VM targets, at turn commit: wait up to ``vm_lock_wait_s`` for a VM lock another session holds (saying so),
+        then open the relay, which takes the lock. Raises VMBusy when the lock never came free."""
+        end = time.monotonic() + self.opts.vm_lock_wait_s
+        told = False
+        while True:
+            holder = vm_lock_holder(self.settings.target)
+            if not holder:
+                break
+            if not told:
+                self.set_state("thinking", "The test VM is busy")
+                self.dbg("target", status="busy", holder=holder, rid=rid)
+                told = True
+            if time.monotonic() >= end:
+                raise VMBusy(holder)
+            await asyncio.sleep(0.5)
+        self.set_state("thinking", "connecting to the computer")
+        try:
+            ms = await self.runner.connect()
+        except Exception:
+            await self._close_runner()
+            holder = vm_lock_holder(self.settings.target)
+            if holder:  # taken between the check and the relay's own lock (it waits only briefly)
+                raise VMBusy(holder) from None
+            raise
+        self.dbg("target", status="connected", ms=ms, rid=rid)
 
     async def _close_runner(self) -> None:
         r = self.runner
@@ -628,8 +677,10 @@ class Engine:
             if self.connecting is not None and not self.connecting.done():
                 self.set_state("thinking", "connecting to the computer")
                 await asyncio.shield(self.connecting)
-            if getattr(self.runner, "client", "") is None and hasattr(self.runner, "connect"):
-                # released while idle (VM targets) or dropped: reconnect before the progress clock starts
+            if self.is_vm() and getattr(self.runner, "client", "") is None:
+                await self._take_vm(rid)  # the VM lock is held for this request only
+            elif getattr(self.runner, "client", "") is None and hasattr(self.runner, "connect"):
+                # dropped: reconnect before the progress clock starts
                 self.set_state("thinking", "connecting to the computer")
                 ms = await self.runner.connect()
                 self.dbg("target", status="reconnected", ms=ms)
@@ -648,12 +699,19 @@ class Engine:
                 await self.runner.close()  # a cancelled call can leave the MCP stream mid-message: reconnect next time
             except Exception:
                 pass
+        except VMBusy as busy:
+            status, line = "blocked", f"the test VM is busy ({busy})"
+            forced = "The test VM is busy, so I couldn't do that. Try again in a moment."
         except Exception as exc:
             status, line = "error", f"{type(exc).__name__}: {exc}"[:300]
             self.emit("error", code="request_failed", message=line, rid=rid)
         finally:
             if watchdog is not None:
                 watchdog.cancel()
+            if self.is_vm():
+                # done, stop or error: free the VM for others. In this task, never a shielded one: the MCP client's
+                # anyio scopes must close in the task that opened them, or the close cancels this request (no done)
+                await self._release_vm("request ended")
             emit_acting()
             if lst is not None:
                 lst.acting, lst.request = False, ""
@@ -693,23 +751,6 @@ class Engine:
             self.set_state(self.base_phase())
         if self._clips and self.listen_on:
             self._spawn(self._next_clip(1.5))
-        self._schedule_idle_release()
-
-    def _schedule_idle_release(self) -> None:
-        """VM targets: close the relay after ``vm_idle_release_s`` idle, so the VM lock is free for others between
-        requests (the next request reconnects, waiting for the lock)."""
-        if self.settings.target not in ("mac-vm", "win-vm") or self.opts.vm_idle_release_s <= 0:
-            return
-        if self.idle_task is not None:
-            self.idle_task.cancel()
-
-        async def release() -> None:
-            await asyncio.sleep(self.opts.vm_idle_release_s)
-            if not self.busy and getattr(self.runner, "client", None) is not None:
-                await self._close_runner()
-                self.dbg("target", status="released", reason="idle")
-
-        self.idle_task = self._spawn(release())
 
     async def _watchdog(self, rid: int, hook: Any, task: asyncio.Task | None) -> None:
         """While a request runs: the current step in the debug log every 2 s; after ``slow_after_s`` with no verified
