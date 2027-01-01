@@ -388,6 +388,14 @@ def _own_words(text: str, request: str) -> bool:
     return bool(t) and (t in r or t.replace(" ", "") in r.replace(" ", ""))
 
 
+def _query_words_in(query: str, request: str) -> bool:
+    """v8: a search query is read-only: every one of its words is one of the request's own (any order, a plural's
+    singular too) - "vue framework github stars" for "how many github stars has the vue framework got"."""
+    stem = lambda w: w[:-1] if len(w) > 3 and w.endswith("s") else w
+    q, r = _words(query).split(), {stem(w) for w in _words(request).split()}
+    return bool(q) and all(stem(w) in r for w in q)
+
+
 def _language_in(request: str) -> str:
     t = _words(request)
     hits = [lang for lang in LANGUAGES if re.search(rf"\b{lang}\b", t)]
@@ -402,10 +410,22 @@ DOMAIN = re.compile(rf"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.{TLDS}")
 DOMAIN_TLD = re.compile(rf"\.{TLDS}$")
 
 
+def _is_stock(query: str) -> bool:
+    """v8: the price query names a listed company ("apple", "nvidia's shares"), not a coin."""
+    from .steps import CRYPTO, STOCKS
+    words = re.sub(r"(?i)'s\b|\b(?:shares?|stock|stocks|price)\b", " ", query).casefold().split()
+    name = " ".join(words)
+    return name in STOCKS and name not in CRYPTO
+
+
 def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]:
     """A web ``open {intent, query}`` as the compiler's own steps: the canonical phrase of the intent goes through the
     URL templates (``web_intent``); a phrase the templates don't take becomes a web search for the query."""
     q = strip_article(query.strip())
+    from .steps import recipe_intent
+    cook = recipe_intent(request) if intent in ("wiki", "search", "define") else None
+    if cook is not None:
+        return cook.steps(strict)  # v8: "how to cook X" is X's recipe, whatever intent the model named
     if intent == "wiki":
         # an article is named by its subject: "iceland population" is the "Iceland" article, whose infobox has it
         bare = WIKI_ATTRIBUTE.sub(" ", q)
@@ -423,7 +443,7 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
         "video": f"search youtube for {q}",
         "news": f"news about {q}" if q else "show me the news",
         "chart": f"{q} chart",
-        "price": f"what's the {q} price",
+        "price": f"what's the {q} stock price" if _is_stock(q) else f"what's the {q} price",
         "wiki": f"{q} on wikipedia",
         "search": f"search the web for {q}",
         "site": f"go to {q}",
@@ -441,7 +461,12 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
     if wi is None:
         if not q:
             raise SplitRefused(f"web {intent} with no query")
-        wi = WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(q.split()[0],))
+        # v8: a price the templates don't know is searched as a price ("apple" alone finds the fruit)
+        sq = f"{q} price" if intent == "price" and "price" not in q.casefold() else q
+        wi = WebIntent("search", f"bing.com/search?q={url_q(sq)}", sq, expect=(q.split()[0],))
+        if intent == "convert":
+            # v8: a conversion the templates don't know is still a conversion: its value is read back
+            wi = WebIntent("convert", wi.address, sq, expect=(), answer="amount")
     # a request that names a site opens that site, never a plain search engine query for it
     wi = site_override(request, wi) or wi
     return wi.steps(strict)
@@ -472,7 +497,7 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
             if kind in ("type", "add_note", "add_reminder", "append", "new_text_file") and a.get(key) \
                     and not _own_words(a[key], request):
                 raise SplitRefused(f"{kind} text {a[key]!r} is not the request's own words")
-        if kind == "search" and not _own_words(a.get("query") or "", request):
+        if kind == "search" and not _own_words(a.get("query") or "", request) and not _query_words_in(a.get("query") or "", request):
             raise SplitRefused(f"search query {a.get('query')!r} is not the request's own words")
         if kind in ("open", "quit"):
             app = app_name(a["app"], platform) or strip_article(a["app"])
@@ -487,7 +512,12 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         elif kind == "setting":
             name = a["name"]
             if name == "appearance":
-                on = a.get("on") if a.get("on") is not None else "light" not in _words(str(a.get("value") or ""))
+                # v8: the system's appearance only when the request is about it (a model once turned dark mode on for
+                # "make textedit start new documents as plain text": value "Plain Text"), and only to dark or light
+                value = _words(str(a.get("value") or ""))
+                if not APPEARANCE_ASK.search(request) or (value and not re.search(r"\b(?:dark|light|night|day|auto)\b", value)):
+                    raise SplitRefused(f"appearance {a.get('value')!r} for a request that doesn't ask for dark or light mode")
+                on = a.get("on") if a.get("on") is not None else "light" not in value
                 out.append(Step("toggle", {"setting": "dark mode", "on": bool(on), "appearance": "Dark" if on else "Light"}, source="split"))
                 continue
             if os_key not in SETTINGS.get(name, {}):
@@ -503,6 +533,8 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         elif kind == "toggle":
             args = {"setting": a["setting"], "on": a["on"]}
             if _words(a["setting"]) in ("dark mode", "dark", "light mode"):
+                if not APPEARANCE_ASK.search(request):
+                    raise SplitRefused(f"{a['setting']!r} for a request that doesn't ask for dark or light mode")
                 on = a["on"] if _words(a["setting"]) != "light mode" else not a["on"]
                 args = {"setting": "dark mode", "on": on, "appearance": "Dark" if on else "Light"}
             out.append(Step("toggle", args, source="split"))
@@ -584,15 +616,29 @@ QUESTION = re.compile(r"^\s*(?:(?:roughly|approximately|about|so|and|ok|okay|hey
                       r"do you know|any idea|remind me)[,\s]+)*(?:what|what's|whats|which|who|whom|whose|where|when|how|"
                       r"tell me|find out|is|are|was|were|(?:do|does|did|should|will|would|can|could) (?:i|we|it|they|you know)|am i)\b|\?\s*$", re.I)
 # a request to play or watch something (not to search for it): the first result is opened
-WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to)\b"
+WATCH = re.compile(r"^\s*(?:(?:please|can you|could you)\s+)?(?:watch|play|put on|stream|listen to|throw on|stick on|pop on|blast)\b"
                    # v6: a play asked another way ("get a ... video going", "i want to hear ...")
-                   r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b", re.I)
+                   r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b"
+                   # v8: "start a rain sounds video", "stick on some jazz", "i want to watch a video about ..."
+                   r"|^\s*(?:start|begin|stick on|throw on|pop on|queue up)\b.{0,60}\b(?:videos?|songs?|music|tracks?|playlist|sounds?|mix|album)\b"
+                   r"|\bi(?: want|'d like| would like) to watch\b", re.I)
 # a click a model writes for "play it" on a video or music results page: the first result
 PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
 
 
+# v8 review: "dark/light/night mode", a theme, the appearance or "go dark"; never a bare "night" or "light" ("good
+# night in italian", "a light roast", "go light on the salt")
+APPEARANCE_ASK = re.compile(r"(?i)\b(?:dark|light|night)[\s-]*(?:mode|theme|appearance)\b|\bappearance\b|\bthemes?\b"
+                            r"|\bgo (?:dark|light)\b(?! on\b)")
+
+
+# v8: "check the github star count for X", "look up the population of Y": a lookup that asks for a value
+LOOKUP_ASK = re.compile(r"(?i)^\s*(?:please\s+)?(?:check|look up|find out|get me|tell me)\s+(?:the\s+|what\s+)?(?:[\w'-]+\s+){0,4}"
+                        r"(?:count|number|price|rating|score|population|temperature|height|age|rate|total|value)\b")
+
+
 def is_question(request: str) -> bool:
-    return bool(QUESTION.search(request or ""))
+    return bool(QUESTION.search(request or "") or LOOKUP_ASK.search(request or ""))
 
 
 def _last_web_intent(steps: list[Step]) -> str:
@@ -607,15 +653,33 @@ def complete_web(steps: list[Step], request: str) -> list[Step]:
     answer back (a landing on the page is not an answer)."""
     intent = _last_web_intent(steps)
     if not intent:
+        if steps and steps[-1].type == "search" and is_question(request) and web_search_plan(steps, request):
+            # v8: a web search for a question ends with its answer read back, as an opened search does. Only a web
+            # search: the executor drops the read when the search ran in a desktop app (web_only)
+            return value_read(list(steps) + [Step("read", {"question": read_kind("search", request), "intent": "search",
+                                                           "web_only": True}, source="split")], request)
         return steps
     out = list(steps)
     if intent in ("video", "music") and WATCH.search(request or "") \
             and not any(s.type == "click" and s.args.get("first_result") for s in out):
         at = max(i for i, s in enumerate(out) if s.type == "open" and "intent" in s.args) + 1
         out.insert(at, Step("click", {"target": "first result", "first_result": True}, source="split"))
-    if intent not in ("video", "music") and is_question(request) and not any(s.type == "read" for s in out):
+    # v8: a conversion always asks for its value ("kilograms to ounces, how many ounces make one kilo")
+    if intent not in ("video", "music") and (is_question(request) or intent == "convert"
+                                             or re.search(r"(?i)[,;]\s*(?:how many|how much|what)\b", request or "")) \
+            and not any(s.type == "read" for s in out):
         out.append(Step("read", {"question": read_kind(intent, request), "intent": intent}, source="split"))
     return value_read(out, request)
+
+
+def web_search_plan(steps: list[Step], request: str) -> bool:
+    """v8: a plan whose search is the web's: no app, folder or file step in it, and the request names no place on the
+    computer ("where's my report in downloads?" searches the folder)."""
+    from .session import DESKTOP_PLACE
+    if DESKTOP_PLACE.search(request or ""):
+        return False
+    return not any(s.type in ("open_item", "open_folder", "find_file") or any(s.args.get(k) for k in ("app", "folder", "from"))
+                   for s in steps)
 
 
 def value_read(steps: list[Step], request: str) -> list[Step]:
