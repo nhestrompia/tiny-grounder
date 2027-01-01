@@ -42,6 +42,12 @@ if module == "demo.cli_bench":
     record = dict(task_id=task, agent=agent, arm=arm, repeat=0, success=True, done_called=True,
                   wall_seconds=1, tool_calls=1, tool_errors=0, tool_chars=10, image_bytes=0,
                   mcp_ready=True, answer='{"answer":"test"}', agent_error="rate limit" if mode in ("retry", "interrupted") else "")
+    if mode in ("auth", "auth-billed"):
+        record.update(agent_error="Failed to authenticate: this login reached its time limit and cannot be renewed.",
+                      launch_id=rid + "__auth", input_tokens=0, output_tokens=0, tool_calls=0,
+                      zero_usage_confirmed=True, cost_usd=0)
+        if mode == "auth-billed":
+            record.update(input_tokens=12, cost_usd=0.01)
     if mode == "retry":
         record.update(launch_id=rid + "__refused", input_tokens=0, output_tokens=0, tool_calls=0,
                       zero_usage_confirmed=True, cost_usd=0)
@@ -205,3 +211,46 @@ def test_orphaned_launch_evidence_blocks_replacement(tmp_path):
     assert result.returncode == 1
     assert trace.read_text() == "{}"
     assert not (out / "events.jsonl").exists()
+
+
+@pytest.mark.parametrize("mode", ["auth", "auth-billed"])
+def test_auth_failure_stops_and_resume_preserves_work(tmp_path, mode):
+    result, out = run_compare(tmp_path, mode, tasks="wa-1", arms="grounder pw-mcp")
+    assert result.returncode == 2
+    log = (out / "compare.log").read_text()
+    assert "AUTH_FAILED" in log and "LIMIT_HIT" not in log and "COMPARE_ALL_DONE" not in log
+    record, = (out / "logs").glob("*.json")
+    original = record.read_bytes()
+    resumed, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
+    assert resumed.returncode == 0
+    if mode == "auth":
+        assert next((out / "limited").glob("attempt.*/*.json")).read_bytes() == original
+        assert record.read_bytes() != original
+    else:
+        assert record.read_bytes() == original
+
+
+def test_auth_words_in_task_data_do_not_stop(tmp_path):
+    result, out = run_compare(tmp_path, tasks="wa-1", arms="grounder")
+    assert result.returncode == 0
+    record, = (out / "logs").glob("*.json")
+    data = json.loads(record.read_text())
+    data["answer"] = "Failed to authenticate"
+    record.write_text(json.dumps(data))
+    result, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
+    assert result.returncode == 0
+    assert "AUTH_FAILED" not in (out / "compare.log").read_text()
+
+
+def test_billed_auth_failure_without_mcp_readiness_cannot_be_scored_on_resume(tmp_path):
+    result, out = run_compare(tmp_path, "auth-billed", tasks="wa-1", arms="grounder")
+    assert result.returncode == 2
+    record, = (out / "logs").glob("*.json")
+    data = json.loads(record.read_text())
+    data["mcp_ready"] = False
+    record.write_text(json.dumps(data))
+    original = record.read_bytes()
+    resumed, _ = run_compare(tmp_path, tasks="wa-1", arms="grounder")
+    assert resumed.returncode == 2
+    assert record.read_bytes() == original
+    assert not (out / "scores.jsonl").exists()

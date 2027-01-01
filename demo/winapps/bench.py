@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
-from demo.benchmark_attempts import QUOTA_ERROR, mark_quota_stop, resume_attempt
+from demo.benchmark_attempts import QUOTA_ERROR, authentication_failed, mark_auth_stop, mark_quota_stop, resume_attempt
 from demo.winapps.model import interleave, load_tasks, selectable_tasks
 from demo.winapps.tools import DEFAULT_ARMS, install_table, tool_spec
 from demo.winapps.vm import VMConfig, deploy, run_helper, start_mcp_server, stop_interactive, tcp_tunnel
@@ -199,7 +199,9 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "cleanup_ok": bool(cleanup.get("ok")), "bridge_jobdir": bridge.get("jobdir", ""),
         **parsed,
     }
-    if quota_exhausted(record):
+    if authentication_failed(record):
+        mark_auth_stop(record)
+    elif quota_exhausted(record):
         mark_quota_stop(record)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
@@ -275,13 +277,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}", flush=True)
+        if record.get("auth_stop") and not record.get("resumed"):
+            print("aborting matrix: agent authentication failed; restore login before resuming", flush=True)
+            write_results_jsonl(out)
+            return 2
         if record.get("quota_stop") and not record.get("resumed"):
             # Burning the remaining schedule against a dead API quota only manufactures invalid
             # cells to rerun later; stop immediately so the runner can wait for the reset instead.
             print("aborting matrix: agent API quota exhausted; rerun after the limit resets", flush=True)
             write_results_jsonl(out)
             return 2
-        if not record.get("valid", True) and record.get("invalid_reason") not in (None, "quota_exhausted"):
+        if not record.get("valid", True) and record.get("invalid_reason") not in (None, "quota_exhausted", "authentication_failed"):
             # Setup/deploy/MCP-start failures are environmental and symmetric: every later attempt
             # would fail the same way, and misfiled setup failures once cost a matrix to silent
             # quota misclassification. Stop loudly with the real reason instead of grinding on.

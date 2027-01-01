@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Mac opens count the first fresh accessibility walk toward settling time. The walker skips redundant role and action queries and reports explicit menu checkmarks separately from highlights.
+- Finder checks selected items and destination conflicts before pasting. An unverified transfer stops dependent steps, including moves where only arrival is observed.
+- An expired Claude login stops a benchmark sweep. Resume can replace a refusal only with confirmed zero usage.
+
 - Windows checks the foreground window once per inventory. When Windows reports no foreground window, unrelated windows no longer all appear active.
 - Mac search keeps disabled controls visible without suggesting a click. After a full timeout, one identical retry within two seconds can skip another wait if a fresh check confirms the same disabled control and unchanged page. An explicit wait resets this behavior.
 - Linked row reads use completion spacing to recognize queued requests even when the first two timings are inconclusive. Failed or incomplete batches do not establish that pattern.

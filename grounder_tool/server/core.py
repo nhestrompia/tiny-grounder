@@ -3580,7 +3580,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchRe
                 deferred_extract = False
                 stopped_at = index
                 break
-            if "transferred" in data and data.get("unverified"):
+            # Explorer reports unresolved paths directly. Finder keeps the same
+            # evidence in file_op. Neither permits dependent input after a paste.
+            file_op = data.get("file_op")
+            if ("transferred" in data and data.get("unverified")) or (
+                isinstance(file_op, dict) and file_op.get("unverified")
+            ):
                 stopped_at = index
                 break
             verification = data.get("verification")

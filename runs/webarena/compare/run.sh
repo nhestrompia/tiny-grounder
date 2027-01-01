@@ -34,7 +34,7 @@ attempt_state() {
   RECORD="$OUT/logs/$1" uv run python - <<'PY'
 import glob, json, os, re
 from pathlib import Path
-from demo.benchmark_attempts import load_attempt, zero_usage_launch
+from demo.benchmark_attempts import authentication_failed, load_attempt, zero_usage_launch
 
 base = os.environ["RECORD"]
 try:
@@ -71,7 +71,12 @@ for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
 text = "\n".join(parts).lower()
 hit = any(n in text for n in ("usage limit", "rate limit", "rate_limit", "too many requests")) or (
     "hit your" in text and "limit" in text) or bool(re.search(r"(?:rate|usage|quota|limit).{0,80}429", text))
-if record.get("mcp_ready") is not True:
+if authentication_failed(record):
+    if zero_usage_launch(record):
+        print("auth_refused")
+    else:
+        print("auth_interrupted" if record.get("mcp_ready") is True else "limited_unverified")
+elif record.get("mcp_ready") is not True:
     if zero_usage_launch(record):
         print("refused" if hit else "unready")
     else:
@@ -126,7 +131,7 @@ for task in "${TASK_IDS[@]}"; do
     if [ -f "$OUT/logs/$rid.json" ] || [ -f "${traces[0]}" ]; then
       state=$(attempt_state "$rid")
       require_verified_attempt "$state" "$rid"
-      if [ "$state" = ready ] || [ "$state" = interrupted ]; then
+      if [ "$state" = ready ] || [ "$state" = interrupted ] || [ "$state" = auth_interrupted ]; then
         echo "SKIP_EXISTING $rid" >> "$LOG"
         continue
       fi
@@ -142,6 +147,10 @@ for task in "${TASK_IDS[@]}"; do
         --repeats 1 --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
       state=$(attempt_state "$rid")
       require_verified_attempt "$state" "$rid"
+      if [ "$state" = auth_refused ] || [ "$state" = auth_interrupted ]; then
+        echo "AUTH_FAILED $rid retained; restore login before resuming $(date)" >> "$LOG"
+        exit 2
+      fi
       if [ "$state" = unready ]; then
         remove_attempt "$rid"
         echo "MCP_NOT_READY $rid archived; aborting $(date)" >> "$LOG"

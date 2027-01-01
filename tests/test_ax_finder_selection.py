@@ -34,11 +34,12 @@ def test_partial_selection_finishes_with_only_the_missing_item_and_checks_arriva
 
     monkeypatch.setattr(adapter, "_finder_items", track)
     result = move(core)
-    assert result["data"]["file_op"]["transferred"] == ["a.txt", "b.md"]
+    assert result["data"]["file_op"]["observed_arrivals"] == ["a.txt", "b.md"]
+    assert result["data"]["file_op"]["unverified"] == ["a.txt", "b.md"]
     selected = [(node, a.get("additive")) for a, node in world.actions if a["op"] == "select"]
     assert selected == [("ax2", True), ("ax3", None)]
     assert world.model["files"]["Docs"] == ["a.txt", "b.md"]
-    assert len(destination_reads) == 2  # one arrival check, one final report
+    assert len(destination_reads) == 3  # preflight, arrival, and report
 
 
 def test_partial_selection_loses_an_item_and_stops_before_copy(finder):

@@ -14,6 +14,19 @@ QUOTA_ERROR = re.compile(
 )
 
 
+AUTH_ERROR = re.compile(r"failed to authenticate|authentication failed|authentication error", re.I)
+
+
+def authentication_failed(record: dict[str, Any]) -> bool:
+    return bool(AUTH_ERROR.search(str(record.get("agent_error") or "")))
+
+
+def mark_auth_stop(record: dict[str, Any]) -> None:
+    record.update(success=False, auth_stop=True)
+    if zero_usage_launch(record):
+        record.update(valid=False, invalid_reason="authentication_failed")
+
+
 def zero_usage_launch(record: dict[str, Any]) -> bool:
     """Missing usage, a billed turn or any dispatched tool precludes automatic replacement."""
     return record.get("zero_usage_confirmed") is True and bool(record.get("launch_id")) and all(
@@ -57,7 +70,7 @@ def resume_attempt(path: Path) -> dict[str, Any] | None:
     if record is None:
         return None
     quota = record.get("invalid_reason") == "quota_exhausted" or QUOTA_ERROR.search(str(record.get("agent_error") or ""))
-    if quota and zero_usage_launch(record):
+    if (quota or record.get("invalid_reason") == "authentication_failed" or authentication_failed(record)) and zero_usage_launch(record):
         path.rename(path.with_suffix(f".json.quota-{uuid.uuid4().hex}"))
         return None
     # A previous interruption must not stop the next invocation. Keep the disk

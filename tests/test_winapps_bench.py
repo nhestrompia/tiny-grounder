@@ -366,3 +366,17 @@ def test_invalid_record_keeps_setup_reason(tmp_path) -> None:
     record2 = invalid_record(agent, "tiny-grounder", type("T", (), {"id": "t2", "split": "dev", "held_out": False})(), 0,
                              "reset/setup failed: no remote JSON output", tmp_path)
     assert record2["invalid_reason"].startswith("reset/setup failed")
+
+
+def test_authentication_stops_winapps_matrix(tmp_path, monkeypatch):
+    from demo.winapps import bench
+
+    calls = []
+    def execute(*args):
+        calls.append(args)
+        return {"auth_stop": True, "valid": False, "success": False, "invalid_reason": "authentication_failed"}
+    monkeypatch.setattr(bench, "execute", execute)
+    args = ["--out", str(tmp_path), "--vm-key", "fake", "--vm-known-hosts", "fake",
+            "--no-deploy", "--tools", "tiny-grounder", "--tasks", "1", "2"]
+    assert bench.main(args) == 2
+    assert len(calls) == 1

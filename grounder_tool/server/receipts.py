@@ -354,7 +354,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
     return out
 
 
-DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do not snapshot/screenshot/OCR just to confirm; batch dependent steps"
+DESKTOP_ACT_HINT = "readback.value confirms the displayed value only. Batch dependent steps and avoid redundant confirmation reads."
 
 
 def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, Any]:

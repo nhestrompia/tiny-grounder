@@ -21,7 +21,7 @@ import shlex
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
-from demo.benchmark_attempts import QUOTA_ERROR, mark_quota_stop, resume_attempt
+from demo.benchmark_attempts import QUOTA_ERROR, authentication_failed, mark_auth_stop, mark_quota_stop, resume_attempt
 from demo.macapps.model import TASKS_FILE, interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
@@ -191,7 +191,9 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "cold_start_failure": ready_at is None, "server_log": server_log.name, "agent_log": f"{launch_id}.agent.jsonl",
         **parsed,
     }
-    if quota_exhausted(parsed, int(record.get("tool_calls") or 0), stderr):
+    if authentication_failed(record):
+        mark_auth_stop(record)
+    elif quota_exhausted(parsed, int(record.get("tool_calls") or 0), stderr):
         mark_quota_stop(record)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
@@ -273,6 +275,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}")
+        if record.get("auth_stop") and not record.get("resumed"):
+            print("aborting matrix: agent authentication failed; restore login before resuming", flush=True)
+            write_results_jsonl(out)
+            return 2
         if record.get("quota_stop") and not record.get("resumed"):
             print(f"aborting matrix after attempt {index}/{len(schedule)}: quota_exhausted; "
                   "rerun later to resume the remaining cells")

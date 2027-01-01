@@ -1307,3 +1307,38 @@ def test_baseline_restore_never_runs_outside_the_vm_copy(monkeypatch) -> None:
     assert _REAL_RESTORE_MW_BASELINE() == []
     with pytest.raises(RuntimeError):
         remote.mw_cleanup()
+
+
+def test_authentication_resume_requires_proven_zero_usage(tmp_path):
+    from demo.benchmark_attempts import authentication_failed, mark_auth_stop, resume_attempt
+
+    message = "Failed to authenticate: this login reached its time limit and cannot be renewed."
+    assert authentication_failed({"agent_error": message})
+    assert not authentication_failed({"answer": message})
+    for usage in (0, 5, None):
+        path = tmp_path / f"attempt-{usage}.json"
+        record = dict(launch_id=f"launch-{usage}", agent_error=message, input_tokens=usage,
+                      output_tokens=0, tool_calls=0, cost_usd=0, zero_usage_confirmed=True, valid=True)
+        mark_auth_stop(record)
+        assert record["auth_stop"] and not record["success"]
+        path.write_text(json.dumps(record))
+        resumed = resume_attempt(path)
+        if usage == 0:
+            assert resumed is None and not path.exists()
+            assert len(list(tmp_path.glob(path.name + ".quota-*"))) == 1
+        else:
+            assert resumed == dict(record, resumed=True) and path.exists()
+
+
+def test_authentication_stops_macapps_matrix(tmp_path, monkeypatch):
+    from demo.macapps import bench
+
+    calls = []
+    def execute(*args):
+        calls.append(args)
+        return {"auth_stop": True, "valid": False, "success": False, "invalid_reason": "authentication_failed"}
+    monkeypatch.setattr(bench, "execute", execute)
+    args = ["--out", str(tmp_path), "--vm-key", "fake", "--vm-known-hosts", "fake",
+            "--vm-host", "fake", "--no-deploy", "--tools", "tiny-grounder", "--tasks", "1", "2"]
+    assert bench.main(args) == 2
+    assert len(calls) == 1

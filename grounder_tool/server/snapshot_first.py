@@ -549,6 +549,7 @@ class SnapshotOperationsMixin:
         pre_open_fingerprint = state.fingerprint
         # AX may finish loading a window or change the frontmost document without a
         # dispatched mutation. Comparing a cached page to itself cannot prove stability.
+        sample_started = time.monotonic() if state.adapter == "ax" else None
         latest = self._extract(state, allow_cache=state.adapter != "ax")
         last_fingerprint = state.fingerprint
         if pre_open_fingerprint and last_fingerprint == pre_open_fingerprint:
@@ -557,7 +558,7 @@ class SnapshotOperationsMixin:
             # one more full extraction confirming it. Focus switches between already-running desktop
             # apps take this path; cold launches have no prior fingerprint and settle normally.
             return latest
-        started = time.monotonic()
+        started = sample_started if sample_started is not None else time.monotonic()
 
         def stable() -> Any | None:
             nonlocal latest, last_fingerprint
@@ -580,8 +581,10 @@ class SnapshotOperationsMixin:
         """Take one short stability sample for scripted explicit URL opens without a three-second receipt wait."""
         if getattr(self._adapter(state), "settled_after_open", False):
             return self._extract(state)
-        self._extract(state)
-        time.sleep(0.1)
+        sample_started = time.monotonic() if state.adapter == "ax" else None
+        self._extract(state, allow_cache=state.adapter != "ax")
+        elapsed = time.monotonic() - sample_started if sample_started is not None else 0.0
+        time.sleep(max(0.0, 0.1 - elapsed))
         return self._extract(state, allow_cache=state.adapter != "ax")
 
     # ---- open ------------------------------------------------------------------------
