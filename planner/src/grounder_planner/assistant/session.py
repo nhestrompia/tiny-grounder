@@ -1988,7 +1988,7 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_step", **asdict(rep))
         return rep
 
-    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent")
+    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent", "last_open_args")
 
     def spec_state(self) -> dict[str, Any]:
         """What a step records as evidence (the finish rule's facts, landings, answers): kept before a step runs
@@ -2524,6 +2524,7 @@ class VoiceSession(SkillsSession):
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
             self.last_expect = expect
             self.last_intent = str(step.args.get("intent") or "")
+            self.last_open_args = dict(step.args)  # v8: every verified open's args (last_nav_args: navigation intents only)
             if step.args.get("intent") in self.NAV_INTENTS and step.args.get("intent") not in self.PLAY_INTENTS:
                 self.nav_landed = rep.evidence
             if step.args.get("site_search") and step.args.get("site_query"):
@@ -2903,7 +2904,7 @@ class VoiceSession(SkillsSession):
 
         from .shell import clip_text, mac_clipboard, win_clipboard
 
-        nav = getattr(self, "last_nav_args", None) or {}
+        nav = getattr(self, "last_open_args", None) or getattr(self, "last_nav_args", None) or {}
         if self.target_shell() is None or "translate" not in str(nav.get("url") or nav.get("address") or "").casefold():
             return False
         try:

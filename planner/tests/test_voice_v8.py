@@ -736,7 +736,9 @@ def _copy_session(monkeypatch, clip: str):
     import base64
     s = make_session()
     s.platform_key = lambda: "windows"
-    s.last_nav_args = {"url": "translate.google.com/?sl=auto&tl=fr&text=library&op=translate"}
+    # live, a "translate" open is not a navigation intent: only last_open_args holds its address
+    s.last_nav_args = None
+    s.last_open_args = {"url": "translate.google.com/?sl=auto&tl=fr&text=library&op=translate", "intent": "translate"}
     acts: list[Any] = []
 
     async def call(tool, args, skill=""):
