@@ -1837,6 +1837,10 @@ kw = speech.open_stream(keywords=INTERRUPT_WORDS, on_interrupt=cb)   # a keyword
   the question is "What did you mean?", not "Which site".
 - `--names-json` parses inline JSON before it tries a path (a long list raised ENAMETOOLONG).
 - `[speech] interrupts` is gone: grounder-voice is push-to-talk and never read it.
+- A finish that times out (a stalled helper) still releases the stream: `TinyASRStream.finish` drops it from
+  `open_streams()`, removes its callback and sends `close` (waiting 2 s at most). `finish_turn` drops its callback too.
+- The helper's stderr is drained for its whole life on a daemon thread into a bounded tail
+  (`Helper.stderr_tail()`, 200 lines), so a chatty crate or onnxruntime can't fill the 64 KB pipe and freeze it.
 
 Checked after the fixes:
 - Planner tests: 1003 passed, 1 skipped.
