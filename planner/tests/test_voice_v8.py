@@ -730,3 +730,43 @@ def test_v8_a_question_search_goes_to_the_browser_when_a_bubble_is_in_front(monk
     s2 = make_session()
     s2.request = "search for the budget file"
     assert not s2.web_question(vs.Step("search", {"query": "budget"}))
+
+
+def _copy_session(monkeypatch, clip: str):
+    import base64
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.last_nav_args = {"url": "translate.google.com/?sl=auto&tl=fr&text=library&op=translate"}
+    acts: list[Any] = []
+
+    async def call(tool, args, skill=""):
+        assert tool == "find"
+        return SimpleNamespace(ok=True, data={"matches": [{"ref": "u1:9", "role": "button", "label": "Copy translation"}]},
+                               payload={}, text="", surface="uia-1", kind="find", error_code="")
+
+    async def act(*steps):
+        acts.append(steps)
+        return SimpleNamespace(ok=True, data={}, payload={}, text="")
+
+    async def shell_readback(script, what):
+        assert "Get-Clipboard" in script and what == "clipboard"
+        return {"CLIP64": base64.b64encode(clip.encode()).decode()}
+
+    async def fast(_):
+        return None
+    for k, v in dict(call=call, act=act, shell_readback=shell_readback, nap=fast).items():
+        monkeypatch.setattr(s, k, v)
+    monkeypatch.setattr(s, "target_shell", lambda: object())
+    monkeypatch.setattr(vs, "elements_of", lambda r: r.data["matches"] if r is not None else [])
+    return s, acts
+
+
+def test_v8_a_translation_is_copied_with_the_pages_button_accents_kept(monkeypatch) -> None:
+    s, acts = _copy_session(monkeypatch, "bibliothèque")
+    rep = vs.StepReport({})
+    assert asyncio.run(s.copied_translation(rep))
+    assert rep.verified and rep.evidence == "bibliothèque" and acts[0][0] == {"op": "click", "ref": "u1:9"}
+    s2, _ = _copy_session(monkeypatch, "library")  # the copy is the source text: not a translation
+    assert not asyncio.run(s2.copied_translation(vs.StepReport({})))
+    from grounder_planner.assistant import shell as vsh
+    assert "Set-Clipboard" not in vsh.win_clipboard() and "pbcopy" not in vsh.mac_clipboard()

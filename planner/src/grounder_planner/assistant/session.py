@@ -2804,6 +2804,8 @@ class VoiceSession(SkillsSession):
         type the request asks for (the tree's text, then the window's OCR text); else done-unverified with what was found.
         An answer that only the title shows is not one."""
         kind = step.args.get("question") or ""
+        if kind == "translation" and await self.copied_translation(rep):
+            return
         # macOS, v6: the landing's own snapshot (taken after the new page's title showed, nothing done since) is the
         # page; a fresh open + walk of a heavy page costs 2-6 s. Read from it first, and walk again only when it
         # doesn't hold the answer
@@ -2856,6 +2858,47 @@ class VoiceSession(SkillsSession):
             rep.evidence = (f"opened {title or 'the page'!r} but couldn't read the answer there ({problem})"
                             + (f"; the closest text was {value[:80]!r}" if value else ""))
             self.unverified.append(rep.evidence)
+
+    COPY_TRANSLATION = re.compile(r"(?i)^copy translation$")
+
+    async def copied_translation(self, rep: StepReport) -> bool:
+        """v8: a translator page's own "Copy translation" button (clicked by ref), then the clipboard read back through
+        the target's shell: the exact text, accents included (OCR drops or swaps them). Verified when the copy is not
+        empty and differs from the text that was translated. False (the usual read follows) without that button or a
+        shell. Side effect: the clipboard holds the translation (what the button is for)."""
+        from urllib.parse import parse_qs, urlparse
+
+        from .shell import clip_text, mac_clipboard, win_clipboard
+
+        nav = getattr(self, "last_nav_args", None) or {}
+        if self.target_shell() is None or "translate" not in str(nav.get("url") or nav.get("address") or "").casefold():
+            return False
+        try:
+            got = await self.call("find", {"text": "Copy translation", "k": 5}, skill="voice")
+        except MacroStop:
+            return False
+        ref = next((str(e["ref"]) for e in (elements_of(got) if got is not None and got.ok else [])
+                    if e.get("ref") and self.COPY_TRANSLATION.match(elem_label(e).strip())), None)
+        self.trace.write("voice_copy_translation", found=ref is not None)
+        if ref is None:
+            return False
+        clicked = await self.act({"op": "click", "ref": ref})
+        if clicked is None or not clicked.ok:
+            return False
+        await self.nap(0.3)
+        text = clip_text(await self.shell_readback(win_clipboard() if self.platform_key() == "windows" else mac_clipboard(),
+                                                   "clipboard"))
+        source = " ".join(parse_qs(urlparse("https://" + re.sub(r"^https?://", "", str(nav.get("url") or ""))).query)
+                          .get("text", [""])[0].split())
+        if not text or len(text) > 400 or (source and text.casefold() == source.casefold()):
+            self.trace.write("voice_copy_translation_rejected", empty=not text, same=bool(source) and text.casefold() == source.casefold())
+            return False
+        rep.path, rep.ok, rep.verified = "rule+clipboard", True, True
+        rep.evidence = text
+        self.answer = text
+        self.mark_verified("read_value", {"query": "translation", "source": self.front_title()},
+                           f"read {text!r} (copied with the page's Copy translation button)", texts=[text])
+        return True
 
     async def read_from(self, r: Receipt | None, kind: str, step: Step, wide: bool = False) -> tuple[str, str, str, str, str]:
         """The answer read from receipt ``r`` and the finds on its page: (value, problem, path, body, title)."""

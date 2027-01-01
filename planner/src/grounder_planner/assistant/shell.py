@@ -287,6 +287,27 @@ def win_app_windows(process: str) -> str:
             "ForEach-Object { $_.MainWindowTitle }) -join '|')")
 
 
+def win_clipboard() -> str:
+    """The clipboard's text in the logged-in session, base64 of its UTF-8 (accents kept); print CLIP64=... (read-only)."""
+    return ("$t = Get-Clipboard -Raw -ErrorAction SilentlyContinue; if ($null -eq $t) { $t = '' }; "
+            "'CLIP64=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t))")
+
+
+def mac_clipboard() -> str:
+    """The clipboard's text, base64 of its UTF-8; print CLIP64=... (read-only)."""
+    return "echo CLIP64=$(pbpaste 2>/dev/null | base64 | tr -d '\\n')"
+
+
+def clip_text(got: dict[str, Any] | None) -> str:
+    """The decoded CLIP64 readback ("" when none)."""
+    import base64
+    raw = str((got or {}).get("CLIP64") or "")
+    try:
+        return base64.b64decode(raw).decode("utf-8", "replace").strip() if raw else ""
+    except ValueError:
+        return ""
+
+
 def readback(out: str) -> dict[str, Any]:
     """The builders' printed values, typed: VOL as int, MUTED/DARK as bool, SIZE as int, SHOT as a path."""
     kv = parse_kv(out)
@@ -305,4 +326,4 @@ def readback(out: str) -> dict[str, Any]:
 
 __all__ = ["TargetShell", "shell_from_env", "parse_kv", "readback", "mac_volume", "mac_dark", "mac_maps", "mac_screenshot",
            "mac_reminder_state", "mac_reminder_find",
-           "mac_reminder_complete", "mac_file_exists", "mac_app_documents", "mac_selection_opener", "mac_now_playing", "win_app_windows", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
+           "mac_reminder_complete", "mac_file_exists", "mac_app_documents", "mac_selection_opener", "mac_now_playing", "win_app_windows", "win_clipboard", "mac_clipboard", "clip_text", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
