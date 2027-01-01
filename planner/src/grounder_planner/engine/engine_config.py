@@ -23,7 +23,7 @@ from . import paths
 CATALOG = "engine/models.toml"
 TOP_KEYS = {"default", "low_ram_model", "low_ram_gb", "model", "config", "llm_url", "reuse_llama", "models", "llama"}
 MODEL_KEYS = {"label", "url", "file", "sha256", "size", "gz_sha256", "config", "dev", "path", "overrides"}
-LLAMA_KEYS = {"binary", "ctx", "gpu_layers", "slots", "extra_args", "add_args"}
+LLAMA_KEYS = {"binary", "ctx", "gpu_layers", "slots", "extra_args", "add_args", "reuse_running"}
 
 
 class EngineConfigError(ValueError):
@@ -38,6 +38,7 @@ class LlamaArgs:
     slots: int | None = None
     extra_args: list[str] | None = None  # replaces the planner config's runtime.extra_args
     add_args: list[str] = field(default_factory=list)  # appended after them (e.g. KV-cache types)
+    reuse_running: bool = True  # reuse a llama-server already running this model on this machine
 
     def overrides(self, base_extra: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
         """Planner-config overrides (``runtime.*``) for these arguments."""
@@ -140,7 +141,8 @@ def load_engine_config(user: str | Path | None = None, catalog: Path | None = No
         llama=LlamaArgs(binary=str(llama.get("binary", "")), ctx=llama.get("ctx"), gpu_layers=llama.get("gpu_layers"),
                         slots=llama.get("slots"),
                         extra_args=[str(a) for a in llama["extra_args"]] if "extra_args" in llama else None,
-                        add_args=[str(a) for a in llama.get("add_args", [])]),
+                        add_args=[str(a) for a in llama.get("add_args", [])],
+                        reuse_running=bool(llama.get("reuse_running", True))),
         sources=sources)
     for key in filter(None, (cfg.default, cfg.low_ram_model, cfg.model if cfg.model != "auto" else "")):
         cfg.entry(key)

@@ -26,3 +26,13 @@ sha256 = "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52"
 size = 2841481184
 config = "voice-v6-e2b.toml"
 dev = ["~/.cache/huggingface/hub/models--ggml-org--gemma-4-E2B-it-GGUF/snapshots/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf"]
+
+# llama-server for the app: one request at a time, prompts well under 8k tokens, so 1 slot and 8192 ctx (the voice
+# configs' 3 slots x 32768 cost ~5.8 GB with E4B). From the model-size measurements (t3/voice-model-size,
+# voice-v9-small): no host prompt cache (llama-server's default 8 GiB --cache-ram is what grows a long-running
+# server), a q8_0 KV cache and flash attention; peak ~8 GB -> ~0.7 GB over the weights, identical splits and the
+# same Mac dev-set score as E4B voice-v6. A llama-server already running the same GGUF here is reused, never doubled.
+[llama]
+ctx = 8192
+slots = 1
+add_args = ["--cache-ram", "0", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]

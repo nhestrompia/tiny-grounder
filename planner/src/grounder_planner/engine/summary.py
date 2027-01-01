@@ -189,7 +189,15 @@ def user_summary(status: str, line: str, record: dict[str, Any], request: str = 
         return sentence(line, 240) or "Which one do you mean?"
     if "answered" in result:
         return answer_sentence(str(result["answered"]), request) or "Done."
+    gone = next((r.get("step") or {} for r in reports if (r.get("step") or {}).get("type") == "unavailable"), None)
+    if gone is not None:
+        a = gone.get("args") or {}
+        return f"{clean(str(a.get('app') or 'That app'))} isn't on {a.get('os') or 'this computer'}."
     did = _join([step_phrase(r.get("step") or {}) for r in reports if r.get("ok")])
+    swap = next(((r.get("step") or {}).get("args") or {} for r in reports
+                 if ((r.get("step") or {}).get("args") or {}).get("instead_of")), None)
+    if swap and did:  # "Safari isn't on Windows, so I opened Microsoft Edge."
+        did = f"{swap['instead_of']} isn't on {swap.get('os') or 'this computer'}, so I {did[0].lower()}{did[1:]}"
     if status == "done-verified":
         return did or "Done."
     if status == "done-unverified":
@@ -208,3 +216,54 @@ def user_summary(status: str, line: str, record: dict[str, Any], request: str = 
     if text and not text.startswith("stopped ("):
         return sentence(text) or "I couldn't do that."
     return "I couldn't do that."
+
+
+# --------------------------------------------------------------------------- slow requests (the progress watchdog)
+
+BRANDS = {"youtube": "YouTube", "google": "Google", "wikipedia": "Wikipedia", "reddit": "Reddit", "amazon": "Amazon",
+          "ebay": "eBay", "bing": "Bing", "github": "GitHub", "netflix": "Netflix", "spotify": "Spotify"}
+
+
+def _what(step: Any) -> tuple[str, str]:
+    """(kind of wait, the thing): ("load", "YouTube"), ("open", "Notepad"), ("find", "the search box"), ..."""
+    kind = getattr(step, "type", "") or (step.get("type", "") if isinstance(step, dict) else "")
+    a = dict(getattr(step, "args", None) or (step.get("args") if isinstance(step, dict) else {}) or {})
+    if kind == "open" and (a.get("url") or a.get("site")):
+        site = str(a.get("site") or "")
+        return "load", BRANDS.get(site.lower(), site.capitalize() if site else _host(str(a.get("url"))))
+    if kind == "go_to":
+        place = _first(a, "place")
+        return "load", BRANDS.get(place.lower(), place)
+    if kind in ("open", "open_item", "open_folder"):
+        return "open", _first(a, "app", "item", "folder") or "it"
+    if kind == "search":
+        return "search", _q(_first(a, "query"))
+    if kind in ("click", "select", "set_value", "toggle"):
+        return "find", _first(a, "target", "control", "setting") or "it"
+    if kind == "read":
+        return "read", "the page"
+    return "do", (clean(step_phrase({"type": kind, "args": a})) or "that")
+
+
+def still_detail(step: Any) -> str:
+    """The state detail after ``slow_after_s`` without progress: "Still loading YouTube…"."""
+    if step is None:
+        return "Still working out the steps…"
+    verb, thing = _what(step)
+    return {"load": f"Still loading {thing}…", "open": f"Still opening {thing}…", "search": f"Still searching for {thing}…",
+            "find": f"Still looking for {thing}…", "read": "Still reading the page…"}.get(verb, "Still working on it…")
+
+
+def timeout_summary(step: Any, seconds: float) -> str:
+    """``done.summary`` when the watchdog stops a request: what blocked it."""
+    n = int(round(seconds))
+    secs = f"{n} second{'s' if n != 1 else ''}"
+    if step is None:
+        return f"I couldn't work out the steps within {secs}, so I stopped."
+    verb, thing = _what(step)
+    return {"load": f"{thing} didn't load within {secs}, so I stopped.",
+            "open": f"{thing} didn't open within {secs}, so I stopped.",
+            "search": f"The search for {thing} didn't finish within {secs}, so I stopped.",
+            "find": f"I couldn't find {thing} within {secs}, so I stopped.",
+            "read": f"I couldn't read the page within {secs}, so I stopped."}.get(
+        verb, f"That didn't finish within {secs}, so I stopped.")

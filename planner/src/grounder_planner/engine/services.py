@@ -43,14 +43,54 @@ async def http_get_json(url: str, timeout: float = 3.0) -> tuple[int, Any]:
         return 0, None
 
 
+def running_llama_servers(model_name: str, exclude: set[int] | None = None) -> list[tuple[int, str]]:
+    """(pid, base URL) of llama-server processes on this machine serving a GGUF named ``model_name`` (another app
+    instance, a developer's server), from their command lines."""
+    import psutil
+
+    out = []
+    for p in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            name = (p.info.get("name") or "").lower()
+            argv = [str(a) for a in p.info.get("cmdline") or []]
+        except (psutil.Error, OSError):
+            continue
+        if "llama-server" not in name and not any(Path(a).name.startswith("llama-server") for a in argv[:2]):
+            continue
+        if p.info["pid"] in (exclude or set()):
+            continue
+        opts = {}
+        for i, a in enumerate(argv[:-1]):
+            if a in ("-m", "--model", "--port", "--host"):
+                opts[a] = argv[i + 1]
+        model = opts.get("-m") or opts.get("--model") or ""
+        if Path(model).name != model_name:
+            continue
+        host = opts.get("--host", "127.0.0.1")
+        host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        out.append((int(p.info["pid"]), f"http://{host}:{opts.get('--port', '8080')}"))
+    return out
+
+
+def available_gb() -> float:
+    env = os.environ.get("GROUNDER_VOICE_AVAILABLE_GB")  # tests
+    if env:
+        return float(env)
+    import psutil
+
+    return psutil.virtual_memory().available / 2**30
+
+
 class LlamaService:
     def __init__(self, cfg: Any, model_path: Path | None, emit: Callable[..., None], *, binary: str = "",
-                 reuse_url: str = "", remote_url: str = "", remote_timeout: float = 60.0, log_path: Path | None = None, max_restarts: int = 3,
+                 reuse_url: str = "", remote_url: str = "", remote_timeout: float = 60.0, reuse_running: bool = True,
+                 log_path: Path | None = None, max_restarts: int = 3,
                  restart_window_s: float = 600.0, ready_timeout: float = 240.0) -> None:
         self.cfg = cfg
         self.model_path = Path(model_path) if model_path else None
         self.remote_url = remote_url.rstrip("/")
         self.remote_timeout = remote_timeout
+        self.reuse_running = reuse_running
         self.emit = emit
         self.binary = binary or paths.find_binary("llama-server")
         self.reuse_url = reuse_url.rstrip("/")
@@ -101,8 +141,31 @@ class LlamaService:
             self.base_url, self.owned = self.reuse_url, False
             self.emit("llm", "ok", 1.0, detail=f"reusing {self.reuse_url}", shared=True)
             return self.base_url
+        others = running_llama_servers(self.model_path.name) if (self.model_path and self.reuse_running) else []
+        for pid, url in others:
+            # one model server per machine: another app instance's (or a developer's) server with the same GGUF
+            if await self.serves_model(url):
+                self.base_url, self.owned = url, False
+                self.emit("llm", "ok", 1.0, detail=f"reusing the running llama-server (pid {pid}) at {url}", shared=True)
+                return self.base_url
+        need = self.memory_need_gb()
+        free = available_gb()
+        if others and free < need:
+            self.emit("llm", "failed", None, detail=f"another llama-server with this model is running (pid "
+                      f"{others[0][0]}) but not answering, and {free:.1f} GB free is too little for a second one "
+                      f"({need:.1f} GB)")
+            raise RuntimeError("not enough memory for a second model server")
+        if free < need:
+            self.emit("ram", "warning", None, detail=f"{free:.1f} GB free; the model needs about {need:.1f} GB",
+                      available_gb=round(free, 1))
         await self._spawn()
         return self.base_url
+
+    def memory_need_gb(self) -> float:
+        """The GGUF plus its KV cache and compute buffers, roughly (ctx 8192: ~0.5 GB for the Gemma 4 E-models)."""
+        size = self.model_path.stat().st_size / 2**30 if self.model_path and self.model_path.exists() else 5.0
+        ctx = int(getattr(getattr(self.cfg, "runtime", None), "ctx", 8192) or 8192)
+        return size + 0.3 + 0.25 * ctx / 4096
 
     def argv(self, port: int) -> list[str]:
         from ..providers.llamacpp import llama_server_argv

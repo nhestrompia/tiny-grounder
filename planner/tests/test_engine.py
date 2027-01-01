@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import stat
+import time
 import sys
 import wave
 from dataclasses import asdict
@@ -31,12 +32,21 @@ from grounder_planner.speech.turn_models import TurnVerdict  # noqa: E402
 SR = 16000
 
 
+from grounder_planner.engine import services as _services  # noqa: E402
+
+REAL_RUNNING = _services.running_llama_servers
+
+
 @pytest.fixture(autouse=True)
 def private_dirs(tmp_path, monkeypatch):
     monkeypatch.setenv("GROUNDER_VOICE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("GROUNDER_VOICE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("GROUNDER_VOICE_HOME", str(tmp_path / "state" / "session"))
     monkeypatch.delenv("GROUNDER_VOICE_SHELL", raising=False)
+    from grounder_planner.engine import services
+
+    # this machine's real llama-servers (the agents' E4B) are never found by a test
+    monkeypatch.setattr(services, "running_llama_servers", lambda name, exclude=None: [])
     yield
     os.environ.pop("GROUNDER_VOICE_SHELL", None)
 
@@ -672,7 +682,11 @@ def test_engine_config_catalog_is_the_shipped_default(monkeypatch, tmp_path):
     ec = load_engine_config()
     assert ec.default == "e4b" and ec.low_ram_model == "e2b" and ec.low_ram_gb == 16 and not ec.llm_url
     assert su.model_file("e4b", ec.models["e4b"]).sha256 == su.E4B.sha256 and su.E4B.size == 4977171584
-    assert ec.llama.overrides() == {} and len(ec.sources) == 1
+    # the app's llama-server: 1 slot, 8192 ctx until the model-size numbers land
+    over = ec.llama.overrides(["--spec-type", "ngram-map-k"])
+    assert over["runtime.ctx"] == 8192 and over["runtime.slots"] == 1 and len(ec.sources) == 1
+    assert over["runtime.extra_args"] == ["--spec-type", "ngram-map-k", "--cache-ram", "0", "-fa", "on",
+                                          "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
 
 
 def test_engine_config_user_file_adds_a_model_and_llama_args(monkeypatch, tmp_path):
@@ -708,7 +722,7 @@ size = 1
     over = ec.llama.overrides(base.runtime.extra_args)
     assert over["runtime.ctx"] == 8192 and over["runtime.slots"] == 2
     assert over["runtime.extra_args"][:2] == ["--spec-type", "ngram-map-k"]  # kept, then appended
-    assert over["runtime.extra_args"][-2:] == ["--cache-type-k", "q8_0"]
+    assert over["runtime.extra_args"][-2:] == ["--cache-type-k", "q8_0"]  # the user's add_args replace the catalog's
     cfg = load_config(ch.config, {**ch.overrides, **over})
     assert cfg.runtime.ctx == 8192 and cfg.model.file == gguf.name and cfg.speech.threads == 2
 
@@ -889,3 +903,204 @@ def test_done_event_has_a_user_summary_and_raw_evidence():
         assert all(not any(r in s["label"] for r in REF_LIKE) for s in c.of("plan")[0]["steps"])
 
     run_engine(fn, runner=NotepadRunner(steps=[Step("open", {"app": "Notepad"})]))
+
+
+# ----------------------------------------------------------------------------- the user's Jan 1 session: fixes
+
+def test_debug_log_records_listener_verdicts_drops_and_requests(tmp_path):
+    from grounder_planner.engine import debuglog
+    from grounder_planner.speech.listener import ListenEvent
+
+    async def fn(eng, c):
+        eng.listen_on = True
+        for ev in (ListenEvent("speech_started", 0.0, "", 1.0, {"engaged": False}),
+                   ListenEvent("partial", 0.0, "open", 1.5),
+                   ListenEvent("turn_committed", 0.0, "open notes", 2.0, {"why": "complete", "probability": 0.93}),
+                   ListenEvent("ignored", 0.0, "", 2.1, {"reason": "too short", "speech_s": 0.1}),
+                   ListenEvent("ignored", 0.0, "", 2.2, {"reason": "no words"}),
+                   ListenEvent("ignored", 0.0, "", 2.3, {"reason": "background talk",
+                                                         "verdict": SimpleNamespace(kind="other", source="model",
+                                                                                    reason="background talk", ms=12)})):
+            await eng.on_listen_event(ev)
+        eng.listen_on = False
+        await eng.on_listen_event(ListenEvent("request", 0.0, "open notes", 3.0, {"heard": "open notes"}))
+        await c.send(type="text", request="open notes")
+        await c.until(lambda m: m["type"] == "done")
+
+    run_engine(fn)
+    files = list(debuglog.sessions_dir().glob("session-*.jsonl"))
+    recs = [json.loads(line) for f in files for line in f.read_text().splitlines()]
+    listen = [r for r in recs if r["kind"] == "listen"]
+    assert [r["ev"] for r in listen][:6] == ["speech_started", "partial", "turn_committed", "ignored", "ignored", "ignored"]
+    assert listen[2]["text"] == "open notes" and listen[2]["probability"] == 0.93 and listen[2]["why"] == "complete"
+    assert [r["reason"] for r in listen if r["ev"] == "ignored"] == ["too short", "no words", "background"]
+    assert any(r["ev"] == "dropped" and r["reason"] == "not listening" for r in listen)
+    kinds = {r["kind"] for r in recs}
+    assert {"engine_start", "command", "request", "outcome", "event"} <= kinds
+    out = next(r for r in recs if r["kind"] == "outcome")
+    assert out["status"] == "done-verified" and [s["type"] for s in out["steps"]] == ["open", "type"]
+    assert not any(r.get("type") == "level" for r in recs)
+
+
+def test_debug_log_rotates_prunes_and_the_report_zip_has_no_token(tmp_path):
+    import zipfile
+
+    from grounder_planner.engine import debuglog
+
+    root = debuglog.sessions_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    old = root / "session-20261201-000000-1.jsonl"
+    old.write_text("{}\n")
+    os.utime(old, (time.time() - 8 * 86400,) * 2)
+    log = debuglog.DebugLog(max_bytes=400, max_parts=2)
+    assert not old.exists()  # older than 7 days
+    for i in range(40):
+        log.write("listen", ev="partial", text=f"words {i}" * 3)
+    parts = sorted(p.name for p in root.glob(f"{log.name}*.jsonl"))
+    assert parts == [f"{log.name}.1.jsonl", f"{log.name}.2.jsonl", f"{log.name}.jsonl"]
+    paths.write_private_json(paths.engine_file(), {"token": "secret-token"})
+    (paths.state_dir() / "preferences.json").write_text("{}")
+    z = zipfile.ZipFile(debuglog.make_report())
+    names = z.namelist()
+    assert any(n.startswith("sessions/") for n in names) and "preferences.json" in names
+    assert not any("engine.json" in n for n in names)
+    assert all(b"secret-token" not in z.read(n) for n in names)
+
+
+def test_report_command_makes_a_local_zip():
+    async def fn(eng, c):
+        await c.send(type="report")
+        msg = await c.until(lambda m: m["type"] == "report")
+        assert msg["path"].endswith(".zip") and Path(msg["path"]).is_file() and msg["bytes"] > 0
+
+    run_engine(fn)
+
+
+def test_a_released_ptt_turn_is_directed_however_slow_the_classifier():
+    async def fn(eng, c):
+        slow = SimpleNamespace(classify=lambda *a: SimpleNamespace(kind="other", text="", source="model",
+                                                                   reason="not directed", ms=9000))
+        eng.classifier = slow
+        eng.ptt_turn = time.monotonic() + 30.0  # as the ptt release sets it
+        eng.ptt_until = 0.0  # the old 6 s window is long gone by the time the classifier answers
+        v = eng._classify("open safari", False, False, "")
+        assert v.kind == "request" and v.source == "ptt"
+        assert eng._classify("open safari", False, False, "").kind == "other"  # only that one turn
+
+    run_engine(fn)
+
+
+@pytest.mark.parametrize("text,platform,want", [
+    ("open safari", "windows", ("open", {"app": "Microsoft Edge", "instead_of": "Safari", "os": "Windows"})),
+    ("open finder", "windows", ("open", {"app": "File Explorer"})),  # an alias both ways already
+    ("open notes", "windows", ("open", {"app": "Notepad", "instead_of": "Notes", "os": "Windows"})),
+    ("open textedit", "windows", ("open", {"app": "Notepad", "instead_of": "TextEdit", "os": "Windows"})),
+    ("open notepad", "macos", ("open", {"app": "TextEdit", "instead_of": "Notepad", "os": "macOS"})),
+    ("open file explorer", "macos", ("open", {"app": "Finder"})),
+    ("open edge", "macos", ("open", {"app": "Safari", "instead_of": "Microsoft Edge", "os": "macOS"})),
+    ("open facetime", "windows", ("unavailable", {"app": "FaceTime", "os": "Windows"})),
+    ("open safari", "macos", ("open", {"app": "Safari"})),
+    ("open notepad", "windows", ("open", {"app": "Notepad"})),
+    ("quit safari", "windows", ("quit", {"app": "Microsoft Edge", "instead_of": "Safari", "os": "Windows"})),
+])
+def test_apps_map_to_the_targets_equivalent(text, platform, want):
+    from grounder_planner.assistant.steps import compile_request
+
+    steps, _ = compile_request(text, platform)
+    assert [(s.type, s.args) for s in steps] == [want]
+
+
+def test_equivalent_and_unavailable_apps_in_user_words():
+    from grounder_planner.engine.summary import user_summary
+
+    swapped = rec(("open", {"app": "Microsoft Edge", "instead_of": "Safari", "os": "Windows"}))
+    assert user_summary("done-verified", "x", swapped) == "Safari isn't on Windows, so I opened Microsoft Edge."
+    gone = rec(("unavailable", {"app": "FaceTime", "os": "Windows"}), ok=False, result={"blocked": "x"})
+    assert user_summary("blocked", "x", gone) == "FaceTime isn't on Windows."
+    assert progress.step_label(Step("open", {"app": "Microsoft Edge", "instead_of": "Safari"})) == "Open Microsoft Edge"
+
+
+def test_an_unavailable_app_ends_the_session_at_once():
+    from grounder_planner.assistant.session import VoiceSession
+
+    rep = StepReport({"type": "unavailable"})
+    asyncio.run(VoiceSession.do_unavailable(None, Step("unavailable", {"app": "FaceTime", "os": "Windows"}), rep))
+    assert rep.ok is False and rep.error == "FaceTime isn't on Windows"
+
+
+def test_no_progress_says_still_loading_then_stops_with_the_reason():
+    slow = FakeRunner(steps=[Step("open", {"url": "youtube.com/results?search_query=lofi", "site": "youtube"})], delay=30)
+
+    async def fn(eng, c):
+        await c.send(type="text", request="open youtube and search for lofi")
+        still = await c.until(lambda m: m["type"] == "state" and str(m.get("detail", "")).startswith("Still"))
+        assert still["detail"] == "Still loading YouTube…"
+        done = await c.until(lambda m: m["type"] == "done", timeout=10)
+        assert done["outcome"] == "blocked" and done["summary"] == "YouTube didn't load within 2 seconds, so I stopped."
+        assert done["evidence"].startswith("no progress for 2 s at Open")
+        assert eng.fake_runner.closed >= 1  # the MCP stream is reopened next time
+
+    run_engine(fn, runner=slow, slow_after_s=0.5, give_up_after_s=2.0)
+
+
+def test_verified_steps_keep_the_request_going_past_the_limit():
+    steady = FakeRunner(steps=[Step("type", {"text": str(i)}) for i in range(6)], delay=0.5)
+
+    async def fn(eng, c):
+        await c.send(type="text", request="type six things")
+        done = await c.until(lambda m: m["type"] == "done", timeout=15)
+        assert done["outcome"] == "done-verified"  # 3 s in all, but never 1.5 s without progress
+
+    run_engine(fn, runner=steady, slow_after_s=1.0, give_up_after_s=1.5)
+
+
+def test_vm_targets_release_the_relay_when_idle():
+    async def fn(eng, c):
+        eng.settings.target = "win-vm"
+        eng.fake_runner.client = object()
+        await c.send(type="text", request="open notes")
+        await c.until(lambda m: m["type"] == "done")
+        await asyncio.sleep(0.6)
+        assert eng.fake_runner.closed == 1  # the relay, and with it the VM lock, is let go
+
+    run_engine(fn, vm_idle_release_s=0.3)
+
+
+def test_one_model_server_reuses_a_running_one_or_refuses_a_second(monkeypatch, tmp_path):
+    import psutil
+
+    from grounder_planner.engine import services
+
+    gguf = tmp_path / "gemma-4-E4B-it-Q4_K_M.gguf"
+    gguf.write_bytes(b"x" * 10)
+    procs = [SimpleNamespace(info={"pid": 41, "name": "llama-server",
+                                   "cmdline": ["/opt/homebrew/bin/llama-server", "-m", str(gguf), "--port", "8091"]}),
+             SimpleNamespace(info={"pid": 42, "name": "llama-server",
+                                   "cmdline": ["llama-server", "-m", "/x/other.gguf", "--port", "9000"]}),
+             SimpleNamespace(info={"pid": 43, "name": "python", "cmdline": ["python", "x.py"]})]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(procs))
+    monkeypatch.setattr(services, "running_llama_servers", REAL_RUNNING)
+    fresh = services
+    assert fresh.running_llama_servers(gguf.name) == [(41, "http://127.0.0.1:8091")]
+
+    healthy = [True]
+
+    async def fake_get(url, timeout=3.0):
+        if not healthy[0]:
+            return 0, None
+        if url.endswith("/health"):
+            return 200, {"status": "ok"}
+        return 200, {"data": [{"id": str(gguf)}]}
+
+    monkeypatch.setattr(fresh, "http_get_json", fake_get)
+    cfg = SimpleNamespace(runtime=SimpleNamespace(ctx=8192, gpu_layers=99, extra_args=[], slots=1))
+    got, emit = events()
+    svc = fresh.LlamaService(cfg, gguf, emit, binary="/bin/false")
+    assert asyncio.run(svc.start()) == "http://127.0.0.1:8091" and not svc.owned
+    assert "pid 41" in got[-1][3]["detail"]
+    healthy[0] = False  # there, but not answering: with too little memory, no second E4B
+    monkeypatch.setenv("GROUNDER_VOICE_AVAILABLE_GB", "0.5")
+    svc2 = fresh.LlamaService(cfg, gguf, emit, binary="/bin/false")
+    with pytest.raises(RuntimeError, match="second model server"):
+        asyncio.run(svc2.start())
+    assert svc2.proc is None and got[-1][:2] == ("llm", "failed")

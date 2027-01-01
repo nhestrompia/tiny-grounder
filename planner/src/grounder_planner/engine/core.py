@@ -73,6 +73,10 @@ class EngineOptions:
     no_model_turns: bool = False
     health_every_s: float = 15.0
     allow_local: bool = True
+    debug_log: bool = True  # the per-session listener/request log (engine/debuglog.py), local only
+    slow_after_s: float = 8.0  # no verified progress this long: a "Still loading YouTube…" state detail
+    give_up_after_s: float = 20.0  # no verified progress this long: the request stops and says what blocked it
+    vm_idle_release_s: float = 60.0  # VM targets: close the relay (and its VM lock) after this long idle
 
 
 class EngineError(Exception):
@@ -102,6 +106,23 @@ def answer_text(question: str, option: str | None, text: str | None) -> str:
     if opt.lower() in ("yes", "no"):
         return opt.lower()
     return f"I meant {opt}" if opt else ""
+
+
+def ignore_reason(data: dict[str, Any]) -> str:
+    """Why an utterance did not become a request, in a few fixed words (the debug log's ``reason``)."""
+    raw = str(data.get("reason", "")).lower()
+    v = data.get("verdict")
+    if raw in ("too short", "no words") or raw.startswith("stop with nothing"):
+        return raw if not raw.startswith("stop") else "stop with nothing running"
+    if raw.startswith("classifier error"):
+        return "classifier error"
+    if raw.startswith("choice: ambiguous"):
+        return "ambiguous choice"
+    if any(w in raw for w in ("background", "not directed", "not for", "other speaker", "tv", "media")):
+        return "background"
+    if v is not None and getattr(v, "kind", "") in ("other", "filler"):
+        return "filler" if "filler" in raw else "not a request"
+    return "not a request" if raw else "unknown"
 
 
 def undo_request(steps: list[dict[str, Any]]) -> str:
@@ -158,6 +179,10 @@ class Engine:
         self._bg: set[asyncio.Task] = set()
         self._clips: list[Any] = []
         self.connecting: asyncio.Task | None = None  # the target's first connection (a request waits for it)
+        self.debug: Any = None  # DebugLog
+        self.ptt_turn = 0.0  # until then, the released push-to-talk turn is still to be classified: it is directed
+        self.timeout_reason = ""  # set when the progress watchdog stops a request
+        self.idle_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ events
     def add_sink(self, fn: Callable[[dict[str, Any]], None]) -> None:
@@ -197,6 +222,10 @@ class Engine:
             return
         self.phase, self.detail = phase, detail
         self.emit("state", phase=phase, detail=detail)
+
+    def dbg(self, kind: str, **fields: Any) -> None:
+        if self.debug is not None:
+            self.debug.write(kind, **fields)
 
     def setup_emit(self, item: str, status: str, progress: float | None = None, **detail: Any) -> None:
         self.emit("setup", item=item, status=status, progress=progress, **detail)
@@ -266,7 +295,7 @@ class Engine:
         self.llama = LlamaService(self.load_cfg(), self.models.llm, self.setup_emit,
                                   binary=self.opts.llama_server or (ec.llama.binary if ec else ""),
                                   reuse_url=self.opts.reuse_llama or (ec.reuse_llama if ec else ""),
-                                  remote_url=self.llm_url)
+                                  remote_url=self.llm_url, reuse_running=ec.llama.reuse_running if ec else True)
         return await self.llama.start()
 
     def make_asr(self) -> Any:
@@ -328,6 +357,17 @@ class Engine:
         from ..assistant import cli as voice_cli
 
         voice_cli.STATE_DIR = Path(os.environ["GROUNDER_VOICE_HOME"])  # traces, recipes: per-user, never the repo
+        if self.opts.debug_log and self.debug is None:
+            from . import ENGINE_VERSION
+            from .debuglog import DebugLog
+
+            try:
+                self.debug = DebugLog()
+                self.debug.write("engine_start", version=ENGINE_VERSION, target=self.settings.target, pid=os.getpid(),
+                                 platform=sys.platform)
+                self.add_sink(lambda m: self.dbg("event", **m) if m.get("type") not in ("level", "partial") else None)
+            except OSError:
+                self.debug = None
         self.set_state("starting", "setup")
         try:
             await asyncio.to_thread(self.setup)
@@ -468,8 +508,14 @@ class Engine:
         from ..assistant.cleanup import clean
         from ..assistant.turns import Verdict
 
+        directed = self.ptt_down or time.monotonic() < max(self.ptt_turn, self.ptt_until)
+        if not self.ptt_down:
+            self.ptt_turn = 0.0  # this was the released push-to-talk turn
+        if directed and not acting and text.strip():
+            # the key was pressed for the agent: no classifier call (it can take seconds on a loaded machine)
+            kind = "answer" if ask_open else "request"
+            return Verdict(kind, clean(text) or text.strip(), "ptt", "push to talk")
         v = self.classifier.classify(text, acting, ask_open, request) if self.classifier else None
-        directed = self.ptt_down or time.monotonic() < self.ptt_until
         if directed and not acting and (v is None or v.kind not in ("request", "answer")) and text.strip():
             kind = "answer" if ask_open else "request"
             return Verdict(kind, clean(text) or text.strip(), "ptt", "push to talk")
@@ -487,8 +533,24 @@ class Engine:
             except Exception as exc:
                 self.emit("error", code="listener", message=f"{type(exc).__name__}: {exc}"[:300])
 
+    def log_listen(self, ev: Any, live: bool) -> None:
+        d = ev.data or {}
+        keep = {k: d.get(k) for k in ("why", "probability", "pauses", "by_text", "speech_end_audio_t", "start_audio_t",
+                                      "finish_ms", "streamed", "short", "speech_s", "engaged", "source", "classify_ms",
+                                      "heard", "kind") if k in d}
+        if ev.kind == "ignored":
+            keep["reason"] = ignore_reason(d)
+            keep["detail"] = str(d.get("reason", ""))[:200]
+        v = d.get("verdict")
+        if v is not None:
+            keep["verdict"] = v
+        self.dbg("listen", ev=ev.kind, text=ev.text or None, audio_t=round(ev.audio_t, 3), live=live, **keep)
+
     async def on_listen_event(self, ev: Any) -> None:
-        live = self.listen_on or self.ptt_down or time.monotonic() < self.ptt_until
+        live = self.listen_on or self.ptt_down or time.monotonic() < max(self.ptt_turn, self.ptt_until)
+        directed_ptt = getattr((ev.data or {}).get("verdict"), "source", "") == "ptt"
+        live = live or directed_ptt
+        self.log_listen(ev, live)
         if ev.kind == "speech_started":
             if live and not self.busy:
                 self.set_state("hearing")
@@ -500,7 +562,9 @@ class Engine:
                 self.emit("turn", text=ev.text.strip())
         elif ev.kind in ("request", "answer"):
             if not live or self.busy:
-                return  # while a request runs the interrupt gate takes directed turns
+                # while a request runs the interrupt gate takes directed turns
+                self.dbg("listen", ev="dropped", text=ev.text, reason="busy" if self.busy else "not listening")
+                return
             self.ptt_until = 0.0
             choice = str(ev.data.get("reason", "")).startswith("choice:")
             text = ev.text if ev.kind == "request" or choice else ev.data.get("heard", ev.text)
@@ -508,6 +572,8 @@ class Engine:
                 self.open_ask = None
             await self.start_request(text, "voice", heard=ev.data.get("heard", ""))
         elif ev.kind == "ignored":
+            if not self.ptt_down and ignore_reason(ev.data or {}) in ("too short", "no words"):
+                self.ptt_turn = 0.0  # the push-to-talk turn had nothing in it
             v = ev.data.get("verdict")
             if str(ev.data.get("reason", "")).startswith("choice: ambiguous") and v is not None and v.choice is not None:
                 ch = v.choice
@@ -538,9 +604,13 @@ class Engine:
 
     async def run_request(self, text: str, source: str, hook: Any, heard: str = "") -> None:
         from ..assistant.cli import outcome_line
-        from .summary import clean, user_summary
+        from .summary import clean, timeout_summary, user_summary
 
         rid = self.rid
+        self.timeout_reason = ""
+        forced = ""
+        watchdog: asyncio.Task | None = None
+        self.dbg("request", rid=rid, text=text, source=source, heard=heard or None)
         self._stop_speaking()
         self.set_state("thinking", text[:120])
         lst = self.listener
@@ -558,11 +628,22 @@ class Engine:
             if self.connecting is not None and not self.connecting.done():
                 self.set_state("thinking", "connecting to the computer")
                 await asyncio.shield(self.connecting)
+            if getattr(self.runner, "client", "") is None and hasattr(self.runner, "connect"):
+                # released while idle (VM targets) or dropped: reconnect before the progress clock starts
+                self.set_state("thinking", "connecting to the computer")
+                ms = await self.runner.connect()
+                self.dbg("target", status="reconnected", ms=ms)
+            hook.last_progress = time.monotonic()  # the clock starts once the computer is connected
+            watchdog = self._spawn(self._watchdog(rid, hook, asyncio.current_task()))
             record = await self.runner.request(text)
             status, line = outcome_line(record)
         except asyncio.CancelledError:
-            stopped = True
-            status, line = "stopped", "Stopped."
+            if self.timeout_reason:  # the watchdog: no progress for give_up_after_s
+                status, line = "blocked", self.timeout_reason
+                forced = timeout_summary(hook.current, self.opts.give_up_after_s)
+            else:
+                stopped = True
+                status, line = "stopped", "Stopped."
             try:
                 await self.runner.close()  # a cancelled call can leave the MCP stream mid-message: reconnect next time
             except Exception:
@@ -571,6 +652,8 @@ class Engine:
             status, line = "error", f"{type(exc).__name__}: {exc}"[:300]
             self.emit("error", code="request_failed", message=line, rid=rid)
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             emit_acting()
             if lst is not None:
                 lst.acting, lst.request = False, ""
@@ -591,12 +674,16 @@ class Engine:
             if lst is not None:
                 lst.ask_open = False
             result = (record.get("done_args") or {}).get("result") or {}
-            msg: dict[str, Any] = {"summary": user_summary(status, line, record, text), "evidence": line,
+            msg: dict[str, Any] = {"summary": forced or user_summary(status, line, record, text), "evidence": line,
                                    "verified": status == "done-verified", "outcome": status,
                                    "rid": rid, "ms": wall, "paths": [s.get("path") for s in voice.get("steps") or []]}
             if "answered" in result:
                 msg["answer"] = clean(str(result["answered"]))
             self.emit("done", **msg)
+            self.dbg("outcome", rid=rid, status=status, ms=wall, summary=msg["summary"], evidence=line,
+                     steps=[{"type": (r.get("step") or {}).get("type"), "ok": r.get("ok"), "verified": r.get("verified"),
+                             "path": r.get("path"), "s": r.get("seconds"), "error": (r.get("error") or "")[:160] or None}
+                            for r in voice.get("steps") or []])
             if status.startswith("done"):
                 self.last_steps = steps
         self._log(text, heard, source, status, line, wall)
@@ -606,6 +693,53 @@ class Engine:
             self.set_state(self.base_phase())
         if self._clips and self.listen_on:
             self._spawn(self._next_clip(1.5))
+        self._schedule_idle_release()
+
+    def _schedule_idle_release(self) -> None:
+        """VM targets: close the relay after ``vm_idle_release_s`` idle, so the VM lock is free for others between
+        requests (the next request reconnects, waiting for the lock)."""
+        if self.settings.target not in ("mac-vm", "win-vm") or self.opts.vm_idle_release_s <= 0:
+            return
+        if self.idle_task is not None:
+            self.idle_task.cancel()
+
+        async def release() -> None:
+            await asyncio.sleep(self.opts.vm_idle_release_s)
+            if not self.busy and getattr(self.runner, "client", None) is not None:
+                await self._close_runner()
+                self.dbg("target", status="released", reason="idle")
+
+        self.idle_task = self._spawn(release())
+
+    async def _watchdog(self, rid: int, hook: Any, task: asyncio.Task | None) -> None:
+        """While a request runs: the current step in the debug log every 2 s; after ``slow_after_s`` with no verified
+        progress a "Still loading YouTube…" state detail; after ``give_up_after_s`` the request is stopped."""
+        from .progress import step_label
+        from .summary import still_detail
+
+        slow = False
+        beat = 0.0
+        while True:
+            await asyncio.sleep(0.25)
+            now = time.monotonic()
+            idle = now - hook.last_progress
+            if now - beat >= 2.0:
+                beat = now
+                self.dbg("acting", rid=rid, step=step_label(hook.current) if hook.current is not None else None,
+                         elapsed_s=round(now - hook.started, 1), idle_s=round(idle, 1), phase=self.phase)
+            if idle >= self.opts.give_up_after_s and task is not None and not task.done():
+                label = step_label(hook.current) if hook.current is not None else "planning"
+                self.timeout_reason = f"no progress for {idle:.0f} s at {label}"
+                self.dbg("timeout", rid=rid, step=label, idle_s=round(idle, 1))
+                task.cancel()
+                return
+            if idle >= self.opts.slow_after_s and not slow:
+                slow = True
+                self.set_state(self.phase if self.phase in ("thinking", "acting") else "acting", still_detail(hook.current))
+            elif slow and idle < self.opts.slow_after_s:
+                slow = False
+                if self.phase in ("thinking", "acting"):
+                    self.set_state(self.phase, "")
 
     def _acting_watch(self, rid: int) -> Callable[[], None]:
         """state acting on the request's first step event; returns the unsubscribe."""
@@ -701,6 +835,7 @@ class Engine:
 
     async def _handle(self, cmd: dict[str, Any]) -> None:
         kind = cmd.get("type")
+        self.dbg("command", **{k: v for k, v in cmd.items() if k not in ("token",)})
         if kind == "listen":
             on = bool(cmd.get("on"))
             if on and not self.ready.is_set():
@@ -726,7 +861,9 @@ class Engine:
                     self.set_state("listening")
             elif not down and self.ptt_down:
                 self.ptt_down = False
-                self.ptt_until = time.monotonic() + 6.0  # the turn is classified after the flush
+                self.ptt_turn = time.monotonic() + 30.0  # the turn that ends in the flush is directed, however long
+                # the classifier takes (a loaded machine took more than the old 6 s window)
+                self.ptt_until = time.monotonic() + 6.0  # partials and the turn still show after the release
                 if not self.listen_on:
                     # enough silence for the turn to end now (VAD off, Smart Turn, the 2 s extension)
                     await asyncio.to_thread(self.source.close, 2.6)
@@ -755,6 +892,11 @@ class Engine:
                 self.set_state(self.base_phase())
             elif self.phase == "speaking":
                 self.set_state(self.base_phase())
+        elif kind == "report":
+            from .debuglog import make_report
+
+            path = await asyncio.to_thread(make_report)
+            self.emit("report", path=str(path), bytes=path.stat().st_size)
         elif kind == "undo":
             req = undo_request(self.last_steps)
             if not req or self.busy:

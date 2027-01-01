@@ -7,6 +7,7 @@ exactly as in ``grounder-voice --listen``.
 """
 from __future__ import annotations
 
+import time
 from typing import Any, Callable
 
 Emit = Callable[..., None]
@@ -36,6 +37,8 @@ def _label(step: Any) -> str:
         on = args.get("on")
         what = args.get("setting") or args.get("target") or ""
         return f"Turn {'on' if on else 'off' if on is not None else ''} {what}".replace("  ", " ").strip()
+    if kind in ("open", "quit", "unavailable") and args.get("app"):
+        return f"{'Quit' if kind == 'quit' else 'Open'} {args['app']}"
     verb = VERBS.get(kind, kind.replace("_", " ").capitalize())
     vals = list(dict.fromkeys(str(v) for k, v in args.items()
                               if v not in (None, "", [], {}) and not isinstance(v, (bool, dict, list))))
@@ -57,6 +60,9 @@ class ProgressHook:
         self.planned = False
         self.n = 0
         self.session: Any = None
+        self.current: Any = None  # the running Step
+        self.started = time.monotonic()
+        self.last_progress = self.started  # the last verified step (or the plan): the watchdog's clock
 
     def _id(self, step: Any) -> str:
         key = id(step)
@@ -83,7 +89,10 @@ class ProgressHook:
         status = "done" if ok else "failed"
         evidence = str(getattr(rep, "evidence", "") or getattr(rep, "error", "") or "")[:300]
         sid, self.running = self.running, None
+        self.current = None
         self.status[sid] = status
+        if ok:
+            self.last_progress = time.monotonic()
         self.emit("step", id=sid, status=status, label=self.labels[sid], evidence=evidence,
                   verified=bool(getattr(rep, "verified", False)), path=getattr(rep, "path", ""))
 
@@ -109,9 +118,11 @@ class ProgressHook:
                     self.status[sid] = "skipped"
                     self.emit("step", id=sid, status="skipped", label=self.labels[sid], evidence="re-planned")
             self.emit("plan", steps=steps)
+            self.last_progress = time.monotonic()
         if ids:
             sid = ids[0]
             self.running = sid
+            self.current = pending[0]
             self.status[sid] = "running"
             self.emit("step", id=sid, status="running", label=self.labels[sid], evidence="")
         return got

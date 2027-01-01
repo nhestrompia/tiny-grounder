@@ -77,7 +77,7 @@ without asking.
 | type | fields | when |
 |---|---|---|
 | `hello` | `protocol: 1`, `engine_version`, `settings` (as in `settings`), `model` (`"e4b"`, `"e2b"`, null while starting) | first message |
-| `state` | `phase`, `detail` | on every phase change |
+| `state` | `phase`, `detail` | on every phase change, and when a running request's `detail` changes ("Still loading YouTube…": show it) |
 | `partial` | `text` | the transcript so far while the user speaks (about once a second) |
 | `turn` | `text` | the final transcript of a turn (before it is classified) |
 | `plan` | `steps: [{id, label, status}]`, `rid` | a request's plan; sent again whole after a re-plan (correction, addition, recovery) |
@@ -88,6 +88,7 @@ without asking.
 | `level` | `rms` (0..1) | microphone level for the waveform, at most 15 a second, only while the mic is open |
 | `setup` | `item`, `status`, `progress` (0..1 or null), `detail?`, `guide?`, `bytes?`, `total?`, `path?`, ... | first-run checks and downloads, service status |
 | `settings` | `values`, `options` | the reply to every `settings` command |
+| `report` | `path`, `bytes` | the reply to `report{}`: a local zip of the last sessions' logs for the user to send |
 
 ### `state.phase`
 
@@ -154,6 +155,7 @@ again at every start; the app can restart it after the user changes a setting.
 | `stop` | — | Esc Esc: cancels the running request at once (`done` with `outcome: "stopped"`), or stops a spoken reply, or drops the open question |
 | `undo` | — | best effort: the last request's reverse when it was only toggles ("turn off dark mode" after "turn it on"); else `error{code: "unsupported"}` |
 | `settings` | `get: true` **or** `set: {...}` | replies `settings{values, options}` |
+| `report` | — | "Report a problem": zips the last two sessions' debug logs, engine.log, the llama-server log tail, preferences.json and engine.toml (never engine.json) into `<data>/reports/`; replies `report{path}`. Nothing is uploaded: the app shows the file for the user to send |
 | `shutdown` | — | stops everything and exits |
 
 Every command is answered by the events it causes; a refused one gets `error` with `command` set to its type. While
@@ -204,12 +206,46 @@ A question: `← ask{id:"a1", question:"I can't find 'alerts' here. Did you mean
 
 ## The processes
 
-- **llama-server**: started from the bundle on a free loopback port with the voice config's arguments (ctx, slots,
-  speculative decoding) and the verified GGUF; health-checked every 15 s, restarted at most 3 times in 10 minutes;
-  stopped on shutdown. With `--reuse-llama URL`, a healthy server that serves the same GGUF file is used instead and
-  never stopped.
+- **llama-server**: **one per machine**. First `--reuse-llama URL`, then any llama-server already running on this
+  machine with the same GGUF (another app instance, a developer's server: found from the process list, checked on
+  `/v1/models`) is reused and never stopped. Only when there is none, one is started from the bundle on a free
+  loopback port with the verified GGUF, the voice config's arguments and the engine config's `[llama]`: for the app
+  **1 slot and ctx 8192** until the model-size measurements land (the voice configs' 3 × 32768 cost ~5.8 GB with E4B).
+  A server with the same model that is there but not answering is never doubled when free memory is short
+  (`setup{item:"llm", status:"failed"}`). Health-checked every 15 s, restarted at most 3 times in 10 minutes, stopped
+  on shutdown. `[llama] reuse_running = false` turns the reuse off.
 - **tinyasr-helper**: one resident process owned by the recognizer; restarted when it dies while idle.
-- **Listening engine**: always loaded; the mic is open only while `listen` is on or push-to-talk is held.
+- **Listening engine**: always loaded; the mic is open only while `listen` is on or push-to-talk is held. A
+  push-to-talk turn is always a request, however long the turn classifier takes.
+- **VM targets** (development): the relay, and with it the VM lock, is let go after 60 s idle; the next request
+  reconnects first (`state{thinking, "connecting to the computer"}`), before its progress clock starts.
+
+### Slow requests
+
+A request whose steps make no verified progress (a plan, or a step done) for **8 s** gets a `state` detail in the
+user's words: "Still loading YouTube…", "Still opening Notepad…", "Still looking for the search box…", "Still
+working out the steps…". At **20 s** without progress it is stopped and ends as `done{outcome:"blocked"}` with a
+`summary` saying what blocked it ("YouTube didn't load within 20 seconds, so I stopped."), `evidence` naming the
+step. A request with steady progress runs up to `--max-seconds`.
+
+### Apps across macOS and Windows
+
+A request for an app the target doesn't have maps to its equivalent, and `done.summary` says so in one line:
+Safari → Microsoft Edge, Notes → Notepad, TextEdit → Notepad, Finder → File Explorer (and the reverse on macOS:
+Edge → Safari, Notepad → TextEdit, Paint → Preview, ...): "Safari isn't on Windows, so I opened Microsoft Edge.".
+A known app with no equivalent (FaceTime, Messages, Shortcuts on Windows) ends the request at once: "FaceTime isn't
+on Windows." The table is `EQUIVALENTS` / `UNAVAILABLE` in `assistant/steps.py`.
+
+### The debug log
+
+`<data>/logs/sessions/session-<start>-<pid>.jsonl`, one JSON line per record, local only, never uploaded; files
+older than 7 days are deleted at start, a session rotates at 5 MB (5 parts). It has what the engine heard and
+decided, so a missed request can be explained: speech start/end (stream seconds), partials, the final ASR text, the
+turn model's probability and why the turn ended, the classifier's verdict, every utterance that didn't become a
+request with its `reason` (`too short`, `no words`, `not a request`, `background`, `filler`, `not listening`,
+`busy`, `classifier error`, ...), the app's commands, state changes and events (not `level`), each request with
+its steps, the current step every 2 s while acting, timeouts and the outcome. It holds the user's words: the app
+should say so next to "Report a problem".
 - **tiny-grounder**: one MCP session for the daemon's life, opened at start; a dropped connection is reopened once
   per request (a request that had not acted yet reruns). For `--target local` it is launched as any MCP client
   launches it: `$TINY_GROUNDER`, else a `tiny-grounder` executable (bundle folder or PATH), else
