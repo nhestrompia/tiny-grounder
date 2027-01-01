@@ -650,6 +650,9 @@ def organic_links(receipt: Receipt | None, play: bool = False) -> list[dict[str,
         if lab.endswith("?") or SECTION_SKIP.match(lab) or (ctx and SECTION_SKIP.search(ctx.split(" · ")[-1].strip())):
             continue
         out.append(e)
+    if play:
+        # v8: a results page's channel avatar ("Go to channel X") and chapter marks are links too, never the video
+        out = [e for e in out if not NOT_A_VIDEO.search(" ".join(elem_label(e).split()))]
     videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
     if play:
         return videos[:1] + [e for e in out if e not in videos[:1]]
@@ -705,7 +708,7 @@ def found_results(matches: list[dict[str, Any]], query: str, title: str, play: b
     return (videos[:1] + [e for e in out if e not in videos[:1]]) if play else ([e for e in out if e not in videos] or out)
 
 
-NOT_A_VIDEO = re.compile(r"(?i)^\d{1,2}:\d{2}(?::\d{2})?\b|^subscribe\b|\s-\stopic\.?$|^view full playlist\b|^(?:shorts|channel)$")
+NOT_A_VIDEO = re.compile(r"(?i)^\d{1,2}:\d{2}(?::\d{2})?\b|^subscribe\b|\s-\stopic\.?$|^view full playlist\b|^(?:shorts|channel)$|^go to channel\b")
 
 
 def main_text(receipt: Receipt | None) -> str:

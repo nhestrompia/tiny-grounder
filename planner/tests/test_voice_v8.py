@@ -803,3 +803,12 @@ def test_v8_a_count_of_another_noun_is_not_the_answer() -> None:
     assert vs.counts_other_noun("how many moons does jupiter have", "95", "Jupiter has 95 known moons") == ""
     assert vs.counts_other_noun("how many moons does jupiter have", "95", "95 missions visited") == "missions"
     assert vs.counts_other_noun("what's the weather", "124", "124 repositories") == ""
+
+
+def test_v8_a_play_never_follows_a_results_channel_avatar() -> None:
+    els = [{"ref": "a", "role": "link", "label": "Go to channel FOBOS PLANET"},
+           {"ref": "b", "role": "link", "label": "0:00 Crackling fire intro"},
+           {"ref": "c", "role": "link", "label": "Cozy Fireplace 4K 12 hours of crackling fire sounds"}]
+    r = SimpleNamespace(data={"other_controls": els}, payload={"other_controls": els})
+    assert [e["ref"] for e in vs.organic_links(r, play=True)] == ["c"]
+    assert [e["ref"] for e in vs.organic_links(r)][0] == "a"  # a non-play read keeps every content link
