@@ -83,7 +83,10 @@ def dangling(text: str) -> bool:
     words = re.findall(r"[a-z0-9'%]+", (text or "").lower())
     if not words:
         return False
-    if (text or "").rstrip().endswith(("...", "…", ",", "-")):
+    # a trailing comma or dash is a cut-off clause; an ellipsis is not (TinyASR ends most transcripts with one)
+    if (text or "").rstrip().rstrip(".…").rstrip() != (text or "").rstrip() and (text or "").rstrip().endswith(("...", "…")):
+        text = (text or "").rstrip().rstrip(".…")
+    if (text or "").rstrip().endswith((",", "-")):
         return True
     return words[-1] in DANGLING
 

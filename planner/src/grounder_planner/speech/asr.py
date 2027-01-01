@@ -65,6 +65,16 @@ def register(name: str, factory: Callable[[], TurnASR]) -> None:
     _REGISTRY[name] = factory
 
 
+def _tinyasr() -> TurnASR:
+    """TinyASR (t3/voice-tinyasr: backends/tinyasr.py, ``TinyASRTurn``), once that backend is in the tree."""
+    from .backends.tinyasr import TinyASRTurn  # type: ignore[import-not-found]
+
+    return TinyASRTurn()
+
+
+_REGISTRY.setdefault("tinyasr", _tinyasr)
+
+
 def make_asr(name: str = "") -> TurnASR:
     name = name or os.environ.get("GROUNDER_VOICE_ASR", "parakeet")
     if name not in _REGISTRY:

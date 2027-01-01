@@ -174,6 +174,8 @@ def test_dangling():
     assert L.dangling("make a note that says,")
     assert not L.dangling("Turn the volume down to 30%.")
     assert not L.dangling("open notes")
+    assert not L.dangling("Open my documents folder and find the text file...")
+    assert L.dangling("Open Safari and...")
 
 
 # ----------------------------------------------------------------------------- the classifier (rules)
