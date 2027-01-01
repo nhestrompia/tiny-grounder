@@ -42,6 +42,11 @@ tauri_nspanel::tauri_panel! {
     })
 }
 
+/// `GROUNDER_VOICE_ALLOW_CAPTURE=1` keeps the island visible to screenshots (VM UI tests only).
+pub fn allow_capture() -> bool {
+    std::env::var("GROUNDER_VOICE_ALLOW_CAPTURE").as_deref() == Ok("1")
+}
+
 pub fn create(app: &AppHandle<tauri::Wry>) -> tauri::Result<WebviewWindow<tauri::Wry>> {
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("panel.html".into()))
         .title("Grounder island")
@@ -166,7 +171,9 @@ mod macos {
         panel.set_has_shadow(false);
         panel.set_opaque(false);
         // Keep the island out of screenshots and screen recordings, including the agent's own screen reads.
-        panel.as_panel().setSharingType(tauri_nspanel::objc2_app_kit::NSWindowSharingType::None);
+        if !super::allow_capture() {
+            panel.as_panel().setSharingType(tauri_nspanel::objc2_app_kit::NSWindowSharingType::None);
+        }
         Ok(())
     }
 }
@@ -191,7 +198,9 @@ mod windows {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             let ex = (ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & !WS_EX_APPWINDOW;
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
-            SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+            if !super::allow_capture() {
+                SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+            }
         }
     }
 

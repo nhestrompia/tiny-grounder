@@ -131,10 +131,22 @@ the NSIS installer (per-user install, no admin). It is unsigned unless the repos
 - `WINDOWS_CERTIFICATE_PASSWORD`: its password.
 
 With them, Tauri signs the app exe, the sidecar and the installer through `scripts/sign-windows.ps1` (signtool,
-SHA-256, RFC 3161 timestamp). **Windows signing needs a code-signing certificate** from a CA (OV or EV).
-Unsigned installers trigger SmartScreen ("Windows protected your PC"); an OV certificate builds reputation over
-time, an EV certificate (usually on a hardware token or a cloud HSM such as Azure Trusted Signing, which needs a
-different sign command) clears it immediately.
+SHA-256, RFC 3161 timestamp). Signing needs a code-signing certificate from a CA (OV or EV; Azure Trusted Signing
+also works but needs a different sign command).
+
+**The MVP ships unsigned on Windows.** Unsigned installers trigger Microsoft Defender SmartScreen. What users see
+and how they get past it:
+
+1. The browser may flag the download as "not commonly downloaded". In Edge: **…** → **Keep** → **Show more** →
+   **Keep anyway**. Chrome: **Keep**.
+2. Running the installer shows a blue **"Windows protected your PC"** dialog. Click **More info**, check that the
+   app is "Grounder Voice" (publisher "Unknown publisher"), then **Run anyway**.
+3. The installer is per-user, so there is no admin (UAC) prompt.
+
+If **Run anyway** is missing, the PC's policy blocks unrecognized apps (Smart App Control, or a managed work PC);
+the user needs a signed build or their IT admin. Tell users to download only from the project's GitHub Releases
+and, if you publish them, to compare the SHA-256 (`Get-FileHash .\Grounder*.exe`). A signed build clears step 2
+once the certificate has reputation (OV: after enough installs; EV or Trusted Signing: right away).
 
 ## Not tested yet
 
@@ -144,7 +156,7 @@ in the VMs. A real-window check needs, per OS:
 - **macOS VM**: copy the unsigned .app in, run it with `--mock-engine`, then check that the island stays on top
   of a full-screen app and on every Space, that clicking an option does not take focus from the front app (the
   front-app receipt stays the same), that clicks pass through outside the island, that ⌥Space and Esc Esc work
-  while another app is focused, that screenshots leave the island out, and that the tray menu works. Then with
+  while another app is focused, that screenshots leave the island out (run with `GROUNDER_VOICE_ALLOW_CAPTURE=1` to see it in VM screenshots), and that the tray menu works. Then with
   the real engine: the permission buttons open the right panes, and Quit leaves no `grounder-voice` process.
 - **Windows VM**: install the CI installer, then the same checks, plus: not in Alt-Tab or the taskbar, WebView2
   does not grab focus on click, Ctrl+Alt+Space does not clash with an IME, and the mic privacy button opens
