@@ -24,7 +24,8 @@ FILES=(
 # shasum (macOS) or sha256sum (Linux, Git Bash on Windows): the same "hash  path" lines
 if command -v shasum >/dev/null 2>&1; then SHA256=(shasum -a 256); else SHA256=(sha256sum); fi
 sha() { "${SHA256[@]}" "$1" | cut -d' ' -f1; }
-crate_sha() { (cd vendor/tinyasr && find Cargo.toml src include -type f | LC_ALL=C sort | xargs "${SHA256[@]}" | "${SHA256[@]}" | cut -d' ' -f1); }
+# (sha256sum on Git Bash marks binary mode as "hash *path": normalize to "hash  path" before the outer hash)
+crate_sha() { (cd vendor/tinyasr && find Cargo.toml src include -type f | LC_ALL=C sort | xargs "${SHA256[@]}" | sed 's/ [*]/  /' | "${SHA256[@]}" | cut -d' ' -f1); }
 
 # -- crate
 if [ ! -d vendor/tinyasr/.git ] || [ "$(git -C vendor/tinyasr rev-parse HEAD 2>/dev/null)" != "$CRATE_REV" ]; then
