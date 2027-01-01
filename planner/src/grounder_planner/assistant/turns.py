@@ -65,7 +65,8 @@ STOP = re.compile(
     r"never\s*mind(?:\s+(?:that|it|then))?|nevermind|forget\s+(?:it|that|about\s+it|about\s+that|the\s+whole\s+thing)|"
     r"(?:that's|that\s+is|thats)\s+enough|enough(?:\s+already)?|abort|halt|quit\s+it|leave\s+it(?:\s+there)?|"
     r"don't\s+(?:do\s+(?:it|that)|bother|worry\s+about\s+it)|dont\s+(?:do\s+(?:it|that)|bother)|"
-    r"i\s+changed\s+my\s+mind|scratch\s+that|call\s+it\s+off|drop\s+it|no\s+no(?:\s+no)*"
+    r"i\s+changed\s+my\s+mind|scratch\s+that|call\s+it\s+off|drop\s+it|no\s+no(?:\s+no)*|"
+    r"(?:(?:shh+|shush|hush|sh)\s+)?(?:stop\s+talking|be\s+quiet|quiet(?:\s+please)?|shut\s+up|enough\s+talking)|shh+|shush|hush"
     r")(?:\s+(?:please|now|thanks|thank\s+you|then|for\s+now|okay|ok))*$")
 # hold: the whole utterance says "pause"
 HOLD = re.compile(

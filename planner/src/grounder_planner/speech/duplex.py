@@ -184,6 +184,9 @@ class ReplyController:
             if reason.startswith("stop"):  # "stop with nothing running": the reply is what's running
                 p.stop()
                 self._note("stop", "stop words")
+            elif reason.startswith("choice: ambiguous"):  # "the other one": the session asks which one
+                p.stop()
+                self._note("stop", "choice")
             elif reason.startswith("hold"):  # "wait", "hang on": stay paused until the user says more
                 p.pause()
                 self._note("pause", "hold words")

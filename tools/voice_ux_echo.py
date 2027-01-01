@@ -162,6 +162,8 @@ async def run_case(sh: Shared, aec_name: str, reply, user: list, seconds: float,
     lis = Listener(sh.asr, vad=sh.vad, turn=sh.turn, classify=clf.classify, config=ListenConfig(partials=False),
                    text_complete=complete_request)
     ctl = ReplyController(player, lis)
+    # the reply answers a request that just finished: corrections merge into it (the listener's follow-up window)
+    lis.last_request, lis.engaged_until = "what's the weather in Lisbon", time.perf_counter() + 3600
     rig = LoopbackRig(player, aec, path, seconds, user=user, seed=case)
     rig.at(reply_at, lambda: player.play(reply))
     await lis.start(rig)

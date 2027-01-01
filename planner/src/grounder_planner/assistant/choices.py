@@ -29,7 +29,7 @@ ORDINALS = {
 NUMBERS = {"one": 0, "two": 1, "three": 2, "four": 3, "five": 4, "1": 0, "2": 1, "3": 2, "4": 3, "5": 4}
 # the whole utterance only selects: an optional "no", a verb of choosing, then what is chosen
 SELECT = re.compile(
-    r"^" + FILLER + r"(?:(?:no+|nope|nah|not\s+that(?:\s+one)?|wrong\s+one)[,.!]?\s*)*"
+    r"^" + FILLER + r"(?:(?:no+|nope|nah|not\s+that(?:\s+one)?|wrong\s+one)\b[,.!]?\s*)*"
     r"(?:(?:i\s+(?:meant|mean|want(?:ed)?|said)|i'd\s+like|pick|choose|take|use|go\s+with|select|try|do|open|"
     r"(?:it's|it\s+is|it\s+was)|make\s+it|(?:give\s+me|show\s+me))\s+)?"
     r"(?P<what>.+?)[.!?]*$", re.I)
