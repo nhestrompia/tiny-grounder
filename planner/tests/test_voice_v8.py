@@ -820,6 +820,9 @@ def test_v8_a_translation_read_only_from_the_screen_says_so(monkeypatch) -> None
     rep = vs.StepReport({})
     asyncio.run(s.do_read(vs.Step("read", {"question": "translation"}), rep))
     assert rep.verified and s.answer == "bibliothéque (read from the screen; the accents may be off)"
+    # the finish rule's grounding check takes the noted answer (it refused it live, 89c4182b)
+    from grounder_planner.skills_session import answer_support
+    assert answer_support(s.answer, [], [t for r in s.history for t in r.texts])
     # in the tree text too: no note (the tree's text is the page's own)
     s2, _ = _read_session(monkeypatch, "windows", "French\nbibliothèque", "bibliothèque", ["bibliothèque"])
     s2.request = "what's the french word for library"

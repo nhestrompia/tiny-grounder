@@ -2930,7 +2930,9 @@ class VoiceSession(SkillsSession):
             rep.ok = rep.verified = True
             rep.evidence = value
             self.answer = value
-            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
+            # the screen-read note is ours, not the page's: the noted answer (its value grounded in body) is evidence too
+            noted = [value] if value.endswith(self.OCR_NOTE) else []
+            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body, *noted])
         else:
             # no grounded answer: done, unverified, with what was found (never a made-up answer, never a claim)
             rep.ok, rep.soft = True, True
