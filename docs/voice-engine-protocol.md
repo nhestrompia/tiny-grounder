@@ -1,0 +1,316 @@
+# grounder-voice engine: protocol v1 and the sidecar
+
+The desktop app (Tauri: tray or menu-bar icon, hotkey, the island panel) is a thin client. Everything else runs in
+one local daemon, `grounder-voice serve` (the packaged sidecar is `grounder-engine serve`). The daemon owns the whole
+stack and speaks **protocol v1** to the app over a loopback WebSocket. Code: `planner/src/grounder_planner/engine/`.
+
+```
+app ──ws://127.0.0.1:<port>/ (token)──▶ engine daemon
+                                          ├─ llama-server (Gemma 4 E4B, or E2B under 16 GB of RAM)
+                                          ├─ tinyasr-helper (TinyASR, one resident process)
+                                          ├─ listening engine (Silero VAD, Smart Turn, turn classifier)
+                                          └─ tiny-grounder MCP server (this computer) ─▶ the desktop
+```
+
+Nothing leaves the machine: no cloud model, and no audio is written to disk.
+
+## Starting the daemon
+
+```sh
+grounder-engine serve --parent-pid <app pid>        # the product: drives this computer (--target local)
+```
+
+| flag | meaning |
+|---|---|
+| `--parent-pid PID` | exit when the app process is gone (pass the app's own pid) |
+| `--target local\|mac-vm\|win-vm` | the computer to drive for this run; default: the saved setting (`local` the first time) |
+| `--no-download` | never download models; a missing one is a `setup` failure |
+| `--model e4b\|e2b` | skip the RAM-based choice |
+| `--reuse-llama URL` | reuse a running llama-server when it serves the same GGUF (development; never stopped by the daemon) |
+| `--llama-server PATH`, `--tinyasr-helper PATH` | explicit binaries (default: the bundle layout below, then PATH) |
+| `--audio a.wav ...` | 16 kHz mono WAV clips instead of the microphone (tests and VM checks) |
+| `--no-local` | refuse the local target (development machines) |
+| `--state-dir DIR`, `--data-dir DIR` | override the per-user folders |
+| `--check-bins` | print the resolved binaries, configs and folders as JSON and exit (exit 1 if one is missing) |
+
+On start it prints one JSON line to stdout, `{"listening": "ws://127.0.0.1:<port>/", "engine_file": "<path>"}`, and
+writes the **engine file**. It refuses to start (exit 3) when another live engine owns the engine file. `SIGTERM`,
+`SIGINT`, a `shutdown{}` command or the parent's exit stop everything it started (llama-server, the helper, the MCP
+server and its VM lock) and remove the engine file.
+
+### The engine file
+
+| OS | state (engine.json, preferences.json) | data (models, logs) |
+|---|---|---|
+| macOS | `~/Library/Application Support/GrounderVoice/` | the same folder |
+| Windows | `%APPDATA%\GrounderVoice\` | `%LOCALAPPDATA%\GrounderVoice\` (not roamed) |
+
+`engine.json` is created with mode 0600 (the folder 0700); on Windows the per-user profile ACL protects it.
+
+```json
+{"port": 53117, "host": "127.0.0.1", "token": "<43 random url-safe chars>", "pid": 4242, "protocol": 1,
+ "engine_version": "0.1.0", "url": "ws://127.0.0.1:53117/", "started": 1798813628.9}
+```
+
+### Connecting
+
+- Connect to `ws://127.0.0.1:<port>/` with `Authorization: Bearer <token>` (preferred; the Rust side can set it), or
+  `ws://127.0.0.1:<port>/?token=<token>` (a webview `WebSocket` can't set headers).
+- Refused before the upgrade: a non-loopback peer (403), a wrong or missing token (401), an `Origin` header other than
+  `tauri://localhost`, `http://tauri.localhost` or `https://tauri.localhost` (403). The socket is bound to 127.0.0.1
+  only.
+- Several connections may be open; every connection gets every event. Keep one.
+
+## Framing
+
+Each WebSocket text message is **one JSON object** (one line of JSON) with a string `type`. Unknown fields must be
+ignored by both sides: v1 may add fields, never remove or rename them. A breaking change bumps `protocol`.
+
+The first message on every connection is `hello`, then the current `state`, the latest `setup` event of every item
+seen so far, and the open `ask` if there is one. So an app that reconnects (or starts after the daemon) is in sync
+without asking.
+
+## Engine → app events
+
+| type | fields | when |
+|---|---|---|
+| `hello` | `protocol: 1`, `engine_version`, `settings` (as in `settings`), `model` (`"e4b"`, `"e2b"`, null while starting) | first message |
+| `state` | `phase`, `detail` | on every phase change |
+| `partial` | `text` | the transcript so far while the user speaks (about once a second) |
+| `turn` | `text` | the final transcript of a turn (before it is classified) |
+| `plan` | `steps: [{id, label, status}]`, `rid` | a request's plan; sent again whole after a re-plan (correction, addition, recovery) |
+| `step` | `id`, `status: running\|done\|failed\|skipped`, `label`, `evidence`, `rid`, `verified?`, `path?` | a step starts or ends |
+| `ask` | `id`, `question`, `options: [label]`, `rid?` | the agent needs an answer (`options` empty: free text) |
+| `done` | `summary`, `verified: bool`, `answer?`, `outcome`, `rid`, `ms`, `paths` | a request ended |
+| `error` | `code`, `message`, `command?`, `rid?` | a command was refused or something failed |
+| `level` | `rms` (0..1) | microphone level for the waveform, at most 15 a second, only while the mic is open |
+| `setup` | `item`, `status`, `progress` (0..1 or null), `detail?`, `guide?`, `bytes?`, `total?`, `path?`, ... | first-run checks and downloads, service status |
+| `settings` | `values`, `options` | the reply to every `settings` command |
+
+### `state.phase`
+
+| phase | meaning | typical panel |
+|---|---|---|
+| `starting` | setup and services; `detail` is `setup`, `model`, `speech` or `target` | spinner + setup list |
+| `idle` | ready, the mic is closed | collapsed |
+| `listening` | the mic is open (hands-free or push-to-talk held), nobody is talking | waveform (`level`) |
+| `hearing` | speech detected; `partial` events follow | live transcript |
+| `thinking` | a request was taken (`detail`: the request), the plan is being made | the request text |
+| `acting` | steps are running (`plan` / `step` events) | the step list |
+| `asking` | an `ask` is open (`detail`: the question) | question + option buttons |
+| `speaking` | a spoken reply is playing (voice replies on) | — |
+| `error` | the engine could not start (`detail`: why); see the `error` and `setup` events | error + guidance |
+
+After a request the phase returns to `listening` (hands-free on), `asking` (a question is open) or `idle`.
+`error` is only for a failed start; a failed request is a `done` (and an `error` with code `request_failed` if it
+crashed), and the engine stays usable.
+
+### `done`
+
+- `outcome`: `done-verified` (every step confirmed on screen), `done-unverified` (it did it but could not check),
+  `blocked` (it could not do it; `summary` says why), `stopped` (`stop{}` or "stop" said while acting), `error`.
+- `verified` is true only for `done-verified`. `answer` is set for questions ("what's the weather in Lisbon" → `"15°"`).
+- `summary` is the one line to show (and to speak); `ms` is the request's wall time; `paths` is how each step ran
+  (`rule`, `skill`, `url`, `shell`, `planner`, ...), for diagnostics.
+
+### `setup` items and statuses
+
+| item | statuses |
+|---|---|
+| `permission.microphone`, `permission.accessibility`, `permission.screen_recording` (macOS) | `granted`, `denied`, `not_determined`, `restricted`, `unknown` |
+| `permission.windows_microphone` (Windows: Settings > Privacy > Microphone, incl. desktop apps) | `granted`, `denied`, `unknown` |
+| `ram` | `ok`, `warning` (`detail` says which model is used), with `ram_gb` |
+| `model.e4b` / `model.e2b`, `model.tinyasr`, `model.silero`, `model.smart-turn` | `verifying`, `downloading` (with `progress`, `bytes`, `total`), `ok`, `missing`, `failed` |
+| `llm` | `starting`, `ok` (`shared: true` when reused), `failed`, `restarted` |
+| `speech` | `loading`, `ok`, `restarted` |
+| `target` | `connecting`, `ok` (`ms`), `failed` (`detail`) |
+
+Permissions are **reported, never requested**: the daemon reads the current state only (`AXIsProcessTrusted`,
+`CGPreflightScreenCaptureAccess`, `AVCaptureDevice authorizationStatusForMediaType:`, the Windows
+`CapabilityAccessManager\ConsentStore\microphone` values). A non-granted item carries `guide` (the settings path to
+show). macOS attributes the permissions to the app that launched the sidecar, so the app must carry the usage strings
+(`NSMicrophoneUsageDescription`) and is what the user adds under Accessibility and Screen Recording. The daemon checks
+again at every start; the app can restart it after the user changes a setting.
+
+## App → engine commands
+
+| type | fields | effect |
+|---|---|---|
+| `listen` | `on: bool` | hands-free listening on/off (the hotkey). On opens the mic; off closes it |
+| `ptt` | `down: bool` | push to talk: down opens the mic, up ends the turn at once. A push-to-talk turn is always for the agent |
+| `text` | `request` | a typed request |
+| `answer` | `id`, `option` **or** `text` | answers the open `ask` (`option` is one of its `options`) |
+| `stop` | — | Esc Esc: cancels the running request at once (`done` with `outcome: "stopped"`), or stops a spoken reply, or drops the open question |
+| `undo` | — | best effort: the last request's reverse when it was only toggles ("turn off dark mode" after "turn it on"); else `error{code: "unsupported"}` |
+| `settings` | `get: true` **or** `set: {...}` | replies `settings{values, options}` |
+| `shutdown` | — | stops everything and exits |
+
+Every command is answered by the events it causes; a refused one gets `error` with `command` set to its type. While
+a request runs, speech (hands-free or push-to-talk) goes to the interrupt gate: "stop", "wait" (hold), "actually ..."
+(a correction), "and also ..." (an addition) act on the running request between steps, exactly as in
+`grounder-voice --listen`; a new `text` is refused with `busy`.
+
+### Settings
+
+| key | values | notes |
+|---|---|---|
+| `target` | `local`, `mac-vm`, `win-vm` | `local` is the product; the VMs are for development. Changing it reconnects |
+| `mic_device` | null, a device name or index from `options.mic_device` | null: the OS default input |
+| `voice_replies` | bool | speak `done` summaries and questions (macOS `say`, Windows SAPI) |
+| `learn` | bool | learned recipes (per-user, in the state dir) |
+
+The hotkey is app-side. Settings persist in `preferences.json` next to the engine file.
+
+### Error codes
+
+`bad_command` (not JSON, no `type`, unknown type, empty request), `bad_setting`, `busy`, `not_ready`, `unavailable`
+(speech failed to start), `unknown_ask`, `unsupported` (undo), `target_refused` (`local` with `--no-local`),
+`startup_failed`, `request_failed`, `llm_down`, `listener`, `health`, `internal`.
+
+## A session
+
+```
+← hello{protocol:1, engine_version:"0.1.0", settings:{target:"local",...}, model:null}
+← state{phase:"starting", detail:"setup"}
+← setup{item:"permission.microphone", status:"granted"} ... setup{item:"model.e4b", status:"ok", progress:1}
+← setup{item:"llm", status:"ok"}  setup{item:"speech", status:"ok"}  setup{item:"target", status:"ok"}
+← state{phase:"idle"}
+→ listen{on:true}
+← state{phase:"listening"}          ← level{rms:0.01} ...
+← state{phase:"hearing"}            ← partial{text:"What's the"}   ← turn{text:"What's the weather in Lisbon?"}
+← state{phase:"thinking", detail:"what's the weather in Lisbon"}
+← plan{rid:1, steps:[{id:"s1", label:"Open bing.com/search?q=weather+lisbon", status:"pending"},
+                      {id:"s2", label:"Read temperature → weather", status:"pending"}]}
+← state{phase:"acting"}
+← step{rid:1, id:"s1", status:"running"}  ← step{id:"s1", status:"done", evidence:"front window title is now ..."}
+← step{rid:1, id:"s2", status:"running"}  ← step{id:"s2", status:"done", evidence:"15°"}
+← done{rid:1, summary:"15°", answer:"15°", verified:true, outcome:"done-verified", ms:5840}
+← state{phase:"listening"}
+```
+
+A question: `← ask{id:"a1", question:"I can't find 'alerts' here. Did you mean 'Notifications'?", options:["Yes","No"]}`,
+`→ answer{id:"a1", option:"Yes"}`, then a new request runs (`plan`, `step`, `done`).
+
+## The processes
+
+- **llama-server**: started from the bundle on a free loopback port with the voice config's arguments (ctx, slots,
+  speculative decoding) and the verified GGUF; health-checked every 15 s, restarted at most 3 times in 10 minutes;
+  stopped on shutdown. With `--reuse-llama URL`, a healthy server that serves the same GGUF file is used instead and
+  never stopped.
+- **tinyasr-helper**: one resident process owned by the recognizer; restarted when it dies while idle.
+- **Listening engine**: always loaded; the mic is open only while `listen` is on or push-to-talk is held.
+- **tiny-grounder**: one MCP session for the daemon's life, opened at start; a dropped connection is reopened once
+  per request (a request that had not acted yet reruns). For `--target local` it is launched as any MCP client
+  launches it: `$TINY_GROUNDER`, else a `tiny-grounder` executable (bundle folder or PATH), else
+  `uvx tiny-grounder@0.2.0` (Windows: `uvx --from "tiny-grounder[windows]==0.2.0" tiny-grounder`), with
+  `--desktop-only --allow-actions --allow-desktop-click-at`, as the benchmarks run it. The VM targets relay to
+  tiny-grounder in the VM (`tools/vm_mcp.py --session`, under the VM lock).
+- **Shell skills** (volume, appearance, screenshots): `GROUNDER_VOICE_SHELL=local` for the local target (bash or
+  PowerShell in the user's session), the VM shell for the VM targets.
+
+## Models (first run)
+
+Downloaded into `<data>/models/`, pinned by URL revision and sha256, resumed with HTTP Range from a `.part` file,
+checked before use (hashes cached by path, size and mtime in `verified.json`). A good copy already on disk in the
+Hugging Face cache or `~/.cache/grounder-voice` is used in place.
+
+| item | source | size | sha256 |
+|---|---|---|---|
+| E4B | `unsloth/gemma-4-E4B-it-GGUF` @ `bfc15c38`, `gemma-4-E4B-it-Q4_K_M.gguf` | 4.98 GB | `85a896a0…` |
+| E2B (under 16 GB) | `ggml-org/gemma-4-E2B-it-GGUF` @ `2a8538c2`, `gemma-4-E2B-it-Q4_0.gguf` | 2.84 GB | `8e30dff3…` |
+| TinyASR en-ru-uk | `TelegramMessenger/TinyASR` @ `0b8ad96c`, `models/en-ru-uk.tzf.gz` (checked before and after gunzip) | 38 MB | `78ab8bfd…` |
+| Silero VAD v6.3 | `snakers4/silero-vad` @ `63d4a2a7` | 2 MB | `f6f4407b…` |
+| Smart Turn v3.2 CPU | `pipecat-ai/smart-turn-v3` @ `f766f81d` | 8 MB | `2bb02631…` |
+
+Full hashes: `engine/setup.py`. Nothing is bundled in the installer and nothing is committed.
+
+### Low-RAM model
+
+Under 16 GB of RAM the daemon emits `setup{item:"ram", status:"warning"}` and uses Gemma 4 E2B
+(`planner/configs/voice-v6-e2b.toml`: voice-v6-tinyasr with only the model changed). Its cost, measured once on the
+Windows VM dev set (typed, `tools/voice_dev_v5.json` + `voice_dev_v6.json`, 37 Windows requests):
+
+| model | pass | claimed but failed | median wall (passes) |
+|---|---|---|---|
+| **E2B** (voice-v6-e2b), all 37 | **18/37 (49%)** | 1 (w5-quit-1) | 11.4 s |
+| E4B (voice-v6-tinyasr), the 19 E2B failures, same afternoon | 14/19 | 1 (the same w5-quit-1) | 20.2 s (host under load, not comparable) |
+| E4B voice-v6, all 37, an earlier day (docs/voice-v0.md, v6 dev set) | 30/37 | 0 | — |
+
+So on this set E4B passes about 32/37 (18 + 14, assuming it keeps E2B's passes) against E2B's 18/37: **E2B costs
+about 14 of 37 requests (38 points)**, with the same false-success count. Of the 14 that only E4B passed, 10 read an answer off a
+page (weather, a conversion, maps, a recipe, six page reads), 2 play media, 1 sets the volume and 1 copies a file;
+E2B's file, zip, screenshot, settings and open requests mostly pass. The translations and the definition failed with
+both models. The model file is 2.84 GB against
+4.98 GB. Treat E2B as a fallback that keeps the agent usable on 8 GB machines for actions, not for questions; the app
+should say so when `setup{item:"ram", status:"warning"}` arrives. (One pass each, interleaved with other agents' VM
+use; single Windows runs swing by several tasks. The E4B rerun ran its first 4 tasks on the shared server and the
+other 15 on its own E4B on a spare port after the shared one went down; E2B ran on its own server on a spare port.)
+
+## Sidecar layout (for the app)
+
+`planner/packaging/build_engine.py` builds, per target triple, into `planner/dist/tauri/`:
+
+```
+binaries/llama-server-<triple>[.exe]      llama.cpp b13368 (7b923e60a), static; macOS: Metal embedded, system libs only
+binaries/tinyasr-helper-<triple>[.exe]    planner/speech/tinyasr_helper (pinned crate, sha256-checked)
+resources/engine/                         PyInstaller onedir: grounder-engine[.exe] + _internal/ (incl. configs/)
+manifest.json                             versions + sha256 of the three executables
+tauri.engine.json                         the entries below
+```
+
+In `tauri.conf.json` (v2):
+
+```json
+{"bundle": {"externalBin": ["binaries/llama-server", "binaries/tinyasr-helper"],
+            "resources": {"resources/engine/": "engine/"}}}
+```
+
+Tauri copies `externalBin` next to the app executable without the triple suffix (`Contents/MacOS/llama-server` on
+macOS, beside the `.exe` on Windows) and the engine folder into the resources (`Contents/Resources/engine/` on macOS,
+`<install dir>\engine\` on Windows). The app spawns `<resource dir>/engine/grounder-engine[.exe] serve --parent-pid
+<pid>` (a plain `Command` with the resolved resource path; the onedir can't be an `externalBin`), reads the first
+stdout line or the engine file, and connects. The engine finds the two binaries by itself: `--llama-server` /
+`--tinyasr-helper`, then `$GROUNDER_VOICE_BIN_DIR`, then its own folder, then the app executable's folder up the
+tree (`Contents/MacOS`), with or without the triple suffix, then PATH. `grounder-engine serve --check-bins` prints
+what it resolved.
+
+Builds: macOS arm64 here (`cd planner && uv run --extra speech --extra engine python packaging/build_engine.py`; needs
+cargo and git; cmake comes from `uvx` when it isn't installed). Windows x64 in CI:
+`.github/workflows/voice-engine.yml` (windows-latest) runs the engine tests, builds the sidecar (llama-server CPU,
+AVX2 baseline), checks `serve --help` and `--check-bins` from the layout, and uploads the
+`grounder-engine-x86_64-pc-windows-msvc` artifact (66 MB zipped). No signing, no release. On macOS the app's signing step must sign
+the sidecar's binaries too (`_internal/*.dylib`, `*.so`).
+
+Open items for the product: tiny-grounder is not in the bundle yet (the local target needs `uv`/`uvx` or a
+`tiny-grounder` on PATH, or a future `tiny-grounder` sidecar next to the others, which the engine already looks for);
+the Windows llama-server is CPU-only.
+
+## Development
+
+- `tools/voice_engine_check.py --target mac-vm|win-vm --say "<request>"`: a fake app client for one whole spoken
+  session through the daemon on a VM (clip from `say -o`, nothing played, no mic; `--no-local` always). It checks
+  hello → idle → listen → listening → partial → turn → plan → step → done → shutdown and prints timings.
+- `planner/tests/test_engine.py`: the protocol, auth, setup and downloads, progress events, push to talk, settings,
+  undo, stop, with fake models and a fake target (no mic, no model server, no computer driven).
+- Never run `--target local` on a development Mac: it drives that Mac's desktop.
+
+### Live checks (Jan 1, through the daemon, `tools/voice_engine_check.py`)
+
+Clip audio from `say -o` into `serve --audio`, the VM as the target, the shared E4B on 8091 reused unless noted. Every
+protocol check passed in each row below (engine file 0600, hello first, started, target connected, listening,
+partial, turn, plan, steps, done, order, level events, clean shutdown with exit 0).
+
+| target | engine | heard | outcome | turn → first step | turn → done |
+|---|---|---|---|---|---|
+| Windows VM | venv | "What's the weather in Lisbon?" | done-verified, answer `15°` | 1.0 s | 5.8 s |
+| Windows VM | **packaged sidecar** from a Tauri-style `.app` layout, its own bundled llama-server (E4B) and tinyasr-helper | "Turn on clipboard history." | done-verified ("'Clipboard history' reads back checked") | 5.5 s | 7.6 s |
+| Mac VM | venv | "Could you please open the calculator application for me?" | done-verified ("front window 'Calculator'") | 0.8 s | 0.8 s |
+
+Earlier Mac attempts that afternoon ran the protocol through too but the requests ended `blocked` because of the VM's
+state, not the daemon: Notes refused New Note (menu not found, button disabled, ⌘N unsupported), and Finder was
+`unavailable` for "open my documents folder". The plain CLI (`grounder-voice --once`) failed the same way at the
+same time. A 1-second clip ("Open the calculator.") passes but gets no `partial` (partials come about once per
+second of speech).
+
+Startup with every model verified and the shared server reused: 0.6–1.0 s to `idle` (the first start hashes the
+GGUF once, ~5 s); with its own llama-server (packaged run): 12.8 s.
