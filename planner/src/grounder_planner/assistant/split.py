@@ -20,7 +20,7 @@ import json
 import re
 from typing import Any
 
-from .steps import LANGUAGES, split_location, SETTINGS, Step, app_name, site_override, strip_article, url_q, web_intent, WebIntent
+from .steps import TLDS, known_domain, said_domain, LANGUAGES, split_location, SETTINGS, Step, app_name, site_override, strip_article, url_q, web_intent, WebIntent
 
 WEB_INTENTS = ["weather", "convert", "translate", "define", "directions", "place", "music", "video", "news", "chart",
                "price", "wiki", "search", "site"]
@@ -398,6 +398,10 @@ WIKI_ATTRIBUTE = re.compile(r"(?i)\b(?:population|temperatures?|height|elevation
                             r"area|surface temperature|how (?:tall|high|deep|long|big|old|hot|cold|far))\b")
 
 
+DOMAIN = re.compile(rf"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.{TLDS}")
+DOMAIN_TLD = re.compile(rf"\.{TLDS}$")
+
+
 def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]:
     """A web ``open {intent, query}`` as the compiler's own steps: the canonical phrase of the intent goes through the
     URL templates (``web_intent``); a phrase the templates don't take becomes a web search for the query."""
@@ -424,6 +428,15 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
         "search": f"search the web for {q}",
         "site": f"go to {q}",
     }.get(intent, "")
+    if intent == "site" and DOMAIN.fullmatch(q.casefold()) and not known_domain(q) and not said_domain(request, q):
+        # a domain the model made up from a name ("louvre museum website" -> louvre.org): never opened as is. The
+        # site is the web search's first result for the name the request said, on a host that shows the name
+        from .steps import NamedSite, named_site, site_intent
+
+        site = named_site(request)
+        if site is None or site.domain:
+            site = NamedSite(re.sub(r"[.-]", " ", DOMAIN_TLD.sub("", q.casefold().removeprefix("www."))), "", "")
+        return site_intent(NamedSite(site.spoken, "", "", site.how)).steps(strict)
     wi = web_intent(phrase) if phrase and q or intent in ("weather", "news") else None
     if wi is None:
         if not q:

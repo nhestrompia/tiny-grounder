@@ -40,6 +40,9 @@ class Utterance:
     audio_s: float = 0.0  # duration of the audio that was fed
     end_audio_t: float = 0.0  # when the last audio went in (push-to-talk end), same clock as events
     error: str = ""
+    # the final words with the recognizer's confidence in each (0..1), when the backend reports one (TinyASR)
+    words: list[tuple[str, float]] = field(default_factory=list)
+    short_fix: str = ""  # TinyASR: how a short turn's text was fixed ("nbest", "backchannel", "fallback"; "" = as decoded)
 
     @property
     def final(self) -> TranscriptEvent | None:

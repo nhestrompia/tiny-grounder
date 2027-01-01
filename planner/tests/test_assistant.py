@@ -3071,3 +3071,16 @@ def test_v6_navigate_never_types_the_address_without_the_fields_ref(monkeypatch)
     monkeypatch.setattr(s, "front_title", lambda: "Start - Microsoft Edge")
     s._last_receipt = None
     assert asyncio.run(s.navigate("bing.com/search?q=x")) == "Start - Microsoft Edge" and acts == []
+
+
+def test_an_out_of_range_level_asks_before_anything_runs(monkeypatch) -> None:
+    loud = {"steps": [{"type": "set_value", "args": {"control": "volume", "value": 220, "unit": "percent", "delta": None}}]}
+    s, result, sent, ran = run_plan(monkeypatch, [loud], None, [], request="drop the sound level 220% or so")
+    assert not ran and sent[0]["blocked"].startswith("Did you mean 20 percent?")
+
+
+def test_a_recovery_plan_out_of_range_asks_too(monkeypatch) -> None:
+    first = {"steps": [{"type": "set_value", "args": {"control": "volume", "value": 40, "unit": "percent", "delta": None}}]}
+    again = {"steps": [{"type": "set_value", "args": {"control": "volume", "value": 400, "unit": "percent", "delta": None}}]}
+    s, result, sent, ran = run_plan(monkeypatch, [first, again], None, [(False, "x")], request="set the volume to 40")
+    assert len(ran) == 1 and "goes from 0 to 100" in sent[-1]["blocked"]
