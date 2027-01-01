@@ -277,6 +277,7 @@ class Listener:
         self.acting = False  # the host is executing a request: directed turns are interrupts
         self.ask_open = False  # the host's last request ended with a question
         self.request = ""  # what the host is doing (classifier context)
+        self.last_request = ""  # the host's last finished request (a follow-up correction merges into it)
         self.engaged_until = 0.0
         self.source: AudioSource | None = None
         self._q: queue.Queue = queue.Queue()
@@ -568,7 +569,9 @@ class Listener:
             self._emit("ignored", "", end / SAMPLE_RATE, reason="no words")
             return
         self.pending_classify += 1
-        acting, ask_open, request = self.acting, self.ask_open, self.request
+        acting, ask_open = self.acting, self.ask_open
+        # idle, within the follow-up window: the last request is the context ("actually Lisbon" right after it ends)
+        request = self.request if acting else (self.last_request if self.clock() < self.engaged_until else "")
 
         def classify() -> None:
             try:

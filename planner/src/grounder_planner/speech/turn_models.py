@@ -90,8 +90,12 @@ def _session(path: Path, threads: int = 1):
     so.intra_op_num_threads = threads
     so.inter_op_num_threads = 1
     so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    so.enable_cpu_mem_arena = False  # small models: the arena would hold more than the weights
+    # measured (tools/voice_ux_bench ram): basic graph optimization, no weight prepacking, no arena and no memory
+    # pattern hold the least RSS (~10 MB under ENABLE_ALL with prepacking) at the same speed for these two small graphs
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    so.add_session_config_entry("session.disable_prepacking", "1")
+    so.enable_cpu_mem_arena = False
+    so.enable_mem_pattern = False
     return ort.InferenceSession(str(path), sess_options=so, providers=["CPUExecutionProvider"])
 
 

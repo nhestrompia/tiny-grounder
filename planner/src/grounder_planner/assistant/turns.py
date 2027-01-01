@@ -231,7 +231,9 @@ def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = 
             ok, steps, why = looks_like_request(rest, platform) if rest else (False, [], "empty")
             if ok:
                 return Verdict("request", clean(raw), reason="correction marker + request", steps=steps)
-            return None if rest else Verdict("other", "", reason="correction with nothing running")
+            # "actually Lisbon" with nothing running: a correction of the last request, if there was one
+            return Verdict("correction", rest, reason="correction marker, idle") if rest else \
+                Verdict("other", "", reason="correction with nothing running")
         return Verdict("correction", rest, reason="correction marker")
     if acting:
         m = ADDITION_HEAD.match(t)
@@ -301,6 +303,12 @@ class TurnClassifier:
             v = self._model(raw, acting, request)
         if not acting and v.kind in ("hold", "addition", "resume"):
             v = Verdict("other", "", v.source, f"{v.kind} with nothing running")
+        if not acting and v.kind == "correction" and request and v.text:
+            # a correction right after a request finished: do the request again with the new words
+            merged = merge_correction(request, v.text)
+            ok, steps, _ = looks_like_request(merged, self.platform)
+            if ok and merged != request:
+                v = Verdict("request", merged, v.source, "follow-up correction of the last request", steps=steps)
         if not acting and v.kind == "correction":
             ok, steps, _ = looks_like_request(v.text or raw, self.platform)
             v = Verdict("request", clean(raw), v.source, "correction with nothing running", steps=steps) if ok else \

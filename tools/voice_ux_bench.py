@@ -195,6 +195,12 @@ def run_ram(clips: Path) -> dict:
     from grounder_planner.speech import turn_models
     from grounder_planner.speech.audio import read_wav
 
+    if os.environ.get("RAM_WITH_ASR") == "1":  # a real session: the recognizer is already loaded
+        from grounder_planner.speech.asr import make_asr
+
+        asr = make_asr()
+        asr.load()
+        asr.transcribe(np.zeros(16000 * 3, dtype=np.float32))
     gc.collect()
     before = rss_mb()
     vad = turn_models.SileroVAD()
@@ -217,7 +223,7 @@ def run_ram(clips: Path) -> dict:
         calls += 1
         audio_s += len(x) / 16000
     peak = rss_mb()
-    return {"set": "ram", "rss_before_mb": round(before, 1), "rss_after_vad_mb": round(after_vad, 1),
+    return {"set": "ram", "asr_loaded_first": os.environ.get("RAM_WITH_ASR") == "1", "rss_before_mb": round(before, 1), "rss_after_vad_mb": round(after_vad, 1),
             "rss_after_both_mb": round(after, 1), "added_mb": round(after - before, 1),
             "rss_after_runs_mb": round(peak, 1), "added_after_runs_mb": round(peak - before, 1),
             "audio_s": round(audio_s, 1), "vad_cpu_s_per_audio_s": round(vad_cpu / audio_s, 4),

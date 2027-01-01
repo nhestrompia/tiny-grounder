@@ -153,6 +153,8 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
             await runner.close()  # the cancelled call may have left the MCP stream mid-message: reconnect next time
         finally:
             listener.acting, listener.request = False, ""
+            listener.last_request = text
+            listener.engaged_until = listener.clock() + listener.cfg.follow_up_s
         if status == "blocked" and line.startswith("Stopped"):
             status = "stopped"
         listener.ask_open = status == "asked"

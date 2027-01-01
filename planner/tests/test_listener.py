@@ -216,6 +216,13 @@ def test_correction_words_keep_their_case_and_merge_into_the_request():
     assert turns.merge_correction("what's the weather in Paris", v.text) == "what's the weather in Lisbon"
 
 
+def test_idle_correction_right_after_a_request_redoes_it():
+    c = turns.TurnClassifier(None)
+    v = c.classify("Actually, Lisbon.", acting=False, request="what's the weather in Paris")
+    assert v.kind == "request" and v.text == "what's the weather in Lisbon"
+    assert c.classify("Actually, Lisbon.", acting=False).kind == "other"  # nothing to correct
+
+
 def test_model_request_with_broadcast_words_is_not_for_us():
     class P:
         def chat(self, msgs, tools, thinking=False, **kw):
