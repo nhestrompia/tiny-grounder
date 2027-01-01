@@ -161,11 +161,35 @@ async def step_second_launch() -> None:
     rep.write()
 
 
+async def step_privacy() -> None:
+    """First-run's microphone button opens Windows Settings → Privacy → Microphone."""
+    async with grounder("win", "t3/voice-app ui check") as g:
+        # First-run is not an `open` target by title; close Settings (in front) so First-run is the front surface.
+        if info("Grounder Voice Settings").get("found"):
+            f0 = await g.call("find", {"text": "Settings", "platform": "desktop"})
+            s0, r0 = surface_of(f0)
+            await g.call("act", {"surface": s0, "revision": r0, "action": {"op": "key", "chord": "alt+f4"}})
+            time.sleep(1)
+        f = await g.call("find", {"text": "Open privacy settings", "platform": "desktop"})
+        m = re.search(r'matches:\s*(\S+)\s+button', f)
+        surf, rev = surface_of(f)
+        if m:
+            await g.call("act", {"surface": surf, "revision": rev, "action": {"op": "click", "ref": m.group(1)}})
+        time.sleep(3)
+        fg = foreground()
+        rep.check("microphone button opens Windows privacy settings", "Settings" in fg and "Grounder" not in fg, fg)
+        page = ps("Get-Process SystemSettings -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty MainWindowTitle")
+        shot("8-privacy")
+        print("page", page.strip())
+    rep.write()
+
+
 async def step_escesc() -> None:
     async with grounder("win", "t3/voice-app ui check") as g:
         surf, rev = await open_notepad(g)
-        await g.call("act", {"surface": surf, "revision": rev, "action": {"op": "key", "chord": "ctrl+alt+space"}})
-        time.sleep(3.0)
+        if "--no-hotkey" not in sys.argv:  # a task is already running (e.g. after `hotkey`, waiting on the ask)
+            await g.call("act", {"surface": surf, "revision": rev, "action": {"op": "key", "chord": "ctrl+alt+space"}})
+            time.sleep(3.0)
         shot("4-before-escesc")
         surf, rev = await open_notepad(g)
         await g.call("act", {"surface": surf, "revision": rev, "action": {"op": "key", "chord": "Escape"}})
@@ -198,5 +222,5 @@ if __name__ == "__main__":
     cmd, rest = sys.argv[1], sys.argv[2:]
     fn = {"install": lambda: step_install(rest[0]), "hotkey": step_hotkey, "click": lambda: step_click(int(rest[0]), int(rest[1])),
           "rawclick": lambda: step_rawclick(int(rest[0]), int(rest[1])),
-          "escesc": step_escesc, "later": step_setup_later, "second": step_second_launch, "shot": lambda: step_shot(rest[0]), "cleanup": step_cleanup}[cmd]
+          "escesc": step_escesc, "later": step_setup_later, "second": step_second_launch, "privacy": step_privacy, "shot": lambda: step_shot(rest[0]), "cleanup": step_cleanup}[cmd]
     asyncio.run(fn())

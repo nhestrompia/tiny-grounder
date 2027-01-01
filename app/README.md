@@ -148,16 +148,22 @@ the user needs a signed build or their IT admin. Tell users to download only fro
 and, if you publish them, to compare the SHA-256 (`Get-FileHash .\Grounder*.exe`). A signed build clears step 2
 once the certificate has reputation (OV: after enough installs; EV or Trusted Signing: right away).
 
+## Real-window checks in the VMs
+
+Our own builds were installed and checked in the benchmark VMs with the mock engine: a macOS 26.6 VM (8 GB,
+unsigned .app) and a Windows 11 ARM64 VM (the CI x64 installer). Input went only through tiny-grounder inside
+the VM. The scripts are in `e2e/vm/` and the results in `e2e/vm/RESULTS.md`. Both VMs were cleaned up afterwards.
+These checks found one real bug, now fixed: Esc Esc never armed during a task.
+
 ## Not tested yet
 
-The real windows have not been opened on any machine: no GUI was driven on the host, and nothing was installed
-in the VMs. A real-window check needs, per OS:
-
-- **macOS VM**: copy the unsigned .app in, run it with `--mock-engine`, then check that the island stays on top
-  of a full-screen app and on every Space, that clicking an option does not take focus from the front app (the
-  front-app receipt stays the same), that clicks pass through outside the island, that ⌥Space and Esc Esc work
-  while another app is focused, that screenshots leave the island out (run with `GROUNDER_VOICE_ALLOW_CAPTURE=1` to see it in VM screenshots), and that the tray menu works. Then with
-  the real engine: the permission buttons open the right panes, and Quit leaves no `grounder-voice` process.
-- **Windows VM**: install the CI installer, then the same checks, plus: not in Alt-Tab or the taskbar, WebView2
-  does not grab focus on click, Ctrl+Alt+Space does not clash with an IME, and the mic privacy button opens
-  Settings → Privacy → Microphone.
+- **Raw mouse clicks on the island.** tiny-grounder won't click a pixel that another window covers, and its
+  Accessibility press first activates the target app. So neither tool shows whether a real click on an ask
+  option leaves the front app focused. Click-through outside the island is also untested.
+- **Tray menus.** The macOS menu-bar item is present and visible (as a template icon; macOS 26 hosts it in
+  Control Center). The Windows icon sits in the notification-area overflow. Neither menu was opened.
+- **Full-screen apps and other Spaces.** Also: an IME clash with Ctrl+Alt+Space, and capture exclusion on macOS.
+  On Windows, display affinity 17 (excluded) was confirmed.
+- **The real engine.** Everything used `--mock-engine`: no sidecar start, restart or Quit with a real
+  `grounder-voice` process.
+- **Signed and notarized builds.** No signing identity was available; only the unsigned dev DMG was built.
