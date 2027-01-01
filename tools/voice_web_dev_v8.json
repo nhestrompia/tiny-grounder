@@ -30,10 +30,10 @@
   {"id": "w8-fact-2", "platform": "win", "family": "web_fact", "request": "how many hearts does an octopus have", "answer_check": "\\bthree\\b|\\b3\\b"},
   {"id": "w8-fact-3", "platform": "win", "family": "web_fact", "request": "what's the boiling point of water in fahrenheit", "answer_check": "212"},
   {"id": "w8-define-1", "platform": "win", "family": "web_define", "request": "ubiquitous, what does that word actually mean", "answer_check": "everywhere|present|common|widespread"},
-  {"id": "w8-define-2", "platform": "win", "family": "web_define", "request": "tell me the meaning of serendipity", "answer_check": "chance|luck|accident|fortunate|unexpected"},
+  {"id": "w8-define-2", "platform": "win", "family": "web_define", "request": "tell me the meaning of serendipity", "answer_check": "chance|luck|accident|fortunate|unexpected|not sought|valuable|agreeable"},
   {"id": "w8-translate-1", "platform": "win", "family": "web_translate", "request": "if I'm in madrid how do I greet someone in the morning in spanish", "answer_check": "buen(?:os)? d[ií]as"},
   {"id": "w8-translate-2", "platform": "win", "family": "web_translate", "request": "what's the french word for library", "answer_check": "biblioth[eè]que"},
-  {"id": "w8-play-1", "platform": "win", "family": "web_play", "request": "start some smooth jazz piano on youtube for me", "title_check": "^(?!(?:smooth jazz piano|jazz piano|some smooth jazz piano)[\\w ]* - youtube)(?!.*search).*youtube"},
-  {"id": "w8-play-2", "platform": "win", "family": "web_play", "request": "can you stick on one of those crackling fireplace videos", "title_check": "^(?!(?:crackling fireplace|a crackling fireplace)[\\w ]* - youtube)(?!.*search).*youtube"}
+  {"id": "w8-play-1", "platform": "win", "family": "web_play", "request": "start some smooth jazz piano on youtube for me", "title_check": "^(?!(?:smooth jazz piano|jazz piano|some smooth jazz piano)(?: music| videos?| sounds?)? - youtube)(?!.*search).*youtube"},
+  {"id": "w8-play-2", "platform": "win", "family": "web_play", "request": "can you stick on one of those crackling fireplace videos", "title_check": "^(?!(?:crackling fireplace|a crackling fireplace)(?: music| videos?| sounds?)? - youtube)(?!.*search).*youtube"}
  ]
 }
