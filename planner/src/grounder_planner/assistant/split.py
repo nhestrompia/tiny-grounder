@@ -612,8 +612,13 @@ PLAY_TARGET = re.compile(r"(?i)\b(?:play|video|song|track|first|top|result)\b")
 APPEARANCE_ASK = re.compile(r"(?i)\b(?:dark|light|night)\s*(?:mode|theme|appearance)?\b|\bappearance\b|\btheme\b")
 
 
+# v8: "check the github star count for X", "look up the population of Y": a lookup that asks for a value
+LOOKUP_ASK = re.compile(r"(?i)^\s*(?:please\s+)?(?:check|look up|find out|get me|tell me)\s+(?:the\s+|what\s+)?(?:[\w'-]+\s+){0,4}"
+                        r"(?:count|number|price|rating|score|population|temperature|height|age|rate|total|value)\b")
+
+
 def is_question(request: str) -> bool:
-    return bool(QUESTION.search(request or ""))
+    return bool(QUESTION.search(request or "") or LOOKUP_ASK.search(request or ""))
 
 
 def _last_web_intent(steps: list[Step]) -> str:

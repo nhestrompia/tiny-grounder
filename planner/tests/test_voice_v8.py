@@ -667,3 +667,11 @@ def test_v8_a_quote_page_price_is_the_number_under_its_heading() -> None:
     text = "Apple Inc. (AAPL) Stock Price, News\nETF\n723.41\n-7.14 -0.98%\nApple Inc. (AAPL)\nStatistics\n337.33\n-2.65 (-0.78%)"
     assert vs.quote_price(text, ["AAPL"]) == "337.33"
     assert vs.quote_price(text, ["apple"]) == "" and vs.quote_price("no heading\n12.50", ["AAPL"]) == ""
+
+
+def test_v8_check_the_count_is_a_lookup_that_reads() -> None:
+    from grounder_planner.assistant import split as sp
+    st = sp.to_steps([{"type": "open", "args": {"intent": "site", "query": "github.com"}}],
+                     "check the github star count for the rust language repository", "windows")
+    assert [s.type for s in st] == ["open", "read"]
+    assert not sp.is_question("check my email") and not sp.is_question("check spelling while typing")
