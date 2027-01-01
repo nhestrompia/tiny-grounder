@@ -43,7 +43,7 @@ want=$(cat crate.sha256)
 echo "crate ok: $CRATE_REV sha256 $got"
 # our one patch: each beam search records its n-best on the calling thread (Models::take_nbest), for word
 # confidences and short turns; Models::decode_span decodes a span with no VAD (the short-turn fallback)
-git -C vendor/tinyasr apply "$(pwd)/confidence.patch"
+git -C vendor/tinyasr apply "$(pwd -W 2>/dev/null || pwd)/confidence.patch"   # pwd -W: a Windows path under Git Bash
 got=$(crate_sha)
 want=$(cat crate.patched.sha256)
 [ "$got" = "$want" ] || { echo "patched crate sha256 $got != $want (crate.patched.sha256)" >&2; exit 1; }

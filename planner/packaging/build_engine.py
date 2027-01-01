@@ -106,6 +106,8 @@ def bash() -> str:
 def build_tinyasr() -> Path:
     helper = PLANNER / "speech" / "tinyasr_helper"
     env = {**os.environ, "SKIP_WEIGHTS": "1"}
+    if WIN:  # Git Bash would rewrite fetch.sh's "/src/"-style sparse patterns into Windows paths
+        env.update({"MSYS_NO_PATHCONV": "1", "MSYS2_ARG_CONV_EXCL": "*"})
     run([bash(), str(helper / "fetch.sh")], helper, env)
     out = helper / "target" / "release" / exe("tinyasr-helper")
     if not out.is_file():
