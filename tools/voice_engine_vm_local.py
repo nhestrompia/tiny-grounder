@@ -64,12 +64,16 @@ def speech_files() -> list[tuple[Path, str]]:
     return out
 
 
-def stage(bundle: Path, triple: str, clips: list[Path], exe: str) -> bytes:
-    """One tar of what goes into the VM: engine/, bin/tinyasr-helper-<triple>, data/models/..., clips/."""
+def stage(bundle: Path, triple: str, clips: list[Path], exe: str, engine_toml: str = "", llama: bool = False) -> bytes:
+    """One tar of what goes into the VM: engine/, bin/tinyasr-helper-<triple> (and llama-server with an in-VM
+    model), data/models/..., clips/, state/engine.toml."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         tar.add(bundle / "resources" / "engine", "engine")
-        tar.add(bundle / "binaries" / f"tinyasr-helper-{triple}{exe}", f"bin/tinyasr-helper-{triple}{exe}")
+        for name in ("tinyasr-helper", *(("llama-server",) if llama else ())):
+            tar.add(bundle / "binaries" / f"{name}-{triple}{exe}", f"bin/{name}-{triple}{exe}")
+        if engine_toml:
+            tar.add(engine_toml, "state/engine.toml")
         for src, rel in speech_files():
             tar.add(src.resolve(), rel)  # the Hugging Face cache holds symlinks to blobs
         for c in clips:
@@ -114,6 +118,7 @@ class MacVM:
         self.key, self.known = os.environ["MACVM_KEY"], os.environ["MACVM_KNOWN_HOSTS"]
         self.home = ""
         self.pids: set[int] = set()  # every process seen in the engine's tree (stopped afterwards)
+        self.in_vm_model = ""  # a catalog key: run that GGUF in the VM with the bundled llama-server
 
     def ssh(self, *extra: str) -> list[str]:
         return ["ssh", "-i", self.key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
@@ -127,23 +132,34 @@ class MacVM:
         r = self.run(f"rm -rf ~/{self.scratch} && mkdir -p ~/{self.scratch} && tar -xzf - -C ~/{self.scratch}", 300, payload)
         if r.returncode:
             raise SystemExit(f"copy failed: {r.stderr.decode()[-400:]}")
+        if self.in_vm_model:
+            from grounder_planner.engine import setup as su
+            from grounder_planner.engine.engine_config import load_engine_config
+
+            m = su.model_file(self.in_vm_model, load_engine_config("").entry(self.in_vm_model))
+            src = next(p for p in m.dev_paths() if p.is_file()).resolve()
+            self.run(f"mkdir -p ~/{self.scratch}/data/models")
+            scp = ["scp", "-q", "-i", self.key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+                   "-o", f"UserKnownHostsFile={self.known}", str(src),
+                   f"{self.user}@{self.host}:{self.scratch}/data/models/{m.rel}"]
+            subprocess.run(scp, check=True, timeout=1800)
 
     def engine_argv(self, clip: str, max_seconds: float) -> tuple[list[str], dict[str, str]]:
         root = f"{self.home}/{self.scratch}"
         env = {"GROUNDER_VOICE_STATE_DIR": f"{root}/state", "GROUNDER_VOICE_DATA_DIR": f"{root}/data",
                "GROUNDER_VOICE_BIN_DIR": f"{root}/bin",
                "TINY_GROUNDER": f"{self.home}/tg/.venv/bin/python -m grounder_tool.server.mcp_app"}
+        llm = ["--model", self.in_vm_model] if self.in_vm_model else ["--llm-url", f"http://127.0.0.1:{LLM_REMOTE_PORT}"]
         argv = [f"{root}/engine/grounder-engine", "serve", "--target", "local", "--audio", f"{root}/clips/{clip}",
-                "--llm-url", f"http://127.0.0.1:{LLM_REMOTE_PORT}", "--no-download", "--port", str(ENGINE_PORT),
-                "--max-seconds", str(max_seconds)]
+                *llm, "--no-download", "--port", str(ENGINE_PORT), "--max-seconds", str(max_seconds)]
         return argv, env
 
     def start(self, clip: str, llm_port: int, local_port: int, max_seconds: float) -> subprocess.Popen:
         argv, env = self.engine_argv(clip, max_seconds)
         cmd = (f"cd {shlex.quote(self.home)}/tg && " + " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
                + " exec " + shlex.join(argv) + f" >> ~/{self.scratch}/daemon.log 2>&1")
-        fw = ["-R", f"127.0.0.1:{LLM_REMOTE_PORT}:127.0.0.1:{llm_port}", "-L", f"127.0.0.1:{local_port}:127.0.0.1:{ENGINE_PORT}",
-              "-o", "ExitOnForwardFailure=yes"]
+        fw = ([] if self.in_vm_model else ["-R", f"127.0.0.1:{LLM_REMOTE_PORT}:127.0.0.1:{llm_port}"]) + [
+            "-L", f"127.0.0.1:{local_port}:127.0.0.1:{ENGINE_PORT}", "-o", "ExitOnForwardFailure=yes"]
         return subprocess.Popen(self.ssh(*fw) + [cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE)
 
@@ -381,6 +397,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default=str(REPO / "runs" / "voice-engine" / "vm-local.jsonl"))
     p.add_argument("--logs", default=str(REPO / "runs" / "voice-engine" / "vm-local-logs"))
     p.add_argument("--label", default="t3/voice-engine local-target check")
+    p.add_argument("--in-vm-model", default="", help="mac: run this catalog model (e.g. e2b) in the VM with the bundled "
+                                                     "llama-server instead of the host's (never e4b: 8 GB VM)")
+    p.add_argument("--engine-toml", default="", help="an engine.toml for the VM engine (e.g. [llama] ctx)")
     args = p.parse_args(argv)
     if not args.say:
         p.error("--say at least once")
@@ -389,17 +408,24 @@ def main(argv: list[str] | None = None) -> int:
     with urllib.request.urlopen(f"http://127.0.0.1:{args.llm_port}/health", timeout=5) as r:
         if r.status != 200:
             raise SystemExit(f"the host llama-server on {args.llm_port} is not healthy")
+    if args.in_vm_model == "e4b":
+        raise SystemExit("E4B never runs inside the VMs (8 GB)")
     vm = MacVM() if args.vm == "mac" else WinVM()
+    if args.in_vm_model:
+        if args.vm != "mac":
+            raise SystemExit("--in-vm-model is mac only")
+        vm.in_vm_model = args.in_vm_model
     tmp = Path(tempfile.mkdtemp(prefix="gv-vm-local-"))
     clips, args.texts = [], {}
     for i, text in enumerate(args.say):
         c = vec.synth(text, tmp / f"r{i}.wav")
         clips.append(c)
         args.texts[c.name] = text
-    payload = stage(Path(args.bundle), vm.triple, clips, vm.exe)
+    payload = stage(Path(args.bundle), vm.triple, clips, vm.exe, args.engine_toml, bool(args.in_vm_model))
     lock = take_lock(vm.lock, args.label)
     results, left = [], []
-    summary: dict = {"vm": vm.name, "payload_mb": round(len(payload) / 2**20, 1)}
+    summary: dict = {"vm": vm.name, "payload_mb": round(len(payload) / 2**20, 1),
+                     "llm": f"in the VM: {args.in_vm_model}" if args.in_vm_model else f"host :{args.llm_port} via ssh -R"}
     try:
         summary["baseline"] = vm.baseline()
         t = time.monotonic()

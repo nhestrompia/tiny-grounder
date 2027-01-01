@@ -359,3 +359,34 @@ second of speech).
 
 Startup with every model verified and the shared server reused: 0.6–1.0 s to `idle` (the first start hashes the
 GGUF once, ~5 s); with its own llama-server (packaged run): 12.8 s.
+
+### `--target local` inside the VMs (Jan 1, `tools/voice_engine_vm_local.py`)
+
+The real local target: our packaged sidecar copied into the VM and run there with `serve --target local`, so the
+engine launches the VM's own tiny-grounder as an MCP subprocess (as any MCP client does, through `$TINY_GROUNDER`)
+and drives the VM's desktop. The test drives it from the host as the app would, over an `ssh -L` forward to the
+VM's loopback. It never runs on the host.
+
+**Installed in the VM**, all under one scratch folder (`~/gv-test` on the Mac VM, `C:\tg-scratch\gv-test` on
+Windows): the engine onedir, tinyasr-helper (plus llama-server and the E2B GGUF for the in-VM-model row), the
+speech models (TinyASR en-ru-uk, Silero VAD, Smart Turn), the request clips and the engine's state and data folders.
+Windows also gets one scheduled task and job folder per request (`tg-winbench-gv-test-*`), to run in the desktop
+session. Everything is removed afterwards (checked: nothing left, no `GrounderVoice` folders, no processes). No
+apps were installed.
+
+Mac VM (macOS 26.6, 8 GB, 4 vCPUs, no Metal device), the mac arm64 build:
+
+| model | request | outcome | turn → first step | turn → done | engine tree peak RSS | VM free (min) |
+|---|---|---|---|---|---|---|
+| E4B **on the host** (engine config `llm_url`, through `ssh -R`) | "Could you please open the calculator application for me?" | done-verified | 4.6 s | 4.7 s | 334 MB | 5.4 GB of 8 |
+| same | "Please quit the calculator." | done-verified | 1.3 s | 3.2 s | 330 MB | 5.4 GB |
+| **E2B in the VM** (bundled llama-server, CPU: `engine.toml` `[llama] gpu_layers = 0`) | "Could you please open the calculator application for me?" | done-verified | 19.2 s | 19.4 s | 3.5 GB | 3.7 GB |
+| same | "Please quit the calculator." | done-verified | 9.2 s | 11.7 s | 3.9 GB | 3.7 GB |
+
+Engine tree RSS breakdown with the remote model: engine 150–170 MB, tinyasr-helper 70–85 MB, tiny-grounder
+(python) 60–65 MB, axdump 12–19 MB. E2B's llama-server adds 3.2–3.6 GB (ctx 32768, 3 slots, as in
+voice-v6-e2b). No swap was used in any run. So **on an 8 GB Mac the local agent fits with the model remote (about
+0.35 GB) or with E2B on the CPU (about 3.9 GB, leaving about 3.7 GB)**, but E2B on 4 CPU cores takes 10–20 s per
+request. That is a VM limit (no GPU). On a real 8 GB Apple-silicon Mac, Metal would run it. Startup to `idle`:
+5.7 s the first time and 1.3 s after that with the remote model; with E2B, 64 s the first time (hashing the
+2.8 GB GGUF and loading on CPU) and 18 s after that.
