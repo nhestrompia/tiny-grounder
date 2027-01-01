@@ -23,8 +23,9 @@ plays, the listener does not trust its VAD on the cancelled signal alone: a gate
   the window (at least 8 ms) carries no unexplained energy. The same click seen a hop earlier, at the window's end,
   is dropped too (the gate decides a frame only once the next hop is in).
 * While the reply plays, a listener frame (512 samples, its two hops) is the user only when both hold: unexplained
-  energy >= -42 dBFS and Silero (its own instance) >= 0.5 on the near-end signal, or >= -55 dBFS with Silero >= 0.9.
-  Typing and clicks have unexplained energy but aren't speech; the echo residual is speech but is explained.
+  energy >= -42 dBFS and Silero (its own instance) >= 0.5 on the near-end signal. Typing and clicks have unexplained
+  energy but aren't speech; the echo residual is speech but is explained. (A quieter second tier, >= -55 dBFS with
+  Silero >= ``p_low``, helps very quiet users but fired on residual Silero scores up to 0.99 in a stress room: off.)
 * The decision for a frame needs 16 ms of audio after it (the near-end signal's overlap-add), so the gate releases the
   clean audio a frame at a time, once decided (16 to 48 ms after the frame's last sample).
 
@@ -225,7 +226,7 @@ class EchoGate:
     undecided."""
 
     def __init__(self, latency_s: float | None = 0.04, on_db: float = -42.0, low_db: float = -55.0,
-                 p_on: float = 0.5, p_low: float = 0.9, vad: Any = None, adapt: bool = False,
+                 p_on: float = 0.5, p_low: float | None = None, vad: Any = None, adapt: bool = False,
                  **detector: Any) -> None:
         import numpy as np
 
@@ -298,7 +299,8 @@ class EchoGate:
             u = max(v[0] for v in us)
             active = any(v[1] for v in us)
             p_ne = float(self.vad.prob(x))
-            near = active and ((u >= self.on_db and p_ne >= self.p_on) or (u >= self.low_db and p_ne >= self.p_low))
+            near = active and ((u >= self.on_db and p_ne >= self.p_on)
+                               or (self.p_low is not None and u >= self.low_db and p_ne >= self.p_low))
             self.active = active
             out.append(self.clean[:FRAME])
             self.clean = self.clean[FRAME:]
