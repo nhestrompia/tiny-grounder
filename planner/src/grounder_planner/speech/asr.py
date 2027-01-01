@@ -84,12 +84,27 @@ def register(name: str, factory: Callable[[], TurnASR]) -> None:
     _REGISTRY[name] = factory
 
 
+def close_quietly(stream: Any, timeout: float = 2.0) -> None:
+    """``stream.close()`` on a daemon thread, waiting at most ``timeout``; never raises (a stalled helper may never
+    answer the close, and the caller is already handling the real error)."""
+    def close() -> None:
+        try:
+            stream.close()
+        except BaseException:
+            pass
+
+    th = threading.Thread(target=close, name="asr-stream-close", daemon=True)
+    th.start()
+    th.join(timeout)
+
+
 class _HelperStream:
     """One utterance on TinyASR's public stream API (``speech.open_stream``: its own session and worker thread,
     short-command fallback on the final). Audio goes out in 128 ms pushes; the helper decodes on its own worker
     thread, so ``feed`` costs a pipe write."""
 
     PUSH = 2048
+    CLOSE_TIMEOUT = 2.0  # a close after a failed finish waits this long at most
 
     def __init__(self, owner: "TinyASRStreaming", on_partial: Callable[[str], None] | None) -> None:
         self.owner, self.on_partial = owner, on_partial
@@ -128,10 +143,16 @@ class _HelperStream:
 
         if self.done:
             return ""
-        self._flush()
         t = time.perf_counter()
         try:
+            self._flush()
             utt = self.stream.finish(self.owner.pad_ms)
+        except BaseException:
+            # a stalled or dead helper (TimeoutError, a broken pipe): the stream is over either way, so release it
+            # here and close it, waiting at most CLOSE_TIMEOUT, then let the caller fall back (the span decode)
+            self.buf = []
+            close_quietly(self.stream, self.CLOSE_TIMEOUT)
+            raise
         finally:
             self.done = True
             self.finish_ms = (time.perf_counter() - t) * 1000
@@ -141,7 +162,10 @@ class _HelperStream:
         text = str(utt.text or "").strip()
         if self.owner.recheck_short and needs_recheck(text, self.owner.commands):
             t2 = time.perf_counter()
-            word = self._keyword()
+            try:
+                word = self._keyword()
+            except Exception:  # the recheck is a bonus: a failed keyword decode keeps the first pass
+                word = ""
             self.recheck_ms = (time.perf_counter() - t2) * 1000
             self.finish_ms += self.recheck_ms
             if word and (not _norm(text) or sounds_like(text, word)):
@@ -160,7 +184,7 @@ class _HelperStream:
             k.feed(np.concatenate(self.fed))
             k.finish(self.owner.pad_ms)
         finally:
-            k.close()
+            close_quietly(k, self.CLOSE_TIMEOUT)
         return k.interrupts[-1].word if k.interrupts else ""
 
     def abort(self) -> None:

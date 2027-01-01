@@ -590,3 +590,45 @@ def test_pending_count_is_safe_across_threads():
     for t in ts:
         t.join()
     assert lis.pending_classify == 0
+
+
+
+def test_stalled_helper_finish_releases_and_closes_the_stream_within_2s():
+    import threading
+    import time as _time
+
+    from grounder_planner.speech import asr as A
+
+    closed = threading.Event()
+
+    class Stalled:
+        def feed(self, x): pass
+
+        def finish(self, pad_ms=None):
+            raise TimeoutError("tinyasr helper: no final in 30 s")
+
+        def close(self):
+            closed.set()
+            _time.sleep(30)  # the helper never answers the close either
+            raise RuntimeError("never reached in time")
+
+    speech = SimpleNamespace(open_stream=lambda context=None, on_event=None, **kw: Stalled())
+    turn = SimpleNamespace(name="t", speech=speech, context=[])
+    s = A.TinyASRStreaming(turn, recheck_short=False).open_stream()
+    s.feed(np.zeros(4096, dtype=np.float32))
+    t0 = _time.perf_counter()
+    with pytest.raises(TimeoutError):
+        s.finish()
+    assert closed.is_set() and _time.perf_counter() - t0 < 3.0  # closed, and the close didn't hold us past ~2 s
+    assert s.done and s.buf == [] and s.finish() == ""  # released: a second finish is a no-op
+    s.abort()  # and abort after it doesn't touch the stream again
+
+
+def test_close_quietly_swallows_errors():
+    from grounder_planner.speech import asr as A
+
+    class Bad:
+        def close(self):
+            raise OSError("broken pipe")
+
+    A.close_quietly(Bad(), 0.5)
