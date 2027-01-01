@@ -418,6 +418,10 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
     """A web ``open {intent, query}`` as the compiler's own steps: the canonical phrase of the intent goes through the
     URL templates (``web_intent``); a phrase the templates don't take becomes a web search for the query."""
     q = strip_article(query.strip())
+    from .steps import recipe_intent
+    cook = recipe_intent(request) if intent in ("wiki", "search", "define") else None
+    if cook is not None:
+        return cook.steps(strict)  # v8: "how to cook X" is X's recipe, whatever intent the model named
     if intent == "wiki":
         # an article is named by its subject: "iceland population" is the "Iceland" article, whose infobox has it
         bare = WIKI_ATTRIBUTE.sub(" ", q)

@@ -254,6 +254,21 @@ def spoken_number(text: str | None) -> float | None:
     return None
 
 
+COOK_ASK = re.compile(r"^(?:show me |tell me |teach me |find (?:me )?|i want to know |i'd like to know )?how (?:do (?:i|you|we) |to |can i |should i )"
+                      r"(?:cook|bake|grill|roast|fry|brew)\s+(?:a |an |some |the |my |homemade )?(?P<x>[\w' -]{2,60}?)"
+                      r"(?:\s+(?:at home|from scratch|for dinner|for lunch|for breakfast|tonight))?$")
+
+
+def recipe_intent(text: str) -> WebIntent | None:
+    """v8: "show me how to cook shakshuka": a web search for the dish's recipe (None when the request isn't one)."""
+    t = " ".join(norm(text).split())
+    m = COOK_ASK.match(t)
+    if not m:
+        return None
+    q = f"{m.group('x').strip()} recipe"
+    return WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(m.group("x").split()[0],))
+
+
 def web_intent(text: str) -> WebIntent | None:
     """A request that a well-known web page answers or shows, as a one-step plan. None when it is not one."""
     t = norm(text)
@@ -282,12 +297,9 @@ def web_intent(text: str) -> WebIntent | None:
             return WebIntent("convert", f"bing.com/search?q={url_q(q)}", q, answer="amount")
 
     # v8: "how to cook X" is X's recipe, not its encyclopedia article
-    m = re.match(r"^(?:show me |tell me |teach me |find (?:me )?|i want to know |i'd like to know )?how (?:do (?:i|you|we) |to |can i |should i )"
-                 r"(?:cook|bake|grill|roast|fry|brew)\s+(?:a |an |some |the |my |homemade )?(?P<x>[\w' -]{2,60}?)"
-                 r"(?:\s+(?:at home|from scratch|for dinner|for lunch|for breakfast|tonight))?$", t)
-    if m and not site:
-        q = f"{m.group('x').strip()} recipe"
-        return WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(m.group("x").split()[0],))
+    cook = recipe_intent(t)
+    if cook is not None and not site:
+        return cook
 
     # currency conversion
     cur = "|".join(sorted((re.escape(c) for c in CURRENCIES), key=len, reverse=True))

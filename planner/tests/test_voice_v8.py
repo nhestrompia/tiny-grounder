@@ -697,3 +697,9 @@ def test_v8_a_calculator_amount_and_a_quote_price_pass_the_shape_check() -> None
     text = "ETF\n723.41\n-7.14 -0.98%\nApple Inc. (AAPL)\n337.33\n-2.65 (-0.78%)"
     got = asyncio.run(s.answer_from("price", text, "Apple Inc. (AAPL) Stock Price", vs.Step("read", {"question": "price"})))
     assert got[:2] == ("337.33", "")
+
+
+def test_v8_how_to_cook_is_a_recipe_whatever_the_model_names() -> None:
+    from grounder_planner.assistant import split as sp
+    st = sp.to_steps([{"type": "open", "args": {"intent": "wiki", "query": "shakshuka"}}], "show me how to cook shakshuka", "windows")
+    assert st[0].args["url"] == "bing.com/search?q=shakshuka+recipe"
