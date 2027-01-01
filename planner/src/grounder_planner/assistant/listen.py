@@ -10,6 +10,11 @@ Ctrl-C cancels it and ends the session.
 silence: the first clip at once, each later one ``--interrupt-delay`` seconds after the previous request started
 (so it lands while the agent acts), or as a new request when the agent is idle. The session ends when every clip has
 played and the last request is done.
+
+``--say`` with the microphone plays spoken replies ourselves (speech/tts.py, speech/duplex.py): the reply ducks when
+you start talking, pauses if you keep talking, goes on after "uh-huh" / "ok" / talk not for it, and stops on "stop", a
+request or a correction. ``--aec`` picks the echo canceller (auto: WebRTC AEC3; os: macOS voice processing through
+planner/speech/vpio_helper; none: use headphones). With ``--audio`` clips, ``--say`` keeps the old ``say`` call.
 """
 from __future__ import annotations
 
@@ -94,6 +99,39 @@ class KeyWatch:
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self.saved)
 
 
+def duplex_source(args: argparse.Namespace, listener: Any, classifier: Any) -> tuple[Any, Any]:
+    """The mic and speaker for spoken replies you can talk over (speech/duplex.py): the OS's echo canceller when the
+    VPIO helper is built (macOS), else WebRTC AEC3 (the ``aec`` extra), else none (headphones)."""
+    from ..speech.duplex import DeviceDuplex, ReplyController, ReplyPlayer, VPIOSource, make_aec
+
+    player = ReplyPlayer()
+    mode = args.aec
+    if mode == "auto":  # WebRTC AEC3 is what the loopback tests cover; the VPIO helper is opt-in (--aec os) until
+        # it has been checked on a real mic and speaker
+        try:
+            import livekit.rtc  # noqa: F401
+
+            mode = "webrtc"
+        except ImportError:
+            mode = "os" if VPIOSource.available() else "none"
+    if mode == "webrtc":
+        try:
+            aec = make_aec("webrtc")
+        except ImportError:
+            print("  (no WebRTC AEC: install the planner's aec extra; replies may be heard as speech, use headphones)", flush=True)
+            aec = make_aec("none")
+        source: Any = DeviceDuplex(player, aec)
+    elif mode == "os":
+        source = VPIOSource(player)
+    else:
+        print("  (no echo cancelling: use headphones with --say)", flush=True)
+        source = DeviceDuplex(player, make_aec("none"))
+    ReplyController(player, listener)
+    classifier.replying = lambda: player.active
+    print(f"  spoken replies: {type(source).__name__}, echo cancelling {mode}", flush=True)
+    return source, player
+
+
 async def listen_session(args: argparse.Namespace, log: Path) -> int:
     import numpy as np
 
@@ -115,7 +153,11 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
                         config=ListenConfig(partials=use_mic), text_complete=lambda t, acting: complete_request(t, acting, platform))
     print("loading the listener (VAD, turn model, ASR)...", flush=True)
     await asyncio.to_thread(listener.load)
-    source = MicSource() if use_mic else StreamSource()
+    reply_player = None
+    if use_mic and args.say:
+        source, reply_player = duplex_source(args, listener, classifier)
+    else:
+        source = MicSource() if use_mic else StreamSource()
     events = listener.subscribe()
     gate = InterruptGate(listener, platform, speech_end_clock=lambda a: (source.t0 or 0.0) + a,
                          on_record=lambda r: print(f"  interrupt: {r.kind} {r.heard!r}"
@@ -140,6 +182,24 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
         loop.add_signal_handler(signal.SIGINT, hard_stop, "ctrl-c")
     except (NotImplementedError, RuntimeError):
         pass
+
+    def say_reply(text: str) -> None:
+        """Our own TTS when we play replies (talk over them); otherwise the old fire-and-forget ``say``."""
+        if reply_player is None:
+            speak(text)
+            return
+
+        async def go() -> None:
+            from ..speech import tts
+
+            try:
+                samples = await asyncio.to_thread(tts.render, text[:300])
+            except Exception as exc:
+                print(f"  (reply not spoken: {exc})", flush=True)
+                return
+            reply_player.play(samples, text)
+
+        asyncio.ensure_future(go())
 
     async def run_one(text: str, ev: Any) -> None:
         speech_end = (source.t0 or 0.0) + ev.audio_t
@@ -175,7 +235,7 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
         print(f"  steps {[s.get('path') for s in voice.get('steps') or []]}  commit {timing['speech_end_to_commit_ms']} ms  "
               f"first action {timing['speech_end_to_first_action_ms']} ms  done {timing['speech_end_to_done_ms']} ms", flush=True)
         if args.say:
-            speak(f"{'Done' if status.startswith('done') else status.capitalize()}. {line}")
+            say_reply(f"{'Done' if status.startswith('done') else status.capitalize()}. {line}")
         with log.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"time": time.time(), "mode": "listen", "heard": ev.data.get("heard", ev.text), "request": text,
                                  "status": status, "result": line, "paths": [s.get("path") for s in voice.get("steps") or []],
@@ -239,7 +299,7 @@ async def listen_session(args: argparse.Namespace, log: Path) -> int:
                     q = f"Which one do you mean: {' or '.join(repr(o) for o in opts)}?"
                     print(f"  {q}", flush=True)
                     if args.say:
-                        speak(q)
+                        say_reply(q)
                 elif ev.data.get("heard"):
                     print(f"  (not for me: {ev.data['heard']!r}, {ev.data.get('reason')})", flush=True)
             elif ev.kind in ("request", "answer"):

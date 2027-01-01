@@ -449,12 +449,12 @@ class Listener:
                             engaged = self.acting or self.clock() < self.engaged_until
                             if engaged:
                                 self.player.play("heard")
-                            self._emit("speech_started", audio_t=onset_t, engaged=engaged)
+                            self._emit("speech_started", "", onset_t, engaged=engaged)
                         continue
                     self._frame(frame, p, start)
                     self._check()
         finally:
-            self._emit("stopped", audio_t=self.sample / SAMPLE_RATE)
+            self._emit("stopped", "", self.sample / SAMPLE_RATE)
             for pool in (self._pool, self._turn_pool):
                 if pool is not None:
                     pool.shutdown(wait=False, cancel_futures=True)

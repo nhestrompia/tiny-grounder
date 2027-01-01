@@ -118,6 +118,10 @@ REQUEST_FRAME = re.compile(
 ASSISTANT_QUESTION = re.compile(
     r"^(?:what's|what\s+is|whats|how's|how\s+is|how\s+much|how\s+many|what\s+time|when\s+is|where\s+is|who\s+is|"
     r"what\s+does|what\s+are|is\s+it\s+going\s+to|will\s+it|how\s+do\s+you\s+say|how\s+far|how\s+long)\b")
+# "uh-huh", "ok", "yeah", "right", "got it", "I see": the listener is following, the reply goes on
+BACKCHANNEL = re.compile(
+    r"^(?:(?:uh\s*huh|mm+\s*hmm+|mhm+|m+hm+|hmm+|mm+|ok(?:ay)?|yeah|yep|yes|yup|right|sure|got\s+it|i\s+see|alright|"
+    r"all\s+right|cool|nice|great|good|oh|ah|wow|really|interesting|makes\s+sense|uh|um)\s*)+$")
 EXCLAIM = re.compile(r"^(?:what\s+a|what\s+an|how\s+about|how\s+come|how\s+crazy|how\s+cool|who\s+knows|what\s+if)\b")
 BROADCAST = re.compile(r"\b(?:we|we'll|we're|we've|our|us|today|tonight|this week|the show|this show|episode|listeners|"
                        r"viewers|folks|everyone|everybody|you guys|you all|the break|sponsor|mentioned)\b")
@@ -230,7 +234,13 @@ def rule_kind(raw: str, acting: bool, platform: str = "macos", ask_open: bool = 
             and not re.search(r"\bno+(?:pe)?\s*[,.;!?-]|\bnah\s*[,.;!?-]", (raw or "").lower()):
         m = None  # "no idea", "no problem", "no way": a bare "no" without a pause after it is not a correction
     if m:
-        rest = clean(_tail(raw, len(m.group("rest").split())))
+        words = m.group("rest")
+        for _ in range(3):  # stacked markers: "no, I meant Porto", "no no, actually Lisbon"
+            m2 = CORRECTION_HEAD.match(words)
+            if not (m2 and m2.group("rest") and m2.group("rest") != words):
+                break
+            words = m2.group("rest")
+        rest = clean(_tail(raw, len(words.split())))
         if not acting:
             # idle: "no, open Notes" is a new request; "no, that's wrong" with nothing to fix is not for us
             ok, steps, why = looks_like_request(rest, platform) if rest else (False, [], "empty")
@@ -297,6 +307,7 @@ class TurnClassifier:
                  clock: Callable[[], float] = time.perf_counter, choices: Any = None) -> None:
         self.provider = provider
         self.choices = choices  # choices.ChoiceLog: the last ask's options and the last silent pick
+        self.replying: Callable[[], bool] = lambda: False  # a spoken reply is playing (speech/duplex.py)
         self.platform = platform
         self.slot = slot
         self.clock = clock
@@ -304,6 +315,11 @@ class TurnClassifier:
 
     def classify(self, raw: str, acting: bool, ask_open: bool = False, request: str = "") -> Verdict:
         t0 = self.clock()
+        if not acting and self.replying():
+            t = _norm(raw)
+            if RESUME.match(t) or BACKCHANNEL.match(t):
+                return Verdict("other", "", reason="resume words" if RESUME.match(t) else "backchannel",
+                               ms=round((self.clock() - t0) * 1000, 1))
         v = self._choice(raw, acting, ask_open, request)
         if v is not None:
             v.ms = round((self.clock() - t0) * 1000, 1)
