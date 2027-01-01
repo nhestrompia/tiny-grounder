@@ -1510,7 +1510,7 @@ second pack, the fine-tune and the Blood ports aren't used.
 ### Pieces
 
 - **Resident helper** `planner/speech/tinyasr_helper/`: our own Rust binary (~270 lines) over the `tinyasr` crate,
-  unpatched. It loads the model once and serves sessions by name over stdin/stdout, one worker thread per session, so
+  with one small patch (round 2: the beam's n-best per search, for word confidences). It loads the model once and serves sessions by name over stdin/stdout, one worker thread per session, so
   the listener never delays the turn's final text. The protocol is documented at the top of `src/main.rs`: `start`,
   `audio` (s16le), `finish` (with `PAD_MS` of silence appended), `sync`, `close`, `rss`. It answers with `partial`,
   `final` and `interrupt` JSON lines. It writes no logs and keeps no audio after a session closes.
@@ -1677,6 +1677,82 @@ VM state after the run:
 - **Mac:** no leftover sticky or scratch folder.
 - **Host:** my helper processes exit with their runs. The E4B server (t3/voice-v8's) was reused and left running.
   No VM lock of mine remains.
+
+### Round 2: checks before acting (no claimed-but-failed results from a mishearing)
+
+Four round-1 failures were claimed but failed, all from a TinyASR mishearing that the agent acted on. One set the
+volume to maximum. Round 2 adds checks that turn those into a fix or a question:
+
+- **Known-site check** (`assistant/heard_check.py`, after cleanup, every backend):
+  - A name in site position ("… on X", "go to X", "X website") is scored against the 106 named sites
+    (`steps.SITES`) and the screen's names, over joined, split and sound forms.
+  - A clear, unique match (≥ 0.85, ahead of the next by ≥ 0.15) replaces the heard words: "Craig's list" →
+    craigslist.
+  - A close match (≥ 0.55) asks through grounder-voice's voice ("Did you mean Yelp?"), and a "yes" runs the offered
+    request.
+  - Spans that name local things ("this PC", "a map", "the archive folder") are skipped.
+- **Never a guessed domain** (`split.web_steps`): when the E4B split emits a site domain that isn't a known site's and
+  wasn't said as a domain ("louvmuseum.com", Parakeet's "louvre.org"), the agent searches for the said name and
+  follows the first result, whose host must show the name. A joined name is split at generic words ("louvmuseum" →
+  "louv museum"; host word "louv").
+- **Browser error pages never verify** (`session.error_page`): Edge's "Network error" breadcrumb, Chrome's "can't
+  be reached", Safari's "can't find the server" and similar. Round 1 verified louvmuseum.com on its own address
+  title.
+- **Value sanity** (`assistant/checks.py`): a level outside 0–100 for volume or brightness, or for any percent
+  value, asks before anything runs, in the first plan and in every recovery plan. It never clamps. A merged number
+  with an in-range reading asks for that reading: "220%" → "Did you mean 20 percent?".
+- **Uncertainty:** the crate exposes no word confidences.
+  - Token probabilities aren't usable: a TDT token is often right at a frame where blank dominates.
+  - So `confidence.patch` (+27 lines in two files, applied and sha-checked by `fetch.sh`, `crate.patched.sha256`) records each
+    beam search's n-best on the calling thread. The helper sends them with the final text.
+  - `word_confidence` is the posterior share of the newest search's hypotheses that agree on each word.
+  - On the 72 dev clips, misheard key words score 0.49–0.87 ("220%" 0.65, "Kilimangero" 0.49). Correctly heard
+    words are almost all ≥ 0.88.
+  - Below 0.7, a setting's value, an unplaced site name or a message's text gets a confirm question.
+  - On the 72 clips the checks give 3 actions in all: the Craigslist fix, the Yelp question and the 20 percent
+    question. No correctly heard clip gets a question, and no Parakeet transcript does.
+- **Tests:** `tests/test_heard_check.py` (the matcher, offers and answers, the domain guard, error pages, value
+  questions, word confidence), two session-loop tests in `test_assistant.py` (an out-of-range plan and a recovery
+  plan ask before running), and a real-helper confidence test (macOS `say` clip). Planner: 971 passed, 1 skipped.
+
+**Two-pack pick (measured only, not shipped).** On the same 72 clips, host only, each pack runs with the task's
+names, then the study's pick rule (`pack_pick.py`) and the checks:
+
+| | exact after checks | questions |
+|---|---|---|
+| en-ru-uk (shipped) | 46/72 | 2 |
+| en-es-it-pt alone | 46/72 | 1 |
+| pick | 47/72 | 2 |
+
+- The pick fixes 1 of the 26 misheard transcripts (w5-move-1, "Remove" → "move") and breaks none.
+- It fixes none of the four round-1 claimed-but-failed tasks.
+- en-es-it-pt alone hears "to 20%" on m5-vol-1, but the rule keeps en-ru-uk there, because both score the same on its
+  features. It also hears "Louv Museum", and "Hawk over to Craigslist".
+- Peak 226 MB, as above.
+
+**Spoken dev set, round 2, shell skills on.** Same clips and harness; results in `runs/tinyasr-dev2/` (gitignored).
+A heard-check question counts as asked, not passed, and never as a claim.
+
+| Mac | pass | claimed but failed | asked | median done |
+|---|---|---|---|---|
+| Parakeet | 25/34 | 1 (m5-folder-1) | 2 | 10.5 s |
+| **TinyASR** | **28/34** | **0** | 1 (m5-vol-1: "Did you mean 20 percent?") | **7.0 s** |
+
+- **Misheard and failed with TinyASR:**
+  - remdone-1 ("Plamasotic") and play-1 ("lofy") fail in both arms.
+  - m5-vol-1 now asks instead of maxing the volume.
+  - define-2 ("Gregarius") fails with Parakeet's correct transcript too.
+  - play-2 ("range" for "rain").
+- **Misheard and failed with Parakeet:** remdone-1, play-1, textedit-1 ("and texted it"; TinyASR passed) and vol-2
+  ("Sh, silence").
+- **Windows: not rerun yet.**
+  - The task said to wait while a t3/voice-v8 Windows run is going: the resident PowerShell state is shared.
+  - voice-v8's Windows chain ran without a break for over 2 hours. My watcher hit the 2-hour limit before it could
+    start, so no Windows task of mine ran.
+  - On the host (same clips, checks on), the round-1 Windows site failures now go:
+    - Craigslist: fixed.
+    - Yelp: a question.
+    - Louvmuseum: a host-checked search (louvre.fr shows "louv"), never louvmuseum.com.
 
 ## Known gaps
 
