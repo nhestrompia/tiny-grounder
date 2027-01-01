@@ -340,6 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "recipes":
         return cmd_recipes(argv[1:])
+    if argv and argv[0] == "echo-test":  # spoken replies on this machine's speakers: self-triggers and talk-over
+        from ..speech.echotest import main as echo_test
+
+        return echo_test(argv[1:])
     args = build_parser().parse_args(argv)
     return run(args)
 
@@ -370,9 +374,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--listen --audio: seconds after a request starts before the next clip plays (an interrupt)")
     p.add_argument("--no-earcons", action="store_true", help="--listen: no heard-you / got-it tones")
     p.add_argument("--aec", default="auto", choices=["auto", "os", "webrtc", "none"],
-                   help="--listen --say: echo cancelling for spoken replies you can talk over (auto: WebRTC AEC3 "
-                        "when the aec extra is installed; os: macOS voice processing, planner/speech/vpio_helper; "
-                        "none: use headphones)")
+                   help="--listen --say: echo cancelling for spoken replies you can talk over (auto: the OS's "
+                        "when its helper is built, planner/speech/vpio_helper or wasapi_helper, else WebRTC AEC3 "
+                        "with the double-talk gate; none: use headphones)")
     p.add_argument("--no-model-turns", action="store_true", help="--listen: rules only for turn kinds (no E4B call)")
     return p
 

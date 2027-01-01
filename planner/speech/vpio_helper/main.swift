@@ -4,7 +4,8 @@
 //
 // stdin:  16 kHz mono s16le, the reply audio to play, in any chunk size (silence when nothing is playing is fine)
 // stdout: 16 kHz mono s16le, the microphone after Apple's voice processing (echo cancellation against what this
-//         process plays, noise suppression, AGC off), in 10 ms frames (160 samples)
+//         process plays, noise suppression, AGC off), in 10 ms frames (160 samples); other apps' audio is ducked
+//         as little as macOS allows (macOS 14+: AVAudioVoiceProcessingOtherAudioDuckingConfiguration .min)
 // stderr: one JSON line {"ev":"ready",...} when running, or {"ev":"error","msg":...}
 //
 // The reply is played through the same AVAudioEngine whose input node has voice processing on, which is what gives
@@ -29,6 +30,14 @@ do {
     fail("voice processing unavailable: \(error.localizedDescription)")
 }
 input.isVoiceProcessingAGCEnabled = false
+// other apps' audio (the user's music, a call): duck it as little as voice processing allows. The default ducks
+// everything else on the Mac hard while the voice-processing unit runs.
+var ducking = "default"
+if #available(macOS 14.0, *) {
+    input.voiceProcessingOtherAudioDuckingConfiguration =
+        AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+    ducking = "min"
+}
 
 let player = AVAudioPlayerNode()
 engine.attach(player)
@@ -70,7 +79,7 @@ do {
     fail("engine start: \(error.localizedDescription)")
 }
 player.play()
-FileHandle.standardError.write("{\"ev\":\"ready\",\"input_rate\":\(inFmt.sampleRate),\"vpio\":true}\n".data(using: .utf8)!)
+FileHandle.standardError.write("{\"ev\":\"ready\",\"input_rate\":\(inFmt.sampleRate),\"vpio\":true,\"aec\":\"system\",\"ducking\":\"\(ducking)\"}\n".data(using: .utf8)!)
 
 // playback: whatever arrives on stdin is scheduled in order
 let stdin = FileHandle.standardInput
