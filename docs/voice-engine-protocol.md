@@ -210,7 +210,9 @@ A question: `← ask{id:"a1", question:"I can't find 'alerts' here. Did you mean
   machine with the same GGUF (another app instance, a developer's server: found from the process list, checked on
   `/v1/models`) is reused and never stopped. Only when there is none, one is started from the bundle on a free
   loopback port with the verified GGUF, the voice config's arguments and the engine config's `[llama]`: for the app
-  **1 slot and ctx 8192** until the model-size measurements land (the voice configs' 3 × 32768 cost ~5.8 GB with E4B).
+  **1 slot, ctx 8192, `--cache-ram 0`, `-fa on`, q8_0 KV** (the t3/voice-model-size numbers: the default 8 GiB host
+  prompt cache is what grew a server to ~8 GB; with these E4B measured 4.9 GB RSS, almost all of it the mapped GGUF,
+  and a 326 MB physical footprint on the bundled b13368).
   A server with the same model that is there but not answering is never doubled when free memory is short
   (`setup{item:"llm", status:"failed"}`). Health-checked every 15 s, restarted at most 3 times in 10 minutes, stopped
   on shutdown. `[llama] reuse_running = false` turns the reuse off.
@@ -219,6 +221,14 @@ A question: `← ask{id:"a1", question:"I can't find 'alerts' here. Did you mean
   push-to-talk turn is always a request, however long the turn classifier takes.
 - **VM targets** (development): the relay, and with it the VM lock, is let go after 60 s idle; the next request
   reconnects first (`state{thinking, "connecting to the computer"}`), before its progress clock starts.
+- **tiny-grounder**: one MCP session for the daemon's life, opened at start; a dropped connection is reopened once
+  per request (a request that had not acted yet reruns). For `--target local` it is launched as any MCP client
+  launches it: `$TINY_GROUNDER`, else a `tiny-grounder` executable (bundle folder or PATH), else
+  `uvx tiny-grounder@0.2.0` (Windows: `uvx --from "tiny-grounder[windows]==0.2.0" tiny-grounder`), with
+  `--desktop-only --allow-actions --allow-desktop-click-at`, as the benchmarks run it. The VM targets relay to
+  tiny-grounder in the VM (`tools/vm_mcp.py --session`, under the VM lock).
+- **Shell skills** (volume, appearance, screenshots): `GROUNDER_VOICE_SHELL=local` for the local target (bash or
+  PowerShell in the user's session), the VM shell for the VM targets.
 
 ### Slow requests
 
@@ -234,7 +244,23 @@ A request for an app the target doesn't have maps to its equivalent, and `done.s
 Safari → Microsoft Edge, Notes → Notepad, TextEdit → Notepad, Finder → File Explorer (and the reverse on macOS:
 Edge → Safari, Notepad → TextEdit, Paint → Preview, ...): "Safari isn't on Windows, so I opened Microsoft Edge.".
 A known app with no equivalent (FaceTime, Messages, Shortcuts on Windows) ends the request at once: "FaceTime isn't
-on Windows." The table is `EQUIVALENTS` / `UNAVAILABLE` in `assistant/steps.py`.
+on Windows." The table is `EQUIVALENTS` / `UNAVAILABLE` in `assistant/steps.py`. On Windows a browser opens
+through the web path (an open browser window, else its desktop shortcut), never tiny-grounder's open by name. An
+open that leaves the same window in front is a failure ("not found"), not a success: an open by name for an app
+that isn't there searches ~7 s and returns the window in front with `status: "partial"`. That 7 s is inside
+tiny-grounder; names in the tables above skip it.
+
+Replay of the user's Jan 1 requests, typed, on the Windows VM (`--once`, shared E4B, wall includes ~3.5 s connect):
+
+| request | before | after |
+|---|---|---|
+| open Safari | 14.6 s, "verified" on the wrong window (an open by name for Edge) | 6 s, Edge opened, "Safari isn't on Windows, so I opened Microsoft Edge." |
+| open YouTube and search for almost a research machine | 10.1 s | 9.0 s (address-bar act 4.7 s, page load) |
+| open religious | 12.9 s, a false success on the Edge window | 11.8 s, "not found" |
+
+In the app the same three took 25–31 s and were stopped by hand: a second llama-server (ctx 33024 over 3 slots, started
+without `--reuse-llama`) next to the shared one, and the Safari open retrying through the browser shortcut before
+re-planning. Both are fixed above (one model server, the Edge path).
 
 ### The debug log
 
@@ -246,14 +272,6 @@ request with its `reason` (`too short`, `no words`, `not a request`, `background
 `busy`, `classifier error`, ...), the app's commands, state changes and events (not `level`), each request with
 its steps, the current step every 2 s while acting, timeouts and the outcome. It holds the user's words: the app
 should say so next to "Report a problem".
-- **tiny-grounder**: one MCP session for the daemon's life, opened at start; a dropped connection is reopened once
-  per request (a request that had not acted yet reruns). For `--target local` it is launched as any MCP client
-  launches it: `$TINY_GROUNDER`, else a `tiny-grounder` executable (bundle folder or PATH), else
-  `uvx tiny-grounder@0.2.0` (Windows: `uvx --from "tiny-grounder[windows]==0.2.0" tiny-grounder`), with
-  `--desktop-only --allow-actions --allow-desktop-click-at`, as the benchmarks run it. The VM targets relay to
-  tiny-grounder in the VM (`tools/vm_mcp.py --session`, under the VM lock).
-- **Shell skills** (volume, appearance, screenshots): `GROUNDER_VOICE_SHELL=local` for the local target (bash or
-  PowerShell in the user's session), the VM shell for the VM targets.
 
 ## Engine config
 

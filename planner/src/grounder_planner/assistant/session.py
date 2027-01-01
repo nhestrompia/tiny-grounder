@@ -2012,6 +2012,7 @@ class VoiceSession(SkillsSession):
             # whatever is in front): the web path's way in, an open browser window or the desktop shortcut
             title = clean_title(active_title(self._last_receipt)) or self.front_title()
             rep.path, rep.ok, rep.verified, rep.evidence = "rule", True, True, f"front window {title!r}"
+            self.mark_verified("open_app", {"app": app}, rep.evidence)  # counts for the finish rule
             return
         before = getattr(self._last_receipt, "surface", "") if self._last_receipt is not None else ""
         res = await self.skill("open_app", {"app": app, "window": None})
@@ -2028,11 +2029,18 @@ class VoiceSession(SkillsSession):
         """After an open: the front window is another one than before, or its title (or surface) names the app."""
         r = self._last_receipt
         surface = getattr(r, "surface", "") if r is not None else ""
-        if surface and surface != before:
+        if before and surface and surface != before:
             return True
         title = norm_label(f"{clean_title(active_title(r))} {self.front_title()} {surface}")
         words = [w for w in norm_label(app).split() if len(w) > 2 and w not in ("microsoft", "the", "app")]
-        return bool(words) and all(w in title for w in words)
+        if words and all(w in title for w in words):
+            return True
+        if before:
+            return False
+        # nothing was looked at before (the open ran ahead of the split): an open by name that found no app
+        # returns the window in front with status "partial", never "arrived"
+        data = getattr(r, "data", None)
+        return not (isinstance(data, dict) and data.get("status") == "partial")
 
     async def launch_browser(self) -> bool:
         """Windows: the browser is not on PATH, so open it from its desktop shortcut."""
