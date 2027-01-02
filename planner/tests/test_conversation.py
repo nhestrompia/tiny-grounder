@@ -423,3 +423,147 @@ async def test_rename_of_a_different_file_than_the_one_found_is_not_sent(tmp_pat
         r = await conv.say("Rename it November hosting expenses.")
         assert r.delivered == [] and any(b.get("reason") == "target_mismatch" for b in r.blocked)
         assert (await folder(client))["files"] == before
+
+
+# --- consequential-effect coverage for real file operations -------------------------------------------------------
+
+def test_windows_delete_and_cut_paste_effects_need_file_context():
+    from grounder_planner.conversation import _effects_with_state
+
+    labels = {"ax-finder:r3:f1": "invoice_A.pdf"}
+    click = {"op": "click", "ref": "ax-finder:r3:f1"}
+    delete = {"op": "key", "chord": "DELETE"}
+    effects = consequential_effects("act", {"actions": [click, delete]}, labels)
+    assert [(e.kind, e.label) for e in effects] == [("delete", "invoice_A.pdf")]
+    effects = consequential_effects("act", {"actions": [click, {"op": "key", "chord": "SHIFT+DELETE"}]}, labels)
+    assert [e.kind for e in effects] == ["delete"]
+    effects = consequential_effects("act", {"actions": [
+        {"op": "select_files", "names": ["invoice_A.pdf"]}, delete]}, labels)
+    assert [(e.kind, e.label) for e in effects] == [("delete", "invoice_A.pdf")]
+    # Bare Delete, Ctrl+X and Ctrl+V in a text field are ordinary edits, not file operations.
+    assert consequential_effects("act", {"actions": [delete]}, {}) == []
+    assert consequential_effects("act", {"actions": [{"op": "key", "chord": "CTRL+X"}]}, {}) == []
+    assert consequential_effects("act", {"actions": [{"op": "key", "chord": "CTRL+V"}]}, {}) == []
+
+    state: dict = {}
+    effects, state = _effects_with_state("act", {"actions": [click, {"op": "key", "chord": "CTRL+X"}]}, labels, state)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("move", "invoice_A.pdf", "cut")]
+    effects, state = _effects_with_state("act", {"actions": [{"op": "key", "chord": "CTRL+V"}]}, labels, state)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("move", "invoice_A.pdf", "paste")]
+    # A copy followed by paste keeps the original: it is not a move.
+    state = {}
+    effects, state = _effects_with_state("act", {"actions": [click, {"op": "key", "chord": "CTRL+C"}]}, labels, state)
+    assert effects == []
+    effects, state = _effects_with_state("act", {"actions": [{"op": "key", "chord": "CTRL+V"}]}, labels, state)
+    assert effects == []
+
+
+def test_mac_move_chords_are_move_effects_without_treating_cmd_x_as_cut():
+    from grounder_planner.conversation import _effects_with_state
+
+    labels = {"ax-finder:r3:f1": "invoice_A.pdf"}
+    click = {"op": "click", "ref": "ax-finder:r3:f1"}
+    assert consequential_effects("act", {"actions": [{"op": "key", "chord": "CMD+X"}]}, labels) == []
+    state = {}
+    effects, state = _effects_with_state("act", {"actions": [click, {"op": "key", "chord": "CMD+C"}]}, labels, state)
+    assert effects == []
+    for chord in ("CMD+OPTION+V", "command+alt+v", "cmd+opt+v"):
+        effects = consequential_effects("act", {"actions": [{"op": "key", "chord": chord}]}, labels, state)
+        assert [(e.kind, e.label) for e in effects] == [("move", "invoice_A.pdf")], chord
+    # Plain CMD+V after a Finder copy is a copy, not a move.
+    assert consequential_effects("act", {"actions": [{"op": "key", "chord": "CMD+V"}]}, labels, state) == []
+
+
+def test_rename_menu_key_and_inline_equivalents():
+    from grounder_planner.conversation import _effects_with_state
+
+    labels = {"win:r1:f": "old name.txt", "ax-finder:r1:f": "old name.txt", "ax-finder:r1:m": "Rename",
+              "ax-finder:r1:f2": "Delete old.txt"}
+    # Windows context-menu path, then a ref-less name in the next call.
+    state = {}
+    effects, state = _effects_with_state("act", {"actions": [
+        {"op": "context_menu", "ref": "win:r1:f", "path": ["Rename"]}]}, labels, state)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("rename", "old name.txt", "")]
+    effects, state = _effects_with_state("act", {"actions": [
+        {"op": "type", "text": "new name.txt", "replace": True, "submit": True}]}, labels, state)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("rename", "old name.txt", "new name.txt")]
+    # Mac: context menu then clicking its Rename item, then typing.
+    state = {}
+    effects, state = _effects_with_state("act", {"actions": [
+        {"op": "click", "ref": "ax-finder:r1:f"}]}, labels, state)
+    assert effects == []
+    effects, state = _effects_with_state("act", {"actions": [
+        {"op": "click", "ref": "ax-finder:r1:m"}]}, labels, state)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("rename", "old name.txt", "")]
+    effects, state = _effects_with_state("act", {"actions": [
+        {"op": "type", "text": "new name.txt", "replace": True, "submit": True}]}, labels, state)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("rename", "old name.txt", "new name.txt")]
+    # F2 in a batch after selecting the row.
+    effects = consequential_effects("act", {"actions": [
+        {"op": "click", "ref": "win:r1:f"}, {"op": "key", "chord": "F2"},
+        {"op": "type", "text": "new name.txt", "replace": True}]}, labels)
+    assert any(e.kind == "rename" and e.value == "new name.txt" for e in effects)
+    # Menu labels that merely contain the word are not commands; clicking a file named like a command is a selection.
+    assert consequential_effects("act", {"actions": [
+        {"op": "context_menu", "ref": "win:r1:f", "path": ["Rename Symbol"]}]}, labels) == []
+    assert consequential_effects("act", {"actions": [
+        {"op": "click", "ref": "ax-finder:r1:f2"}]}, labels) == []
+    assert consequential_effects("act", {"actions": [
+        {"op": "context_menu", "ref": "win:r1:f", "path": ["Move to Back"]}]}, labels) == []
+
+
+def test_move_utterance_authorizes_move_but_trash_authorizes_delete():
+    assert parse("Move invoice.pdf to Documents.").authorizes == {"move"}
+    assert parse("Move it to Trash.").authorizes == {"delete"}
+
+
+async def test_conversation_gate_holds_real_windows_and_mac_file_operations(tmp_path):
+    from grounder_planner.client import parse_receipt
+    from grounder_planner.conversation import TurnState
+
+    class Inner:
+        def __init__(self):
+            self.tools = {"act": object(), "snapshot": object()}
+            self.calls = []
+
+        def openai_tools(self):
+            return []
+
+        async def call(self, name, args):
+            self.calls.append((name, args))
+            return parse_receipt(name, json.dumps({"surface": "ax-finder", "revision": 1, "kind": name, "data": {}}))
+
+    def gate(authorized):
+        inner = Inner()
+        conv = Conversation(inner, object(), limits=Limits(max_turns=2, max_wall_seconds=10), trace=Trace(None))
+        conv.client.labels["ax-finder:r1:f"] = "invoice.pdf"
+        conv.turn = TurnState(0, "do it", parse("Find my invoice."), Constraints(), set(authorized), 0.0)
+        return conv, inner
+
+    for chord in ("DELETE", "CTRL+X", "CMD+OPTION+V"):
+        conv, inner = gate(set())
+        receipt = await conv.client.call("act", {"actions": [
+            {"op": "click", "ref": "ax-finder:r1:f"}, {"op": "key", "chord": chord}]})
+        assert not receipt.ok and receipt.error_code == "needs_confirmation", chord
+        assert inner.calls == [] and conv._confirm
+
+    conv, inner = gate({"delete"})
+    receipt = await conv.client.call("act", {"actions": [
+        {"op": "click", "ref": "ax-finder:r1:f"}, {"op": "key", "chord": "DELETE"}]})
+    assert receipt.ok and len(inner.calls) == 1
+
+    conv, inner = gate({"move"})
+    receipt = await conv.client.call("act", {"actions": [
+        {"op": "click", "ref": "ax-finder:r1:f"}, {"op": "key", "chord": "CTRL+X"}]})
+    assert receipt.ok and conv.client.effect_state["clipboard"] == "cut"
+    receipt = await conv.client.call("act", {"actions": [{"op": "key", "chord": "CTRL+V"}]})
+    assert receipt.ok and conv.delivered[-1].effects[0].kind == "move"
+
+    conv, inner = gate({"rename"})
+    conv.turn.constraints = Constraints(new_name="November hosting expenses")
+    receipt = await conv.client.call("act", {"actions": [
+        {"op": "context_menu", "ref": "ax-finder:r1:f", "path": ["Rename"]}]})
+    assert receipt.ok
+    receipt = await conv.client.call("act", {"actions": [
+        {"op": "type", "text": "Something else", "replace": True, "submit": True}]})
+    assert not receipt.ok and receipt.error_code == "name_mismatch"

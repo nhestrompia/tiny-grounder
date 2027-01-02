@@ -27,6 +27,7 @@ ORDER_PATTERNS = (
 ACTION_PATTERNS = (
     (r"\b(rename|call it|call that|name it)\b", "rename"),
     (r"\b(delete|remove|trash|throw away)\b", "delete"),
+    (r"\b(move|transfer)\b", "move"),
     (r"\b(send|email|e-mail)\b", "send"),
     (r"\b(overwrite|replace)\b", "overwrite"),
     (r"\b(write|note down|jot|put|enter|record)\b", "write"),

@@ -42,13 +42,20 @@ from .utterance import CONSEQUENTIAL, Constraints, Parsed, goal_text, merge, par
 
 READ_ONLY_TOOLS = frozenset({"snapshot", "find", "read_rows", "context", "ocr", "screenshot", "surfaces", "done", "wait_for"})
 READ_ONLY_OPS = frozenset({"read_text", "scroll", "hover", "focus", "select", "select_files", "expand"})
+RENAME_COMMAND = re.compile(r"^\s*rename(?:\s+(?:item|file|folder))?(?:\s*(?:\.\.\.|…))?\s*$", re.I)
+MOVE_COMMAND = re.compile(
+    r"^\s*move(?:\s+item)?\s+(?:here|to(?:\s+(?:folder|window))?)(?:\s*(?:\.\.\.|…))?\s*$", re.I)
 DESTRUCTIVE_LABEL = (
-    (re.compile(r"^\s*(move to (the )?trash|delete|erase|remove)\b", re.I), "delete"),
+    (re.compile(r"^\s*(move to (the )?(trash|recycle bin|wastebasket)|delete|erase|remove)\b", re.I), "delete"),
     (re.compile(r"^\s*send\b", re.I), "send"),
     (re.compile(r"^\s*(replace|overwrite)\b", re.I), "overwrite"),
+    (MOVE_COMMAND, "move"),
 )
 FILE_LABEL = re.compile(r"\.\w{1,5}$")
 TYPED_FILE_NAME = re.compile(r"^[^\n$]{1,200}\.[A-Za-z][A-Za-z0-9]{1,4}$")  # "report.pdf", not "$84.30"
+_CHORD_SYMBOLS = {"⌘": "cmd", "⌥": "option", "⇧": "shift", "⌃": "ctrl", "⌫": "backspace", "⌦": "delete"}
+_CHORD_ALIASES = {"command": "cmd", "meta": "cmd", "super": "cmd", "control": "ctrl", "ctl": "ctrl",
+                  "opt": "option", "alt": "option", "del": "delete"}
 
 
 def act_steps(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -84,47 +91,150 @@ class Effect:
     value: str = ""  # the new name, the destination ...
 
 
-def consequential_effects(name: str, args: dict[str, Any], labels: dict[str, str]) -> list[Effect]:
-    """The consequential effects a call would have, judged from its arguments and the labels its refs showed."""
+def _label_for(ref: str, labels: dict[str, str]) -> str:
+    label = labels.get(ref, "")
+    if not FILE_LABEL.search(label):
+        # Finder list rows are labelled by their size; the file name is the row's next node (axN -> axN+1)
+        m = re.match(r"(.*:ax)(\d+)$", ref)
+        neighbour = labels.get(f"{m.group(1)}{int(m.group(2)) + 1}", "") if m else ""
+        label = neighbour if FILE_LABEL.search(neighbour) else label
+    return label
+
+
+def _chord_strokes(chord: str) -> list[list[str]]:
+    text = str(chord or "").strip().casefold()
+    for symbol, token in _CHORD_SYMBOLS.items():
+        text = text.replace(symbol, f" {token} ")
+    strokes = []
+    for raw in re.split(r"\s+", text):
+        parts = [part for part in raw.replace("+", " ").split() if part]
+        if parts:
+            strokes.append([_CHORD_ALIASES.get(part, part) for part in parts])
+    return strokes
+
+
+def _effect_state(state: dict[str, Any] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"file": "", "file_ref": "", "rename": None, "clipboard": "", "clipboard_file": "",
+                           "last_op": ""}
+    if isinstance(state, dict):
+        for key in ("file", "file_ref", "clipboard", "clipboard_file", "last_op"):
+            out[key] = str(state.get(key) or "")
+        pending = state.get("rename")
+        out["rename"] = dict(pending) if isinstance(pending, dict) else None
+    return out
+
+
+def _effects_with_state(name: str, args: dict[str, Any], labels: dict[str, str],
+                        state: dict[str, Any] | None = None) -> tuple[list[Effect], dict[str, Any]]:
+    st = _effect_state(state)
     effects: list[Effect] = []
     if name != "act":
         if name in ("move_files", "delete", "trash", "send"):
             effects.append(Effect("move" if name == "move_files" else ("send" if name == "send" else "delete")))
-        return effects
-    last_file = ""  # a row click just before an inline rename names the file being renamed
+        return effects, st
+    last_file, last_ref = st["file"], st["file_ref"]
+    pending, clipboard, clipboard_file = st["rename"], st["clipboard"], st["clipboard_file"]
+    last_op = st["last_op"]
     for step in act_steps(args):
         op = str(step.get("op") or "")
+        prev_op, last_op = last_op, op
         ref = str(step.get("ref") or "")
-        label = labels.get(ref, "")
-        if not FILE_LABEL.search(label):
-            # Finder list rows are labelled by their size; the file name is the row's next node (axN -> axN+1)
-            m = re.match(r"(.*:ax)(\d+)$", ref)
-            neighbour = labels.get(f"{m.group(1)}{int(m.group(2)) + 1}", "") if m else ""
-            label = neighbour if FILE_LABEL.search(neighbour) else label
-        if FILE_LABEL.search(label):
-            last_file = label
+        label = _label_for(ref, labels)
+        is_file = bool(FILE_LABEL.search(label))
+        if is_file:  # clicking or typing on a file row selects that item for the chords that follow
+            last_file, last_ref = label, ref
+        elif op == "select_files":
+            names = [str(name) for name in (step.get("names") or []) if str(name)]
+            if names:
+                last_file, last_ref = ",".join(names), ""
         if op == "rename":
-            effects.append(Effect("rename", ref, label, str(step.get("name") or "")))
-        elif op == "type" and step.get("submit") and ref and not ref.startswith("web-") and (
-                FILE_LABEL.search(label) or last_file or TYPED_FILE_NAME.search(str(step.get("text") or ""))):
-            # an inline rename: the old name is the row's file name when known, else unknown (""); a web field that
-            # submits a search like "strconv.Atoi" is never one
-            effects.append(Effect("rename", ref, label if FILE_LABEL.search(label) else last_file,
-                                  str(step.get("text") or "")))
+            effects.append(Effect("rename", ref, label if is_file else last_file, str(step.get("name") or "")))
+            pending = None
+        elif op == "type":
+            text = str(step.get("text") or "")
+            if pending is not None and text:
+                # A name typed after Rename menu/F2/RETURN commits the pending rename, with or without a ref.
+                old_ref = str(pending.get("ref") or ref)
+                old_label = str(pending.get("label") or (label if is_file else last_file))
+                effects.append(Effect("rename", old_ref, old_label, text))
+                pending = None
+            elif step.get("submit") and ref and not ref.startswith("web-") and (
+                    is_file or last_file or TYPED_FILE_NAME.search(text)):
+                # an inline rename: the old name is the row's file name when known, else unknown (""); a web field that
+                # submits a search like "strconv.Atoi" is never one
+                effects.append(Effect("rename", ref, label if is_file else last_file, text))
+            elif ref and not is_file:
+                # typing into another app's field drops the file selection context so Ctrl+X/Delete stay ordinary edits
+                last_file, last_ref = "", ""
         elif op == "move_files":
             effects.append(Effect("move", "", ",".join(step.get("names") or []), str(step.get("destination") or "")))
-        elif op == "key":
-            chord = str(step.get("chord") or "").casefold().replace(" ", "")
-            if re.search(r"(cmd|command|⌘)\+(backspace|delete)", chord):
-                effects.append(Effect("delete", ref, label))
         elif op in ("menu", "context_menu", "select_option", "click"):
-            texts = [*(step.get("path") or []), *(step.get("values") or [])] if op != "click" else [label]
+            texts = [label] if op == "click" else [*(step.get("path") or []), *(step.get("values") or [])]
+            matched_command = False
             for text in texts:
+                value = str(text or "")
+                if RENAME_COMMAND.search(value):
+                    old_ref = ref if is_file else last_ref
+                    old_label = label if is_file else last_file
+                    effects.append(Effect("rename", old_ref, old_label, ""))
+                    pending = {"ref": old_ref, "label": old_label}
+                    matched_command = True
+                    break
+                if op == "click" and is_file:
+                    continue  # clicking a row whose file name starts with "Delete"/"Rename" is only a selection
                 for pattern, kind in DESTRUCTIVE_LABEL:
-                    if pattern.search(str(text)):
-                        effects.append(Effect(kind, ref, label, str(text)))
-    return effects
+                    if pattern.search(value):
+                        effects.append(Effect(kind, ref, label if is_file else last_file, value))
+                        matched_command = True
+                        break
+                if matched_command:
+                    break
+            if op in ("click", "select") and not is_file and not matched_command and label:
+                last_file, last_ref = "", ""
+        elif op == "key":
+            for tokens in _chord_strokes(str(step.get("chord") or "")):
+                mods, key = set(tokens[:-1]), tokens[-1]
+                if "cmd" in mods and key in ("delete", "backspace"):
+                    effects.append(Effect("delete", ref, label if is_file else last_file))
+                elif key in ("delete", "del") and mods <= {"shift"} and (is_file or last_file):
+                    # Windows Delete/Shift+Delete on a selected file; bare Delete in a text editor is an ordinary edit
+                    effects.append(Effect("delete", ref or last_ref, label if is_file else last_file))
+                elif key == "x" and mods == {"ctrl"} and (is_file or last_file):
+                    effects.append(Effect("move", ref or last_ref, label if is_file else last_file, "cut"))
+                    clipboard, clipboard_file = "cut", (label if is_file else last_file)
+                elif key == "c" and mods in ({"ctrl"}, {"cmd"}) and (is_file or last_file):
+                    clipboard, clipboard_file = "copy", (label if is_file else last_file)
+                elif key == "v" and mods == {"ctrl"}:
+                    if clipboard == "cut":
+                        effects.append(Effect("move", ref, clipboard_file or last_file, "paste"))
+                    clipboard, clipboard_file = "", ""
+                elif key == "v" and mods == {"cmd", "option"}:
+                    # Finder's Move Item Here (CMD+C then CMD+OPTION+V); CMD+X does nothing in Finder
+                    effects.append(Effect("move", ref, clipboard_file or last_file, "move here"))
+                    clipboard, clipboard_file = "", ""
+                elif key == "f2" and (is_file or last_file):
+                    old_ref, old_label = (ref, label) if is_file else (last_ref, last_file)
+                    effects.append(Effect("rename", old_ref, old_label, ""))
+                    pending = {"ref": old_ref, "label": old_label}
+                elif key == "return" and (is_file or last_file):
+                    # Finder's rename key; a rename only once a name is typed (so Return alone stays harmless),
+                    # and the Return that commits a just-typed name does not open another rename.
+                    if prev_op == "type":
+                        pending = None
+                    elif pending is None:
+                        pending = {"ref": last_ref, "label": last_file}
+                elif key in ("escape", "esc"):
+                    pending = None
+    st.update({"file": last_file, "file_ref": last_ref, "rename": pending, "clipboard": clipboard,
+               "clipboard_file": clipboard_file, "last_op": last_op})
+    return effects, st
 
+
+def consequential_effects(name: str, args: dict[str, Any], labels: dict[str, str],
+                          state: dict[str, Any] | None = None) -> list[Effect]:
+    """The consequential effects a call would have, judged from its arguments, the labels its refs showed, and
+    the selection/clipboard context left by earlier calls in the conversation."""
+    return _effects_with_state(name, args, labels, state)[0]
 
 def index_labels(receipt: Receipt, into: dict[str, str]) -> None:
     def walk(node: Any) -> None:
@@ -181,9 +291,12 @@ class Delivered:
     def describe(self) -> str:
         if self.effects:
             parts = []
-            for e in self.effects:
+            for index, e in enumerate(self.effects):
                 if e.kind == "rename":
-                    parts.append(f"renamed {e.label or 'an item'} to {e.value}")
+                    if not e.value and any(o.kind == "rename" and o.label == e.label and o.value
+                                          for o in self.effects[index + 1:]):
+                        continue  # the placeholder from opening the menu/rename key; the typed name says it
+                    parts.append(f"renamed {e.label or 'an item'}" + (f" to {e.value}" if e.value else ""))
                 elif e.kind == "move":
                     parts.append(f"moved {e.label} to {e.value}")
                 else:
@@ -264,6 +377,7 @@ class GatedClient:
         self.front: str = ""  # the surface the latest receipt reports
         self.focus_lost: str = ""  # the surface whose refs focus moved away from, until it is observed again
         self.revisions: dict[str, int] = {}
+        self.effect_state: dict[str, Any] = {}  # selected file, pending rename and file cut/copied for later calls
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
@@ -318,11 +432,12 @@ class GatedClient:
         mutating = is_mutating(name, args)
         refs = call_refs(args)
         targeted = ref_surface(refs[0]) if refs else str(args.get("surface") or "")
+        front_before = self.front
         if conv.stopped.is_set() and mutating:
             conv.trace.write("not_dispatched", reason="stopped", name=name, args=args)
             return synthetic_receipt(name, targeted, "stopped", "The user said stop; nothing further is sent.")
+        effects, next_effect_state = _effects_with_state(name, args, self.labels, self.effect_state)
         if mutating and turn is not None:
-            effects = consequential_effects(name, args, self.labels)
             unauthorized = sorted({e.kind for e in effects} - turn.authorized)
             if unauthorized:
                 turn.blocked.append({"tool": name, "args": args, "needs": unauthorized,
@@ -331,7 +446,7 @@ class GatedClient:
                 conv.trace.write("held_for_confirmation", name=name, args=args, needs=unauthorized)
                 return synthetic_receipt(name, targeted, "needs_confirmation",
                                          f"Not sent: {', '.join(unauthorized)} needs the user's confirmation.")
-            wrong = [e for e in effects if e.kind == "rename" and turn.constraints.new_name
+            wrong = [e for e in effects if e.kind == "rename" and e.value and turn.constraints.new_name
                      and not name_matches(e.value, turn.constraints.new_name, e.label)]
             if wrong:
                 turn.blocked.append({"tool": name, "args": args, "reason": "name_mismatch", "value": wrong[0].value})
@@ -374,8 +489,16 @@ class GatedClient:
             self._note(receipt, targeted=targeted)
         else:
             self._note(receipt, explicit=str(args.get("surface") or ""))
+        if mutating:
+            effects, next_effect_state = _effects_with_state(name, args, self.labels, self.effect_state)
+            if front_before and receipt.surface and receipt.surface != front_before:
+                # A different window/app is in front: its selection is not the old one; the clipboard still can be.
+                next_effect_state["file"] = ""
+                next_effect_state["file_ref"] = ""
+                next_effect_state["rename"] = None
+            if receipt.ok:
+                self.effect_state = next_effect_state
         if mutating and turn is not None:
-            effects = consequential_effects(name, args, self.labels)
             item = Delivered(turn.index, turn.attempt, name, args, receipt.ok, receipt.surface or targeted, effects, sent,
                              done_t, receipt.error_code)
             conv.delivered.append(item)
