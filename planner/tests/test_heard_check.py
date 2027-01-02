@@ -71,9 +71,9 @@ def _opens(request: str, query: str) -> list[tuple]:
 
 def test_a_domain_the_model_made_up_is_searched_by_the_said_name() -> None:
     got = _opens("go to the Louvmuseum website", "louvmuseum.com")
-    assert got[0][1].startswith("bing.com/search?q=louv+museum") and got[0][2] == ("louv",) and got[1][0] == "click"
+    assert got[0][1] == "louv museum official site" and got[0][2] == ("louv",) and got[1][0] == "click"
     got = _opens("go to the Louvre Museum website", "louvre.org")
-    assert "louvre+museum" in got[0][1] and got[0][2] == ("louvre",)
+    assert got[0][1] == "louvre museum official site" and got[0][2] == ("louvre",)
 
 
 def test_a_said_or_known_domain_opens_as_is() -> None:

@@ -184,6 +184,69 @@ def url_q(text: str) -> str:
     return quote_plus(text.strip())
 
 
+# Search engines a spoken request can name explicitly ("google X", "search bing for X"). A plain web search never
+# defaults to one engine: the browser's own default search is used when the query is safe to type as-is.
+ENGINE_DOMAINS = {"google": "google.com", "bing": "bing.com", "duckduckgo": "duckduckgo.com"}
+_QUERY_SCHEME = re.compile(r"(?i)^[a-z][a-z0-9+.-]*:")
+_QUERY_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_DOMAINISH = re.compile(r"(?i)^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#]\S*)?$")
+_NUMERIC_TOKEN = re.compile(r"(?i)^[+-]?(?:0x[0-9a-f]+|0b[01]+|0o[0-7]+|\d+(?:[.,]\d+)*(?:e[+-]?\d+)?)$")
+
+
+def raw_search_safe(query: str) -> bool:
+    """Whether ``query`` can be typed into the browser's address field as a search, never read as an address or code.
+    Checks run on the unnormalised text so control characters cannot be folded into spaces before the guard."""
+    raw = str(query or "")
+    q = raw.strip()
+    if not q or _QUERY_UNSAFE.search(raw) or _QUERY_SCHEME.match(q):
+        return False  # javascript:, data:, file:, edge:, http: ... and control characters
+    if q.startswith(("/", "\\")) or "://" in q:
+        return False
+    tokens = q.split()
+    if len(tokens) == 1:
+        core = q.strip(".,;:!?()[]{}\"'")
+        # single token: a host, path, number, or scheme-like thing can be taken as an address rather than a search
+        if any(ch in q for ch in "./\\:@") or q.casefold().startswith("www") or q.casefold() == "localhost" \
+                or _NUMERIC_TOKEN.fullmatch(core):
+            return False
+    for tok in tokens:
+        low = tok.casefold()
+        core = tok.strip(".,;:!?()[]{}\"'")
+        if low.startswith(("www.", "//")) or "://" in tok or _DOMAINISH.fullmatch(core) or _QUERY_SCHEME.match(tok) \
+                or "@" in tok or low.startswith(("/", "\\")):
+            return False  # an address, URL, email or scheme anywhere in a multi-word query
+    return True
+
+
+def default_search_address(query: str) -> str:
+    """Where a generic web search goes: the raw query (the browser's default search) when safe, else Google's search.
+    Safety is checked before whitespace normalisation so control characters never become harmless spaces."""
+    raw = str(query or "")
+    q = " ".join(raw.split())
+    return q if raw_search_safe(raw) else f"google.com/search?q={url_q(q)}"
+
+
+def search_address(query: str, engine: str = "") -> str:
+    """The address for a web search, on an explicitly named engine when given, else the browser default search."""
+    dom = ENGINE_DOMAINS.get((engine or "").casefold())
+    if dom:
+        return SEARCH_TEMPLATES[dom].format(q=url_q(query))
+    return default_search_address(query)
+
+
+def explicit_engine(text: str) -> str:
+    """The search engine a request names for a plain web search ("bing X", "search google for X"), else ""."""
+    t = " ".join(norm(text).split())
+    m = re.match(r"^(google|bing|duckduckgo)\s+(?!maps?\b|news\b|translate\b|finance\b)(?P<x>\S.*)$", t)
+    if m:
+        return m.group(1)
+    m = re.match(r"^(?:search|look up|look)\s+(?:(?:on|with|using)\s+)?(?:the\s+)?(google|bing|duckduckgo)\s+for\s+\S", t)
+    if m:
+        return m.group(1)
+    m = re.match(r"^(?:search|look up|look)\s+.+?\s+(?:on|with|using)\s+(?:the\s+)?(google|bing|duckduckgo)$", t)
+    return m.group(1) if m else ""
+
+
 # --------------------------------------------------------------------------- one-step web intents (URL templates)
 
 @dataclass
@@ -267,7 +330,7 @@ def recipe_intent(text: str) -> WebIntent | None:
     if not m:
         return None
     q = f"{m.group('x').strip()} recipe"
-    return WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(m.group("x").split()[0],))
+    return WebIntent("search", default_search_address(q), q, expect=(m.group("x").split()[0],))
 
 
 def web_intent(text: str) -> WebIntent | None:
@@ -275,7 +338,13 @@ def web_intent(text: str) -> WebIntent | None:
     t = norm(text)
     t = re.sub(r"\b(?:right now|currently|today's|at the moment|please)\b", " ", t)
     t = " ".join(t.split())
+    lead_engine = re.match(r"^(google|bing|duckduckgo)\s+(?!maps?\b|news\b|translate\b|finance\b)(?P<x>\S.*)$", t)
+    if lead_engine and _search_payload_quoted(text):
+        x = lead_engine.group("x").strip()
+        return WebIntent("search", search_address(x, lead_engine.group(1)), x, expect=(x.split()[0],))
     site_name, site = _site_in(t)
+    direct = re.match(r"^(google|bing|duckduckgo)\s+.+$", t)
+    engine = direct.group(1) if direct else ""
 
     # weather
     m = re.search(r"\b(?:weather|forecast|temperature|how (?:hot|cold|warm)|(?:going to|gonna) (?:rain|snow)|"
@@ -284,7 +353,7 @@ def web_intent(text: str) -> WebIntent | None:
     if m and not re.search(r"\b(?:app|setting|settings)\b", t):
         place = (m.group("place") or "").strip()
         q = f"weather {place}".strip()
-        return WebIntent("weather", f"bing.com/search?q={url_q(q)}", q, expect=("weather",) + ((place.split()[0],) if place else ()),
+        return WebIntent("weather", search_address(q, engine), q, expect=("weather",) + ((place.split()[0],) if place else ()),
                          answer=("temperature" if re.search(r"\b(?:temperature|how (?:hot|cold|warm)|degrees)\b", t)
                                  else "question" if re.search(r"^(?:what|how|is|will|does|tell|should)\b", t) else ""))
 
@@ -295,7 +364,7 @@ def web_intent(text: str) -> WebIntent | None:
         pct, amount = spoken_number(m.group("p") or m.group("p2")), spoken_number(m.group("a") or m.group("a2"))
         if pct is not None and amount is not None:
             q = f"{pct:g}% of {amount:g}"
-            return WebIntent("convert", f"bing.com/search?q={url_q(q)}", q, answer="amount")
+            return WebIntent("convert", search_address(q, engine), q, answer="amount")
 
     # v8: "how to cook X" is X's recipe, not its encyclopedia article
     cook = recipe_intent(t)
@@ -309,7 +378,7 @@ def web_intent(text: str) -> WebIntent | None:
         amount = m.group(1) or "1"
         a, b = CURRENCIES[m.group("a")], CURRENCIES[m.group("b")]
         q = f"{amount} {a} to {b}"
-        return WebIntent("convert", f"bing.com/search?q={url_q(q)}", q, expect=(a, b) if False else (), answer="amount")
+        return WebIntent("convert", search_address(q, engine), q, expect=(a, b) if False else (), answer="amount")
 
     # translation
     lang = "|".join(LANGUAGES)
@@ -436,11 +505,14 @@ def web_intent(text: str) -> WebIntent | None:
         x = _strip_verbs(m.group("x")) or m.group("x")
         return WebIntent("search", SEARCH_TEMPLATES[dom].format(q=url_q(x)), f"{x} {m.group('s')}",
                          site=m.group("s"), site_query=x, expect=(x.split()[0],))
-    m = re.search(r"^(?:google|bing)\s+(?P<x>.+)$", t) or re.search(r"^(?:search the web|search online|web search)\s+for\s+(?P<x>.+)$", t)
+    m = re.search(r"^(?P<eng>google|bing|duckduckgo)\s+(?P<x>.+)$", t)
     if m:
-        eng = "google.com" if t.startswith("google") else "bing.com"
-        return WebIntent("search", SEARCH_TEMPLATES[eng].format(q=url_q(m.group("x"))), m.group("x"),
-                         expect=(m.group("x").split()[0],))
+        x = m.group("x").strip()
+        return WebIntent("search", search_address(x, m.group("eng")), x, expect=(x.split()[0],))
+    m = re.search(r"^(?:search the web|search online|web search)\s+for\s+(?P<x>.+)$", t)
+    if m:
+        x = m.group("x").strip()
+        return WebIntent("search", default_search_address(x), x, expect=(x.split()[0],))
 
     # open a site: "go to reddit", "open youtube.com", "take me to the bbc"
     m = re.search(r"^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\s+(?P<s>.+?)(?:\s+(?:website|site|page|homepage|dot com))?$", t)
@@ -569,7 +641,8 @@ def site_intent(site: NamedSite, base: WebIntent | None = None) -> WebIntent:
         words = named or words  # "louvre museum": the host shows "louvre", rarely "museum"
         site = NamedSite(spoken, "", site.query, site.how)
         query = f"{site.spoken} {q}".strip() if q else site.spoken
-        return WebIntent("search", f"bing.com/search?q={url_q(query + ' official site' if not q else query)}", query,
+        search = query + " official site" if not q else query
+        return WebIntent("search", default_search_address(search), query,
                          site="", site_query=q, expect=(), answer=answer, play=False, site_host=tuple(words), first=True)
     # v8: "the docs for X" on a reference site is X's own page: the site's search for X, then its first result
     page = re.match(r"(?i)^(?:the\s+)?(?:docs?|documentation|reference|reference page|page|article|entry)\s+(?:for|on|about|of)\s+(?P<x>.+)$", q or "")
@@ -672,10 +745,77 @@ SPLIT = re.compile(r"\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+then\s+|\s+then\
                    "|".join(CLAUSE_VERBS) + r")\b)", re.I)
 
 
+def _outside_quotes(text: str) -> str:
+    """Same-length copy with quoted regions masked, so separators inside literals never split a clause."""
+    from .cleanup import mask_quoted
+
+    return mask_quoted(text)
+
+
+_NAV_CONTINUATION = re.compile(
+    r"^(?:click|press|tap|select)\s+(?:on\s+)?(?:the\s+)?(?:next(?:\s+page)?|previous(?:\s+page)?|prev(?:\s+page)?|"
+    r"back|first(?:\s+result)?|last|result(?:\s+one)?|more|show\s+more|see\s+more)\b")
+_SEARCH_HEAD_TEXT = (r"(?:search(?:\s+(?:the\s+)?(?:web|internet|online))?(?:\s+for)?|"
+                     r"look\s+up|look\s+for|google|bing|duckduckgo)")
+_SEARCH_HEAD = re.compile(rf"^{_SEARCH_HEAD_TEXT}\b", re.I)
+
+
+def _search_payload_quoted(c: str) -> bool:
+    """True when the whole payload after an explicit search verb is one quoted literal."""
+    from .cleanup import quoted_spans
+
+    spans = quoted_spans(c)
+    if not spans:
+        return False
+    m = re.match(rf"^(?:please\s+)?{_SEARCH_HEAD_TEXT}\s+", c, re.I)
+    if not m:
+        return False
+    start, end = m.end(), len(c.rstrip())
+    return any(a == start and b >= end for a, b in spans)
+
+
+def _local_file_search(c: str, t: str) -> bool:
+    """An explicit local-file search intent: leave it for the file rules (never quoted search text)."""
+    if _search_payload_quoted(c):
+        return False
+    return bool(
+        re.match(rf"^(?:find|locate|look for|search for|where is|where's|wheres)\s+(?:the\s+|my\s+)?"
+                 rf"{FILE_NOUN}\s+(?:called|named)\s+\S.*$", t)
+        or re.match(rf"^(?:find|locate|look for|where is|where's|wheres)\s+(?:the\s+|my\s+)?"
+                    rf"[\w '&.-]+\s+{FILE_NOUN}$", t)
+        or re.match(rf"^(?:search for|search)\s+(?:the|my)\s+[\w '&.-]+\s+{FILE_NOUN}$", t))
+
+
+def _web_search_clause(text: str) -> bool:
+    t = norm(text)
+    return bool(_SEARCH_HEAD.match(t)) and not _local_file_search(text, t)
+
+
 def split_clauses(text: str) -> list[str]:
-    """Split on and/then/commas, but only where the next words start a new clause with a verb
-    ("add milk and eggs" stays one clause; "open notes and add milk" is two)."""
-    parts = [p.strip(" ,.") for p in SPLIT.split(text.strip()) if p and p.strip(" ,.")]
+    """Split on and/then/commas outside quotes, only where the next words start a new clause with a verb
+    ("add milk and eggs" stays one clause; "open notes and add milk" is two). After an explicit web-search head
+    (including engine verbs), only explicit spoken sequencing (then/and then, even with punctuation) or a known
+    navigation continuation (``click next``) ends the search query; ASR commas/semicolons and plain ``and`` never
+    authorize a mutating step."""
+    s = text.strip()
+    masked = _outside_quotes(s)
+    parts: list[str] = []
+    start = 0
+    for m in SPLIT.finditer(masked):
+        piece = s[start:m.start()].strip(" ,.")
+        if not piece:
+            start = m.end()
+            continue
+        sep = s[m.start():m.end()]
+        explicit_sequence = bool(re.search(r"\bthen\b", sep, re.I))
+        if _web_search_clause(piece) and not explicit_sequence \
+                and not _NAV_CONTINUATION.match(norm(s[m.end():])):
+            continue  # punctuation/plain conjunction inside a search query never starts a mutating step
+        parts.append(piece)
+        start = m.end()
+    tail = s[start:].strip(" ,.")
+    if tail:
+        parts.append(tail)
     return parts
 
 
@@ -761,9 +901,43 @@ def setting_clause(c: str, t: str, platform: str) -> list[Step] | None:
     return [Step("setting", args, c)]
 
 
+_APPLE_MAPS_SEARCH = re.compile(
+    r"^(?:open|show(?: me)?|pull up|bring up|find|look up|search(?: for)?|locate|where is|where's)\s+(?P<p>.+?)\s+"
+    r"(?:in|on|with|using)\s+(?:the\s+)?(?:apple\s+)?maps(?:\s+app)?$")
+_RAW_SEARCH_HEAD = re.compile(
+    rf"^(?:please\s+)?{_SEARCH_HEAD_TEXT}\s+", re.I)
+
+
+def _raw_search_payload(c: str) -> str:
+    """The original payload with punctuation intact (URLs, JS, +/&, apostrophes), not norm-folded words."""
+    s = (c or "").strip()
+    m = _RAW_SEARCH_HEAD.match(s)
+    return s[m.end():].strip() if m else ""
+
+
+def _explicit_search_query(c: str, t: str, platform: str = "macos") -> str | None:
+    """The literal payload of an explicit web search, before settings/files/other clause rules see its words."""
+    if not _SEARCH_HEAD.match(t):
+        return None
+    for pat in (r"^search(?:\s+(?:the\s+)?(?:web|internet|online))?(?:\s+for)?\s+(?P<x>.+)$",
+                r"^look\s+up\s+(?P<x>.+)$", r"^look\s+for\s+(?P<x>.+)$",
+                r"^(?:google|bing|duckduckgo)\s+(?!maps?\b|news\b|translate\b|finance\b)(?P<x>\S.*)$"):
+        m = re.match(pat, t)
+        if m and not _local_file_search(c, t):
+            if platform != "windows" and not _search_payload_quoted(c) and _APPLE_MAPS_SEARCH.match(t):
+                return None  # explicit Apple Maps search keeps its Maps step
+            raw = _raw_search_payload(c)
+            return raw if raw else _orig(c, m.group("x"))
+    return None
+
+
 def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | None:
     c = clause.strip()
     t = norm(c)
+
+    query = _explicit_search_query(c, t, platform)
+    if query is not None:
+        return [Step("search", {"query": query}, c)]
 
     # appearance: "switch to dark mode", "use light mode"
     m = re.match(r"^(?:switch|change|set)\s+(?:to|it to)\s+(?P<x>dark|light)\s+(?:mode|theme|appearance)$", t) \
@@ -1201,18 +1375,28 @@ def zoom_request(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _leading_engine(text: str) -> bool:
+    """An explicit leading search-engine verb: honor that engine, never a site/price rewrite of its query."""
+    return bool(re.match(r"^(?:google|bing|duckduckgo)\s+(?!maps?\b|news\b|translate\b|finance\b)\S", norm(text)))
+
+
 def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
     """(steps, path) for a request, or None when the grammar does not cover it. ``path`` is "url" for a one-step web
     intent, "grammar" for clause steps. ``platform`` is "macos" or "windows" (the desktop the agent acts on)."""
     zoom = zoom_request(text)
     if zoom is not None:
         return [Step("zoom", zoom, source="zoom")], "grammar"
-    clauses = split_clauses(text)
-    if len(clauses) == 1:
-        wi = site_override(clauses[0], web_intent(clauses[0]))
+    from .cleanup import _protected_search_payload
+
+    clauses = [text] if _protected_search_payload(text) else split_clauses(text)
+    first_engine = bool(clauses and _leading_engine(clauses[0]))
+    first_whole_quoted = bool(clauses and _search_payload_quoted(clauses[0]))
+    quoted_only = first_whole_quoted and not first_engine
+    if len(clauses) == 1 and not quoted_only:
+        wi = web_intent(clauses[0]) if first_engine else site_override(clauses[0], web_intent(clauses[0]))
         if wi is not None:
             return wi.steps(strict), "url"
-    site = named_site(text)
+    site = None if quoted_only or first_engine else named_site(text)
     if site is not None and site.domain and len(clauses) > 1 and len(clauses) == 2 \
             and re.match(r"^(?:and\s+)?(?:play|put on|listen to|watch|stream)\b", norm(clauses[1])):
         # "open spotify and play some jazz": the player site's own search, then its first item
@@ -1227,7 +1411,10 @@ def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step]
             return site_intent(NamedSite(site.spoken, site.domain, q)).steps(strict), "url"
     steps: list[Step] = []
     for i, clause in enumerate(clauses):
-        wi = web_intent(clause) if i == 0 or steps and steps[-1].type == "open" and steps[-1].args.get("app") in BROWSERS else None
+        whole_quoted = _search_payload_quoted(clause) and not _leading_engine(clause)
+        wi = None if whole_quoted else (
+            web_intent(clause) if i == 0 or steps and steps[-1].type == "open"
+            and steps[-1].args.get("app") in BROWSERS else None)
         if wi is not None:
             steps += wi.steps(strict)
             continue
@@ -1252,4 +1439,4 @@ def _fold(steps: list[Step]) -> list[Step]:
     return out
 
 
-__all__ = ["known_domain", "said_domain", "split_generic", "NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]
+__all__ = ["known_domain", "said_domain", "split_generic", "NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name", "default_search_address", "search_address", "explicit_engine", "raw_search_safe"]

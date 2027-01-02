@@ -33,6 +33,10 @@ SLOT_ARGS = ("text", "query", "place", "target", "item", "new_name", "option", "
              "tab", "path", "find")
 SECURE = re.compile(r"(?i)password|passcode|pin|secret|token|credit card|card number|cvv|ssn")
 CANDIDATE_MIN = 3
+WEB_OPEN_ARGS = frozenset(("url", "address", "query", "site", "site_query", "expect", "intent", "strict",
+                           "site_host", "site_search", "first", "play"))
+SLOT = re.compile(r"\{\w+\}")
+ENGINE_HOSTS = ("bing.com", "google.com", "duckduckgo.com", "yahoo.com", "search.yahoo.com")
 
 
 def norm(text: str) -> str:
@@ -41,6 +45,50 @@ def norm(text: str) -> str:
 
 def entry_id(kind: str, key: str) -> str:
     return hashlib.sha1(f"{kind}:{key}".encode()).hexdigest()[:10]
+
+
+def _has_slot(value: Any) -> bool:
+    if isinstance(value, str):
+        return SLOT.search(value) is not None
+    if isinstance(value, (list, tuple)):
+        return any(_has_slot(v) for v in value)
+    if isinstance(value, dict):
+        return any(_has_slot(v) for v in value.values())
+    return False
+
+
+def _is_web_open(step: dict[str, Any]) -> bool:
+    args = step.get("args")
+    return step.get("type") == "open" and isinstance(args, dict) and (
+        "app" not in args or any(k in args for k in WEB_OPEN_ARGS))
+
+
+def _search_host(value: Any) -> str:
+    a = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(value or "").casefold()).removeprefix("www.")
+    host = a.split("/")[0].split("?")[0]
+    return next((h for h in ENGINE_HOSTS if host == h or host.endswith("." + h)), "")
+
+
+def _recipe_ok(pattern: str, steps: list[dict[str, Any]]) -> bool:
+    """A request recipe is only reusable when its stored steps are the request's slots, not one request's resolution.
+    A web navigation/search bakes in a site, URL and page words from the request that was learned: never replay it
+    for other words (and never let a stored engine URL keep an old default engine alive)."""
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("args"), dict):
+            return False
+        if not _is_web_open(step):
+            continue
+        if _has_slot(step["args"]):
+            return False
+        args = step["args"]
+        host = _search_host(args.get("address") or args.get("url"))
+        if host:
+            engine = re.escape(host.split(".")[0])
+            explicit = rf"(?:^{engine}\b|^(?:search|look(?: up)?)\s+(?:(?:on|with|using)\s+)?(?:the\s+)?{engine}\s+for\b|" \
+                       rf"\s+(?:on|with|using)\s+(?:the\s+)?{engine}$)"
+            if not re.search(explicit, pattern):
+                return False
+    return True
 
 
 def request_pattern(request: str, steps: list[Step]) -> tuple[str, list[dict[str, Any]]] | None:
@@ -66,6 +114,8 @@ def request_pattern(request: str, steps: list[Step]) -> tuple[str, list[dict[str
             elif not isinstance(value, str) or key not in TEXT_ARGS:
                 args[key] = value
         templated.append({"type": step.type, "args": args})
+    if not _recipe_ok(pattern, templated):
+        return None
     return pattern, templated
 
 
@@ -90,8 +140,11 @@ class RecipeStore:
             for line in self.path.read_text(encoding="utf-8").splitlines():
                 try:
                     e = json.loads(line)
+                    if e.get("kind") == "request" and (
+                            not isinstance(e.get("steps"), list) or not _recipe_ok(str(e.get("key") or ""), e["steps"])):
+                        continue  # a recipe from an older build (a baked-in search URL or query): never reuse it
                     self.entries[e["id"]] = e
-                except (json.JSONDecodeError, KeyError):
+                except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
                     continue
         except OSError:
             pass
@@ -173,6 +226,8 @@ class RecipeStore:
     def lookup_request(self, request: str) -> tuple[dict[str, Any], list[Step]] | None:
         for e in self.all():
             if e["kind"] != "request":
+                continue
+            if not isinstance(e.get("steps"), list) or not _recipe_ok(str(e.get("key") or ""), e["steps"]):
                 continue
             slots = match_pattern(e["key"], request)
             if slots is None:

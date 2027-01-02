@@ -91,8 +91,8 @@ def test_unknown_request_falls_to_the_model() -> None:
 # ------------------------------------------------------------------ URL intents
 
 @pytest.mark.parametrize("text,kind,address_part", [
-    ("what's the weather in Lisbon", "weather", "weather+lisbon"),
-    ("convert 50 euros to dollars", "convert", "50+EUR+to+USD"),
+    ("what's the weather in Lisbon", "weather", "weather lisbon"),
+    ("convert 50 euros to dollars", "convert", "50 EUR to USD"),
     ("translate thank you to German", "translate", "tl=de"),
     ("define ubiquitous", "define", "dictionary/ubiquitous"),
     ("directions to the train station", "directions", "maps/dir"),
@@ -1020,8 +1020,8 @@ def test_split_web_open_uses_the_url_templates() -> None:
     steps = sp.to_steps([{"type": "open", "args": {"intent": "weather", "query": "oslo"}}, {"type": "read", "args": {}}],
                         "is it cold in oslo", "windows")
     assert [s.type for s in steps] == ["open", "read"]
-    assert steps[0].args["url"].startswith("bing.com/search?q=weather") and steps[0].args["intent"] == "weather"
-    assert "oslo" in steps[0].args["url"] and steps[0].args["strict"] is False
+    assert steps[0].args["url"] == "weather oslo" and steps[0].args["intent"] == "weather"
+    assert "bing.com" not in steps[0].args["url"] and steps[0].args["strict"] is False
     play = sp.to_steps([{"type": "open", "args": {"intent": "music", "query": "lofi beats"}},
                         {"type": "click", "args": {"target": "first result"}}], "put lofi beats on", "macos")
     assert [s.type for s in play] == ["open", "click"] and play[1].args["first_result"] is True  # one click, not two
@@ -1031,7 +1031,7 @@ def test_split_web_open_uses_the_url_templates() -> None:
                      "how is good night said in italian", "windows")
     assert "tl=it" in tr[0].args["url"] and "good+night" in tr[0].args["url"]
     odd = sp.to_steps([{"type": "open", "args": {"intent": "price", "query": "a used bicycle"}}], "price of a used bicycle", "macos")
-    assert odd[0].args["url"] == "bing.com/search?q=used+bicycle+price"  # no template takes it: a web search for its price (v8)
+    assert odd[0].args["url"] == "used bicycle price"  # no template takes it: a default web search for its price (v8)
     strict = sp.to_steps([{"type": "open", "args": {"intent": "define", "query": "ephemeral"}}], "what's ephemeral", "macos", strict=True)
     assert strict[0].args["strict"] is True and strict[0].args["intent"] == "define"
 

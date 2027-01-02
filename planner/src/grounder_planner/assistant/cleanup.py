@@ -35,6 +35,102 @@ VERB = re.compile(r"^(open|launch|start|play|search|go|turn|set|show|find|look|c
                   r"write|read|tell|what|how|switch|change|put|take|move|copy|rename|delete|save|find)\b", re.I)
 
 
+def quoted_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of quoted literals, including their quote marks (straight, curly, and unclosed quotes to the end)."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    closing = ""
+    for i, ch in enumerate(text):
+        if closing:
+            if ch == closing:
+                spans.append((start, i + 1))
+                closing = ""
+            continue
+        if ch in ('"', "“"):
+            start, closing = i, ("”" if ch == "“" else '"')
+        elif ch == "‘":
+            start, closing = i, "’"
+        elif ch == "'":
+            prev = text[i - 1] if i else ""
+            nxt = text[i + 1] if i + 1 < len(text) else ""
+            if not (prev.isalnum() and nxt.isalnum()):  # an apostrophe inside a word is not a quote
+                start, closing = i, "'"
+    if closing and start < len(text):
+        spans.append((start, len(text)))
+    return spans
+
+
+def mask_quoted(text: str) -> str:
+    """Same-length copy with quoted literals masked, so separators/markers inside quotes are never syntax."""
+    chars = list(text)
+    for a, b in quoted_spans(text):
+        for i in range(a, b):
+            if chars[i] not in "\r\n":
+                chars[i] = "x"
+    return "".join(chars)
+
+
+def protect_quoted(text: str) -> tuple[str, dict[str, str]]:
+    """Replace each quoted literal with a private-use placeholder before cleanup rules run."""
+    spans = quoted_spans(text)
+    if not spans:
+        return text, {}
+    out: list[str] = []
+    saved: dict[str, str] = {}
+    last = 0
+    for n, (a, b) in enumerate(spans):
+        token = chr(0xE000 + n)
+        saved[token] = text[a:b]
+        out.append(text[last:a])
+        out.append(token)
+        last = b
+    out.append(text[last:])
+    return "".join(out), saved
+
+
+def restore_quoted(text: str, saved: dict[str, str]) -> str:
+    for token, value in saved.items():
+        text = text.replace(token, value)
+    return text
+
+
+_SEARCH_HEAD = re.compile(
+    r"^(?:search(?:\s+(?:the\s+)?(?:web|internet|online))?(?:\s+for)?|look\s+up|look\s+for|find|google|bing|"
+    r"duckduckgo)\b[\s,:-]*", re.I)
+_CORRECTION_START = re.compile(
+    r"^(?:no+|nope|nah|actually|sorry|wait|i\s+(?:mean|meant|said)|scratch\s+that|or\s+rather|rather)\b", re.I)
+
+
+def _protected_search_payload(s: str) -> bool:
+    """'search for actually ...' starts its query with a marker word: keep the payload, never treat it as correction."""
+    m = _SEARCH_HEAD.match(s)
+    if not m:
+        return False
+    return bool(_CORRECTION_START.match(s[m.end():]))
+
+
+_LEADING_WORDS = frozenset({"please", "um", "uh", "uhh", "erm", "er", "ok", "okay", "so", "well", "hey", "no", "nope",
+                            "nah", "actually", "instead", "sorry", "correction", "oops", "wait"})
+_SEARCH_FIRST = frozenset({"search", "searches", "google", "bing", "duckduckgo", "lookup", "find"})
+
+
+def protected_utterance(text: str) -> bool:
+    """A literal search or quoted payload: never let an embedded marker turn it into a mutating command."""
+    s = text or ""
+    if quoted_spans(s):
+        return True
+    tokens = re.sub(r"[^a-z0-9\s]+", " ", s.replace("\u2019", "'").lower()).split()
+    i = 0
+    while i < len(tokens) and tokens[i] in _LEADING_WORDS:
+        i += 1
+    rest = tokens[i:]
+    if not rest:
+        return False
+    if rest[0] in _SEARCH_FIRST:
+        return True
+    return tuple(rest[:2]) in (("look", "up"), ("look", "for"))
+
+
 def _apply_correction(before: str, after: str) -> str:
     """The correction replaces the matching tail of ``before``: a whole clause when it starts with a verb,
     otherwise the last word group of the same length (``open Safari, actually Notes`` -> ``open Notes``)."""
@@ -59,10 +155,13 @@ def _apply_correction(before: str, after: str) -> str:
 def clean(text: str) -> str:
     """The request a planner should act on."""
     s = " ".join((text or "").split())
+    s, quoted = protect_quoted(s)
     s = FILLERS.sub("", s)
     s = LIKE.sub("", s)
     s = STUTTER.sub(lambda m: m.group(0) if NUMBER_WORD.match(m.group(1)) else m.group(1), s)  # "open open notes"
     for _ in range(3):  # several corrections in a row
+        if _protected_search_payload(s):
+            break  # immediate search payload named with "actually"/"no": search text, not a correction
         m = CORRECTION.match(s) or NO_CORRECTION.match(s)
         if not m:
             break
@@ -72,4 +171,4 @@ def clean(text: str) -> str:
     s = re.sub(r"\s+([,.?!])", r"\1", s).strip(" ,")
     if s[:1].isupper() and not s[:2].isupper() and VERB.match(s):
         s = s[:1].lower() + s[1:]  # "Open notes" -> "open notes"; names keep their case
-    return s
+    return restore_quoted(s, quoted)

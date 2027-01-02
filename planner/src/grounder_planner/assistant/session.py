@@ -36,8 +36,9 @@ from ..skills.intents import Facts, goal_intents, unmet
 from ..skills.registry import response_format
 from ..skills_session import SkillsSession
 from ..state import CompactState, goal_core
-from .cleanup import clean
-from .steps import BROWSERS, SETTINGS, STEP_TYPES, USER_FOLDERS, Step, compile_request
+from .cleanup import clean, protected_utterance
+from .steps import (BROWSERS, SETTINGS, STEP_TYPES, USER_FOLDERS, Step, compile_request, default_search_address,
+                    raw_search_safe, same_site)
 
 PICK_CANDIDATES = 48  # a whole settings sidebar (about 35 rows) fits
 
@@ -432,15 +433,81 @@ def is_address(value: str) -> bool:
     return bool(v) and " " not in v and ("." in host_of(v) or v.startswith(("about:", "edge:", "file:")))
 
 
+SEARCH_QUERY_PARAMS = ("q", "query", "p", "search", "search_query", "s", "term", "terms", "keyword", "keywords")
+
+
+def decoded_search_query(address: str) -> str:
+    """The non-empty search query in a landed results URL ("" when absent or ambiguous): reliable for generic web
+    results because it is what the browser/provider actually searched for, not what a title happens to say."""
+    raw = str(address or "").strip()
+    if not raw or not (is_address(raw) or "://" in raw):
+        return ""
+    from urllib.parse import parse_qs, urlparse
+
+    try:
+        parsed = urlparse(raw if "://" in raw else "https://" + raw)
+        params = parse_qs(parsed.query, keep_blank_values=False)
+    except ValueError:
+        return ""
+    found = []
+    for key in SEARCH_QUERY_PARAMS:
+        for value in params.get(key) or []:
+            value = " ".join(str(value).split())
+            if value and value not in found:
+                found.append(value)
+    return found[0] if len(found) == 1 else ""
+
+
+def _normalize_query(text: str) -> str:
+    """Query comparison keeps meaningful symbols (+ # & % ...): case and whitespace are the only normalisation."""
+    return " ".join(str(text or "").casefold().split())
+
+
+def _has_word(word: str, text: str) -> bool:
+    edge = r"[\w+#&%]"
+    return bool(word) and re.search(rf"(?<!{edge}){re.escape(word)}(?!{edge})", text) is not None
+
+
+def _expected_search_query(addr_arg: str, args: dict[str, Any]) -> str:
+    if addr_arg and not is_address(addr_arg):
+        return " ".join(addr_arg.split())
+    decoded = decoded_search_query(addr_arg)
+    if decoded:
+        return decoded
+    return str(args.get("site_query") or args.get("query") or "").strip()
+
+
+def search_navigation_text(args: dict[str, Any], strict: bool = False) -> str:
+    """What to type into the browser's address field for a web open: a real address/URL or a safe raw search query.
+    In strict mode a plain query goes to the browser's default search, but an explicit search engine's results address
+    and any unsafe query keep their encoded address; in normal mode an unsafe raw query is never typed as an address."""
+    address = str(args.get("address") or "")
+    query = str(args.get("query") or "")
+    if strict:
+        if address and is_search_results(address):
+            return address
+        if query and raw_search_safe(query):
+            return query
+        if address:
+            return address if is_address(address) or raw_search_safe(address) else default_search_address(address)
+        return default_search_address(query) if query else ""
+    if address and not is_address(address) and not raw_search_safe(address):
+        return default_search_address(address)
+    if address:
+        return address
+    return query if query and raw_search_safe(query) else (default_search_address(query) if query else "")
+
+
 def landing_problem(title: str, text: str, address: str, args: dict[str, Any], followed: bool = False) -> str:
     """Why a landed web page does not show what was asked ("" = it does). The page must be on the asked site, read
     from its address (never the window title: Edge's often names no site): a search engine's results page is never
     another site, and an address that could not be read is ADDRESS_UNKNOWN (an unverified landing, never a verified
-    one). The query's content words (the site's own name never counts) must show in the title or the page's own
-    text; a chart must show a price. ``followed``: a result link was followed from the results page, so one content
-    word is enough."""
+    one). A raw search query in ``address`` is not a site: its results are checked by the query's words only. The
+    query's content words (the site's own name never counts) must show in the title or the page's own text; a chart
+    must show a price. ``followed``: a result link was followed from the results page, so one content word is enough."""
     t, text, where = title.casefold(), (text or "").casefold(), (address or "").casefold()
-    site = site_stem(args.get("address") or "")
+    addr_arg = str(args.get("address") or "")
+    site = site_stem(addr_arg) if is_address(addr_arg) else ""
     site_words = set(query_words(str(args.get("site") or ""))) | ({site} if site else set())
     words = [w for w in query_words(args.get("site_query") or args.get("query") or "")
              if w not in INTENT_WORDS and w not in site_words and site_stem(w) not in site_words]
@@ -460,10 +527,32 @@ def landing_problem(title: str, text: str, address: str, args: dict[str, Any], f
             return f"a search results page ({host}) is not {site!r}"
         if site not in host.replace("-", ""):
             return f"the page is not on {site!r} (address {where[:80]!r})"
-    if not words:
-        return "" if (site or title_shows_query(title, args)) else f"the page title {title!r} does not show the query"
     if site and "special:search" in str(args.get("address") or "").casefold() and re.search(r"/wiki/(?!special:)", where):
         return ""  # the site's own search went straight to the article it chose ("capital of x" -> the city's page)
+    engine_names = ("", "google", "bing", "duckduckgo", "yahoo")
+    if args.get("intent") == "search" and str(args.get("site") or "").casefold() in engine_names:
+        # a generic web query: the landed URL's own query parameter is authoritative when it is readable (a wrong
+        # shared-word result is rejected even when its title names half the query). Comparison keeps meaningful symbols
+        # (+ # & ...): C, C++ and C# are different queries. Without a readable parameter (a custom provider), require
+        # every query term to match as a whole token with the same symbol boundaries; short/symbolic queries are never
+        # skipped.
+        expected = _expected_search_query(addr_arg, args)
+        expected_norm = _normalize_query(expected)
+        expected_tokens = expected_norm.split() or list(words)
+        landed_query = decoded_search_query(where)
+        if expected_norm and landed_query:
+            if _normalize_query(landed_query) != expected_norm:
+                return f"the search query was {landed_query!r}, not {expected!r}"
+            return ""
+        if not expected_tokens:
+            return "" if title_shows_query(title, args) else f"the page title {title!r} does not show the query"
+        full_title = all(_has_word(w, t) for w in expected_tokens)
+        full_text = bool(text) and all(_has_word(w, text) for w in expected_tokens)
+        if not (full_title or full_text):
+            return f"the page does not show the full query {expected_tokens} (title {title!r})"
+        return ""
+    if not words:
+        return "" if (site or title_shows_query(title, args)) else f"the page title {title!r} does not show the query"
     shown = [w for w in words if w in t or re.search(rf"(?<![\w]){re.escape(w)}", text)]
     in_title = [w for w in words if w in t]
     enough = shown if followed else (len(in_title) >= max(1, (len(words) + 1) // 2) or len(shown) == len(words))
@@ -1195,6 +1284,7 @@ class VoiceSession(SkillsSession):
         self.plan_source = ""  # rules | e4b | rules-fallback | memory
         self.replans = 0
         self.nav_landed = ""  # a web navigation step landed on a page whose title shows the query's words
+        self.nav_settled = True  # the last navigate settled on a new page (False: still the old page)
         self.verified_surface = ""  # v6 safety: the surface this request opened or acted on by a ref (keyless keys go there)
         self.refused_landing = False  # v6: a landing was refused (a verified click can still land on the wrong page)
         self.title_lag = False  # v6: the followed page's title named only its site (a video page that fills it in later)
@@ -2078,7 +2168,7 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_step", **asdict(rep))
         return rep
 
-    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent", "last_open_args", "last_search_web")
+    SPEC_ATTRS = ("nav_landed", "nav_settled", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent", "last_open_args", "last_search_web")
 
     def spec_state(self) -> dict[str, Any]:
         """What a step records as evidence (the finish rule's facts, landings, answers): kept before a step runs
@@ -2445,6 +2535,7 @@ class VoiceSession(SkillsSession):
         ``expect``). The address is then read from the address field. The new title."""
         before = self.front_title()
         self.last_address = ""
+        self.nav_settled = False
         needle = wait_needle(before)
         wait = [{"op": "wait", "text": needle, "gone": True, "timeout_ms": WAIT_MS}] if needle else []
         addr = self.address_bar_ref() or await self.find_address_ref()
@@ -2510,6 +2601,7 @@ class VoiceSession(SkillsSession):
         shown = address_value(self._last_receipt)
         self.last_address = self.last_address or (shown if is_address(shown) else "")
         self.landed_receipt = self._last_receipt  # the landed page's walk: a read right after reads it (do_read)
+        self.nav_settled = title_settled(title, before, typed) or bool(accept is not None and accept(title))
         return title
 
     async def type_address(self, addr: str, text: str, wait: list[dict[str, Any]] | None = None) -> Receipt | None:
@@ -2548,12 +2640,13 @@ class VoiceSession(SkillsSession):
                                     "url": "bing.com/maps?q=" + step.args["address"].split("/search/", 1)[1]},
                         source=step.source)
         landing = step.args.get("intent") in self.NAV_INTENTS
+        self.nav_settled = True
         if not strict:
-            title = await self.navigate(step.args["address"], expect, address=landing)
+            title = await self.navigate(search_navigation_text(step.args), expect, address=landing)
             rep.path = "url"
         else:
             # strict: the browser's default search, then the named site's own result link and search box
-            title = await self.navigate(step.args.get("query") or step.args["address"], expect)
+            title = await self.navigate(search_navigation_text(step.args, strict=True), expect)
             rep.path = "url-strict"
             site = step.args.get("site") or ""
             if site and step.args.get("intent") not in ("weather", "convert"):
@@ -2567,8 +2660,8 @@ class VoiceSession(SkillsSession):
                     await self.skill("type_into", {"target": "Search", "text": step.args["site_query"], "replace": True,
                                                    "submit": True})
                 title = await self.until_title(title, "", time.monotonic() + NAV_SECONDS)
-                if landing:
-                    self.last_address = await self.read_address()
+            if landing:
+                self.last_address = await self.read_address()
         if CONSENT_TITLE.search(title):
             # a consent interstitial stands before the page: decline it, then the page loads
             before = title
@@ -2593,7 +2686,15 @@ class VoiceSession(SkillsSession):
         where = str(getattr(self, "last_address", "") or "")
         hit = [e for e in expect if e and e in low]
         problem = ""
-        if title and step.args.get("intent") in self.NAV_INTENTS:
+        if title and not getattr(self, "nav_settled", True):
+            # the title never changed from the old page: only the landed URL matching the navigation confirms it is
+            # this page (a safe raw search must be on a search results page, a URL open on its own site); never a
+            # stale unrelated page whose title happens to share a query word
+            addr_arg = str(step.args.get("address") or "")
+            confirmed = bool(where) and (same_site(where, addr_arg) if is_address(addr_arg) else is_search_results(where))
+            if not confirmed:
+                problem = f"the page did not change (title still {title!r})"
+        if not problem and title and step.args.get("intent") in self.NAV_INTENTS:
             # a site whose own search box takes the query: the open lands on the site (its host); the search is checked after
             check = {**step.args, "site_query": "", "query": ""} if step.args.get("site_search") else step.args
             problem = landing_problem(title, page_words(self._last_receipt), where, check)
@@ -3363,15 +3464,66 @@ class VoiceSession(SkillsSession):
                 return
         self.last_search_web = bool(web_question or is_browser_title(self.front_title()) or self.platform == "web")
         if self.last_search_web:
-            title = await self.navigate(step.args["query"])
-            # v8: a query word in the title as a word, never a stop word inside another ("of" in "Profile")
-            words = [w for w in re.findall(r"[\w']+", step.args["query"].casefold()) if w not in STOPWORDS][:2]
-            shown = set(re.findall(r"[\w']+", clean_title(title or "").casefold()))
-            ok = bool(title) and any(w in shown for w in words)
-            rep.path, rep.ok, rep.verified = "rule", ok, ok
-            rep.evidence = f"title {title!r}"
-            if ok:
-                self.mark_verified("open_page", {"url": step.args["query"]}, rep.evidence)
+            query = str(step.args.get("query") or "")
+            address = default_search_address(query)
+            search_args: dict[str, Any] = {
+                "address": address, "query": query, "site": "", "site_query": "", "expect": [],
+                "intent": "search", "strict": False,
+            }
+            before = self.front_title()
+            self.last_address = ""
+            self.nav_settled = False
+            title = await self.navigate(search_navigation_text(search_args), [], address=True)
+            where = str(getattr(self, "last_address", "") or "")
+            if CONSENT_TITLE.search(title):
+                saved = title
+                await self.dismiss_consent(await self.refresh(3000))
+                title = await self.until_title(saved, "", time.monotonic() + 6.0)
+                self.last_address = await self.read_address()
+                await self.snap()
+                where = str(getattr(self, "last_address", "") or "")
+            if title and URLISH.fullmatch(BROWSER_SUFFIX.sub("", clean_title(title)).strip()):
+                saved = title
+                title = await self.until_title(saved, "", time.monotonic() + NAV_SECONDS)
+                self.trace.write("voice_title_was_address", title=saved[:120], after=title[:120])
+            if BOT_CHECK_TITLE.search(title):
+                saved = title
+                title = await self.until_title(saved, "", time.monotonic() + 10.0)
+                self.trace.write("voice_bot_check", title=saved, after=title)
+                self.last_address = await self.read_address()
+                await self.snap()
+                where = str(getattr(self, "last_address", "") or "")
+            problem = ""
+            if title and title == before and not (where and is_search_results(where)):
+                problem = f"the page did not change (title still {title!r})"
+            if not problem:
+                problem = landing_problem(title, page_words(self._last_receipt), where, search_args)
+                for _ in range(2 if self.platform_key() == "windows" else 1):
+                    if not problem.startswith("the page does not show"):
+                        break
+                    self.trace.write("voice_landing_rewalk", why=problem[:160])
+                    await self.nap(POLL_SECONDS)
+                    if await self.rewalk(self.page_budget()) is None:
+                        break
+                    title = self.front_title() or title
+                    where = str(getattr(self, "last_address", "") or where)
+                    problem = landing_problem(title, page_words(self._last_receipt), where, search_args)
+            rep.path = "rule"
+            if problem:
+                rep.ok = rep.verified = False
+                rep.error = problem
+                rep.evidence = f"title {title!r}"
+                self.refused_landing = True
+                self.trace.write("voice_landing_refused", why=problem, title=title)
+                return
+            rep.ok = rep.verified = True
+            rep.evidence = f"search {query!r} landed at {where or title!r}: title {title!r}"
+            self.mark_verified("open_page", {"url": address}, rep.evidence)
+            self.last_expect = []
+            self.last_intent = "search"
+            self.last_nav_args = dict(search_args)
+            self.last_open_args = dict(search_args)
+            self.nav_landed = rep.evidence
             return
         await self.resolve_or_pick(rep, step, "type_into", {"target": "Search", "text": step.args["query"], "replace": True,
                                                             "submit": True}, "target", "field")
@@ -4940,7 +5092,10 @@ class VoiceSession(SkillsSession):
         self.started = time.monotonic()
         self.cstate = CompactState(self.goal, self.platform, self.max_elements)
         self.cstate.desktop_os = self.resolve_desktop_os()
-        self.request = clean(goal_core(self.goal))
+        raw_request = goal_core(self.goal)
+        self.request = clean(raw_request)
+        literal_request = protected_utterance(self.request)
+        protected_request = protected_utterance(raw_request) or literal_request
         os_key = self.platform_key()
         self.trace.write("session_start", arm="voice", goal=self.goal, request=self.request, platform=self.platform,
                          desktop_os=self.cstate.desktop_os, strict=self.settings.strict, learn=self.settings.learn)
@@ -4953,7 +5108,7 @@ class VoiceSession(SkillsSession):
                 return await self.answer_ask(result, pending, self.reply_to_ask(self.request, pending))
             if pending:
                 self.memory.set_pending_ask(None)  # a new request: the open question lapses
-            if self.memory is not None and self.settings.learn:
+            if compiled is None and not protected_request and self.memory is not None and self.settings.learn:
                 got = self.memory.lookup_request(self.request)
                 if got is not None:
                     self.recipe_id = got[0]["id"]
@@ -4967,8 +5122,11 @@ class VoiceSession(SkillsSession):
             if compiled is None and self.settings.splitter == "grammar":
                 from . import split
 
-                if rules is not None and split.shape(rules[0]) in split.FAST_SHAPES:
-                    compiled = rules  # a parse shape the rules get right (>= 98% on the pilot's sets): no model call
+                deterministic = rules is not None and bool(rules[0]) and (
+                    split.shape(rules[0]) in split.FAST_SHAPES
+                    or (protected_request and rules[0][0].type in ("type", "key", "search", "open")))
+                if deterministic:
+                    compiled = rules  # rules already know this shape/payload; no model split over protected text
                     self.plan_source = "rules"
                 else:
                     # the split needs only the request: it runs while the first snapshot is taken
@@ -5016,7 +5174,10 @@ class VoiceSession(SkillsSession):
             steps, self.compiled_path = compiled
             from .split import value_read
 
-            steps = value_read(site_by_search(self.request, steps), self.request)
+            if protected_request:
+                steps = list(steps)  # literal search words are never rewritten into a site or a read
+            else:
+                steps = value_read(site_by_search(self.request, steps), self.request)
             if not looked and spec is None and steps and not no_look(steps[0]):
                 await self.snap()  # the split's first step is not the open or shell step the rules had: look now
             self.trace.write("voice_plan", path=self.compiled_path, source=self.plan_source, steps=[s.record() for s in steps])
@@ -5058,6 +5219,13 @@ class VoiceSession(SkillsSession):
                     continue
                 if rep.ok and rep.soft:
                     continue  # done, not verifiable: the rest of the plan runs, and the request ends unverified
+                if literal_request:
+                    # protected literal instructions are final: no model re-plan, no planner fallback, no retry
+                    why = rep.error or f"I couldn't do {step.label().split('(')[0]!r} on the focused window"
+                    if not why.endswith((".", "!", "?")):
+                        why += "."
+                    self.trace.write("grounded_refused", step=step.record(), reason=why)
+                    return await self.ask_user(result, why, "protected instruction refused")
                 if self.ask:
                     # none of the candidates fits (or the answer is not on the page): ask instead of a guess
                     return await self.ask_user(result, self.ask, "step ask")
