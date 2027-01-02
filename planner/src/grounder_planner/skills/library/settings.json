@@ -1,0 +1,97 @@
+{
+ "_about": "Where common system settings live, written from general knowledge of macOS 26 System Settings and Windows 11 Settings (pane names and control labels as the OS shows them), not from any benchmark task. 'words' are the ways people name a setting; every word of one phrase must be in the request. 'pane' is the path of sidebar or page labels to click from the app's home. kind: toggle (on/off switch), choice (click the option's own label), select (pop-up or radio group set to an option), slider (number or max/min). 'options' maps spoken option words to the label shown. A Windows entry also names its page's ms-settings: URI (opened directly) and the page heading that shows the page opened.",
+ "settings": {
+  "appearance": {
+   "words": ["dark mode", "light mode", "dark appearance", "light appearance", "dark theme", "light theme", "appearance"],
+   "options": {"dark": "Dark", "light": "Light", "auto": "Auto", "automatic": "Auto"},
+   "macos": {"pane": ["Appearance"], "kind": "choice"},
+   "windows": {"pane": ["Personalization", "Colors"], "control": "Choose your mode", "kind": "select", "uri": "ms-settings:colors", "heading": "Colors"}
+  },
+  "accent color": {
+   "words": ["accent color", "accent colour", "highlight color", "theme color", "theme colour"],
+   "options": {"blue": "Blue", "purple": "Purple", "pink": "Pink", "red": "Red", "orange": "Orange", "yellow": "Yellow",
+               "green": "Green", "graphite": "Graphite", "gray": "Graphite", "grey": "Graphite", "multicolor": "Multicolor"},
+   "macos": {"pane": ["Appearance"], "kind": "choice"},
+   "windows": {"pane": ["Personalization", "Colors"], "control": "Accent color", "kind": "select", "uri": "ms-settings:colors", "heading": "Colors"}
+  },
+  "scroll bars": {
+   "words": ["scroll bars", "scrollbars", "scroll bar"],
+   "options": {"always": "Always", "when scrolling": "When scrolling", "automatically": "Automatically based on mouse or trackpad"},
+   "default_on": "Always",
+   "macos": {"pane": ["Appearance"], "kind": "choice"},
+   "windows": {"pane": ["Accessibility", "Visual effects"], "control": "Always show scrollbars", "kind": "toggle", "uri": "ms-settings:easeofaccess-visualeffects", "heading": "Visual effects"}
+  },
+  "dock magnification": {
+   "words": ["magnification", "magnify the dock", "dock magnify"],
+   "macos": {"pane": ["Desktop & Dock"], "control": "Magnification", "kind": "toggle"}
+  },
+  "dock hiding": {
+   "words": ["hide the dock", "dock hide", "hide dock", "auto hide the dock", "autohide the dock", "hide the taskbar", "auto hide the taskbar", "taskbar hide"],
+   "macos": {"pane": ["Desktop & Dock"], "control": "Automatically hide and show the Dock", "kind": "toggle"},
+   "windows": {"pane": ["Personalization", "Taskbar"], "control": "Automatically hide the taskbar", "kind": "toggle", "uri": "ms-settings:taskbar", "heading": "Taskbar"}
+  },
+  "minimize effect": {
+   "words": ["minimize effect", "minimise effect", "minimize animation", "minimise animation"],
+   "options": {"scale": "Scale Effect", "genie": "Genie Effect"},
+   "macos": {"pane": ["Desktop & Dock"], "control": "Minimize windows using", "kind": "select"}
+  },
+  "key repeat": {
+   "words": ["key repeat"],
+   "macos": {"pane": ["Keyboard"], "control": "Key repeat rate", "kind": "slider"},
+   "windows": {"pane": ["Accessibility", "Keyboard"], "control": "Repeat rate", "kind": "slider", "uri": "ms-settings:easeofaccess-keyboard", "heading": "Keyboard"}
+  },
+  "24-hour time": {
+   "words": ["24-hour time", "24 hour time", "24-hour clock", "24 hour clock", "military time"],
+   "macos": {"pane": ["General", "Date & Time"], "control": "24-hour time", "kind": "toggle"},
+   "windows": {"pane": ["Time & language", "Date & time"], "control": "24-hour clock", "kind": "toggle", "uri": "ms-settings:dateandtime", "heading": "Date & time"}
+  },
+  "clock seconds": {
+   "words": ["seconds on the clock", "clock seconds", "seconds in the clock", "seconds in the menu bar", "show seconds", "time with seconds"],
+   "macos": {"pane": ["Menu Bar"], "control": "Display the time with seconds", "kind": "toggle"},
+   "windows": {"pane": ["Personalization", "Taskbar"], "control": "Show seconds in system tray clock", "kind": "toggle", "uri": "ms-settings:taskbar", "heading": "Taskbar"}
+  },
+  "natural scrolling": {
+   "words": ["natural scrolling", "scroll direction", "reverse scrolling"],
+   "macos": {"pane": ["Mouse"], "control": "Natural scrolling", "kind": "toggle"}
+  },
+  "bluetooth": {
+   "words": ["bluetooth"],
+   "macos": {"pane": ["Bluetooth"], "control": "Bluetooth", "kind": "toggle"},
+   "windows": {"pane": ["Bluetooth & devices"], "control": "Bluetooth", "kind": "toggle", "uri": "ms-settings:bluetooth", "heading": "Bluetooth & devices"}
+  },
+  "wifi": {
+   "words": ["wi-fi", "wifi", "wi fi", "wireless"],
+   "macos": {"pane": ["Wi-Fi"], "control": "Wi-Fi", "kind": "toggle"},
+   "windows": {"pane": ["Network & internet"], "control": "Wi-Fi", "kind": "toggle", "uri": "ms-settings:network-wifi", "heading": "Wi-Fi"}
+  },
+  "night light": {
+   "words": ["night light", "night shift", "blue light", "warmer screen"],
+   "windows": {"pane": ["System", "Display"], "control": "Night light", "kind": "toggle", "uri": "ms-settings:nightlight", "heading": "Night light"}
+  },
+  "do not disturb": {
+   "words": ["do not disturb", "don't disturb", "dnd"],
+   "windows": {"pane": ["System", "Notifications"], "control": "Do not disturb", "kind": "toggle", "uri": "ms-settings:notifications", "heading": "Notifications"}
+  },
+  "transparency": {
+   "words": ["transparency", "transparent"],
+   "windows": {"pane": ["Personalization", "Colors"], "control": "Transparency effects", "kind": "toggle", "uri": "ms-settings:colors", "heading": "Colors"}
+  },
+  "animations": {
+   "words": ["animation effects", "animations", "reduce motion"],
+   "windows": {"pane": ["Accessibility", "Visual effects"], "control": "Animation effects", "kind": "toggle", "invert_words": ["reduce motion"], "uri": "ms-settings:easeofaccess-visualeffects", "heading": "Visual effects"}
+  },
+  "clipboard history": {
+   "words": ["clipboard history"],
+   "windows": {"pane": ["System", "Clipboard"], "control": "Clipboard history", "kind": "toggle", "uri": "ms-settings:clipboard", "heading": "Clipboard"}
+  },
+  "location": {
+   "words": ["location services", "location tracking"],
+   "windows": {"pane": ["Privacy & security", "Location"], "control": "Location services", "kind": "toggle", "uri": "ms-settings:privacy-location", "heading": "Location"}
+  },
+  "set time automatically": {
+   "words": ["set time automatically", "automatic time", "time automatically"],
+   "macos": {"pane": ["General", "Date & Time"], "control": "Set time and date automatically", "kind": "toggle"},
+   "windows": {"pane": ["Time & language", "Date & time"], "control": "Set time automatically", "kind": "toggle", "uri": "ms-settings:dateandtime", "heading": "Date & time"}
+  }
+ }
+}

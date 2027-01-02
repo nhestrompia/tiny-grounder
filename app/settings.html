@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Grounder Voice Settings</title>
+    <link rel="stylesheet" href="/src/tokens.css" />
+    <link rel="stylesheet" href="/src/app.css" />
+  </head>
+  <body class="sheet">
+    <main>
+      <div class="group">
+        <div class="row">
+          <div class="name" id="shortcut-label">Shortcut</div>
+          <button type="button" class="recorder" id="hotkey" aria-labelledby="shortcut-label hotkey" aria-describedby="hotkey-msg"></button>
+          <button type="button" class="link" id="hotkey-reset" hidden>Reset</button>
+        </div>
+        <div class="row sub" id="hotkey-msg-row" hidden>
+          <span class="msg" id="hotkey-msg" role="alert"></span>
+        </div>
+        <div class="row">
+          <div class="name" id="mode-label">When pressed</div>
+          <div class="seg" role="radiogroup" aria-labelledby="mode-label">
+            <label><input type="radio" name="mode" value="toggle" />Toggle</label>
+            <label><input type="radio" name="mode" value="hold" />Hold to talk</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="group" id="perms" aria-label="Permissions"></div>
+
+      <div class="group">
+        <div class="row">
+          <label class="name" for="mic">Input device</label>
+          <select id="mic"></select>
+        </div>
+        <div class="row">
+          <label class="name" for="voice">Spoken replies<small>Off for now: without headphones the mic hears the reply.</small></label>
+          <input type="checkbox" class="switch" id="voice" />
+        </div>
+        <div class="row">
+          <label class="name" for="login">Start at login</label>
+          <input type="checkbox" class="switch" id="login" />
+        </div>
+      </div>
+
+      <details id="advanced">
+        <summary>Advanced</summary>
+        <div class="group">
+          <div class="row">
+            <label class="name" for="target">Controls<small id="target-note">This computer.</small></label>
+            <select id="target">
+              <option value="local">This computer</option>
+            </select>
+          </div>
+          <div class="row" id="dev" hidden>
+            <div class="name">First-run window</div>
+            <button type="button" id="open-setup">Open</button>
+          </div>
+        </div>
+        <div class="warn" id="local-confirm" role="alertdialog" aria-labelledby="local-confirm-title" aria-describedby="local-confirm-body" hidden>
+          <strong id="local-confirm-title">This lets the agent control this computer.</strong>
+          <span id="local-confirm-body">It opens apps, clicks and types with your mouse and keyboard while a request runs. Press Esc twice to stop it.</span>
+          <div class="actions">
+            <button type="button" id="local-no">Cancel</button>
+            <button type="button" class="primary" id="local-yes">Use this computer</button>
+          </div>
+        </div>
+      </details>
+
+      <footer>
+        <span class="conn" id="engine-line">Connecting…</span>
+        <span class="spacer"></span>
+        <span id="version"></span>
+      </footer>
+    </main>
+    <script type="module" src="/src/settings/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,134 @@
+/* First-run: one step per screen, the same quiet style as Settings. */
+body.setup main {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding: 24px 24px 16px;
+}
+.step {
+  flex: 1;
+}
+h1 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+}
+.lead {
+  margin: 0 0 16px;
+  color: var(--text-2);
+}
+.total {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.total .progress {
+  flex: 1;
+}
+.total .status {
+  min-width: 34px;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+.hero {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin: 28px 0 14px;
+}
+.hero kbd {
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 0 0 0.5px var(--line), 0 2px 0 var(--line);
+  font: 500 17px/44px var(--font);
+  text-align: center;
+}
+.tried {
+  min-height: 18px;
+  margin: 0;
+  text-align: center;
+  color: var(--text-2);
+}
+.tried.ok {
+  color: var(--c-ok);
+}
+.note {
+  margin: 18px 0 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.dots {
+  display: inline-flex;
+  gap: 5px;
+}
+.dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line);
+}
+.dots i.on {
+  background: var(--text-2);
+}
+footer .hint {
+  margin-left: 6px;
+}
+.row .status + button {
+  margin-left: 2px;
+}
+.phase {
+  color: var(--text);
+  min-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.fail {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-bad) 9%, var(--surface));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--c-bad) 35%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+}
+.fail strong {
+  display: block;
+  font-weight: 600;
+}
+.fail code {
+  display: block;
+  margin-top: 4px;
+  font: 11px/15px var(--mono);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.fail .action-error {
+  margin: 8px 0 0;
+  color: var(--c-bad);
+  font-size: 11px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.fail .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.skipnote {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+}

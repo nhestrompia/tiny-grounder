@@ -1,0 +1,23 @@
+{
+  "name": "grounder-voice-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-timeout=20000 \"tests/*.test.ts\"",
+    "mock-engine": "node mock-engine/server.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "ws": "8.23.4"
+  }
+}

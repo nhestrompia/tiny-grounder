@@ -17,6 +17,8 @@ speech = [
     "onnx-asr[hub]>=0.13",
     "onnxruntime>=1.20",
     "psutil>=5.9",
+    # grounder-voice push-to-talk: the host microphone at 16 kHz
+    "sounddevice>=0.4.6",
 ]
 # Cascade mode: the verifier and router encoders, exported to ONNX and run on the CPU.
 cascade = [
@@ -24,15 +26,22 @@ cascade = [
     "onnxruntime>=1.20",
     "tokenizers>=0.20,<1",
 ]
+# Spoken replies you can talk over, when the OS echo canceller isn't available: WebRTC's AudioProcessingModule (AEC3)
+# through LiveKit's Python FFI (Apache-2.0; only the local APM is used, never a room or the network).
+aec = ["livekit==1.4.0"]
 # CUA mode: screenshots placed on each model's canvas before they are sent to the local VLM server.
 cua = ["pillow>=10"]
 # Accuracy reference only: Whisper large-v3-turbo is outside the 4 GB memory budget.
 speech-reference = [
     "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+engine = [
+    "websockets>=14,<16",
+]
 
 [project.scripts]
 grounder-planner = "grounder_planner.cli:main"
+grounder-voice = "grounder_planner.assistant.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]

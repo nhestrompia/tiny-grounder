@@ -1,0 +1,16 @@
+[package]
+name = "tinyasr-helper"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Resident TinyASR process for grounder-voice: one loaded model, a turn session and an interrupt-word session"
+publish = false
+
+[dependencies]
+# github.com/dkaraush/tinyasr at the pinned commit (fetch.sh checks out exactly that commit and its sha256), unpatched
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

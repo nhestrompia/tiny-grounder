@@ -1,0 +1,102 @@
+// Demo session in protocol v1, hand-written in the shape docs/voice-engine-protocol.md specifies
+// (one {"t": ms, "ev": event} per line).
+{"section": "boot"}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "setup"}}
+{"t": 80, "ev": {"type": "setup", "item": "permission.microphone", "status": "granted"}}
+{"t": 0, "ev": {"type": "setup", "item": "permission.windows_microphone", "status": "granted"}}
+{"t": 0, "ev": {"type": "setup", "item": "permission.accessibility", "status": "denied", "guide": "System Settings > Privacy & Security > Accessibility"}}
+{"t": 0, "ev": {"type": "setup", "item": "permission.screen_recording", "status": "not_determined", "guide": "System Settings > Privacy & Security > Screen Recording"}}
+{"t": 0, "ev": {"type": "setup", "item": "llm", "status": "starting"}}
+{"t": 80, "ev": {"type": "setup", "item": "model.tinyasr", "status": "downloading", "progress": 0.35}}
+{"t": 80, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.1}}
+{"t": 80, "ev": {"type": "setup", "item": "model.silero", "status": "ok", "progress": 1}}
+{"t": 0, "ev": {"type": "setup", "item": "model.smart-turn", "status": "ok", "progress": 1}}
+{"mark": "setup"}
+{"t": 300, "ev": {"type": "setup", "item": "model.tinyasr", "status": "downloading", "progress": 0.8}}
+{"t": 300, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.6}}
+{"t": 300, "ev": {"type": "setup", "item": "model.tinyasr", "status": "ok", "progress": 1}}
+{"t": 300, "ev": {"type": "setup", "item": "model.e4b", "status": "ok", "progress": 1}}
+{"t": 0, "ev": {"type": "setup", "item": "llm", "status": "ok"}}
+{"t": 0, "ev": {"type": "setup", "item": "speech", "status": "ok"}}
+{"t": 0, "ev": {"type": "setup", "item": "target", "status": "ok", "ms": 840}}
+{"t": 50, "ev": {"type": "state", "phase": "idle"}}
+{"mark": "idle"}
+
+{"section": "setup"}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "setup"}}
+{"t": 0, "ev": {"type": "setup", "item": "config", "status": "ok", "progress": 1}}
+{"t": 0, "ev": {"type": "setup", "item": "ram", "status": "ok"}}
+{"t": 0, "ev": {"type": "setup", "item": "model.tinyasr", "status": "verifying"}}
+{"t": 0, "ev": {"type": "setup", "item": "model.silero", "status": "verifying"}}
+{"t": 0, "ev": {"type": "setup", "item": "model.smart-turn", "status": "verifying"}}
+{"t": 0, "ev": {"type": "setup", "item": "model.e4b", "status": "verifying"}}
+{"mark": "checking"}
+{"t": 100, "ev": {"type": "setup", "item": "model.tinyasr", "status": "ok", "progress": 1, "total": 210000000}}
+{"t": 0, "ev": {"type": "setup", "item": "model.silero", "status": "ok", "progress": 1, "total": 2300000}}
+{"t": 0, "ev": {"type": "setup", "item": "model.smart-turn", "status": "ok", "progress": 1, "total": 90000000}}
+{"t": 0, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.24, "bytes": 1200000000, "total": 5000000000}}
+{"mark": "downloading"}
+{"t": 1000, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.246, "bytes": 1230000000, "total": 5000000000}}
+{"t": 1000, "ev": {"type": "setup", "item": "model.e4b", "status": "downloading", "progress": 0.252, "bytes": 1260000000, "total": 5000000000}}
+{"mark": "downloading-eta"}
+{"t": 300, "ev": {"type": "setup", "item": "model.e4b", "status": "ok", "progress": 1, "total": 5000000000}}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "model"}}
+{"t": 0, "ev": {"type": "setup", "item": "llm", "status": "starting"}}
+{"mark": "loading"}
+{"t": 300, "ev": {"type": "setup", "item": "llm", "status": "ok", "progress": 1}}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "speech"}}
+{"t": 0, "ev": {"type": "setup", "item": "speech", "status": "loading"}}
+{"mark": "speech"}
+{"t": 300, "ev": {"type": "setup", "item": "speech", "status": "ok", "progress": 1}}
+{"t": 0, "ev": {"type": "state", "phase": "starting", "detail": "target"}}
+{"t": 0, "ev": {"type": "setup", "item": "target", "status": "connecting"}}
+{"mark": "target"}
+{"t": 300, "ev": {"type": "setup", "item": "target", "status": "ok", "progress": 1, "ms": 840}}
+{"t": 0, "ev": {"type": "state", "phase": "idle"}}
+{"mark": "ready"}
+
+{"section": "task"}
+{"t": 0, "ev": {"type": "state", "phase": "listening"}}
+{"levels": {"ms": 600, "shape": "room"}}
+{"mark": "collapsed"}
+{"t": 0, "ev": {"type": "state", "phase": "hearing"}}
+{"levels": {"ms": 300, "shape": "speech"}}
+{"t": 0, "ev": {"type": "partial", "text": "make a note"}}
+{"levels": {"ms": 400, "shape": "speech"}}
+{"t": 0, "ev": {"type": "partial", "text": "make a note that says buy"}}
+{"levels": {"ms": 400, "shape": "speech"}}
+{"mark": "hearing"}
+{"t": 0, "ev": {"type": "partial", "text": "make a note that says buy milk and eggs"}}
+{"levels": {"ms": 300, "shape": "room"}}
+{"t": 120, "ev": {"type": "turn", "text": "Make a note that says buy milk and eggs"}}
+{"mark": "turn"}
+{"t": 60, "ev": {"type": "state", "phase": "thinking"}}
+{"t": 250, "ev": {"type": "plan", "steps": [{"id": "1", "label": "Open Notes"}, {"id": "2", "label": "New note"}, {"id": "3", "label": "Type “buy milk and eggs”"}]}}
+{"t": 40, "ev": {"type": "state", "phase": "acting"}}
+{"t": 0, "ev": {"type": "step", "id": "1", "status": "running", "label": "Open Notes"}}
+{"t": 700, "ev": {"type": "step", "id": "1", "status": "done", "label": "Open Notes", "evidence": "Notes is frontmost"}}
+{"t": 0, "ev": {"type": "step", "id": "2", "status": "running", "label": "New note"}}
+{"mark": "acting"}
+{"t": 600, "ev": {"type": "state", "phase": "asking"}}
+{"t": 0, "ev": {"type": "ask", "id": "a1", "question": "Which folder should the note go in?", "options": ["iCloud", "On My Mac", "Groceries"]}}
+{"mark": "ask"}
+{"wait": "answer"}
+{"t": 100, "ev": {"type": "state", "phase": "acting"}}
+{"t": 400, "ev": {"type": "step", "id": "2", "status": "done", "label": "New note", "evidence": "Empty note in Groceries"}}
+{"t": 0, "ev": {"type": "step", "id": "3", "status": "running"}}
+{"t": 800, "ev": {"type": "step", "id": "3", "status": "done", "evidence": "Note body reads “buy milk and eggs”"}}
+{"t": 100, "ev": {"type": "done", "summary": "Made a note in Groceries: buy milk and eggs.", "verified": true}}
+{"mark": "done"}
+{"t": 0, "ev": {"type": "state", "phase": "speaking"}}
+{"t": 900, "ev": {"type": "state", "phase": "listening"}}
+{"levels": {"ms": 800, "shape": "room"}}
+
+{"section": "error"}
+{"t": 0, "ev": {"type": "state", "phase": "thinking"}}
+{"t": 300, "ev": {"type": "plan", "steps": [{"id": "1", "label": "Open Wi-Fi settings"}]}}
+{"t": 0, "ev": {"type": "state", "phase": "acting"}}
+{"t": 0, "ev": {"type": "step", "id": "1", "status": "running"}}
+{"t": 600, "ev": {"type": "step", "id": "1", "status": "failed", "evidence": "No Wi-Fi control on screen"}}
+{"t": 0, "ev": {"type": "error", "code": "blocked", "message": "I couldn’t find Wi-Fi here."}}
+{"mark": "error"}
+{"t": 0, "ev": {"type": "state", "phase": "listening"}}

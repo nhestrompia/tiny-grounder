@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Grounder island</title>
+    <link rel="stylesheet" href="/src/tokens.css" />
+    <link rel="stylesheet" href="/src/panel/panel.css" />
+  </head>
+  <body>
+    <div id="island" class="island" data-mode="idle" data-kind="notch">
+      <div class="face">
+      <div class="top">
+        <div class="wing left">
+          <span class="wave" aria-hidden="true"></span>
+        </div>
+        <div class="gap" aria-hidden="true"></div>
+        <div class="wing right">
+          <span class="glyph" aria-hidden="true"></span>
+          <button class="stop" type="button" aria-label="Stop" title="Stop (Esc Esc)"><i aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <div class="body"><div class="body-inner"></div></div>
+      </div>
+    </div>
+    <div id="live" class="sr" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/panel/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+#!/bin/zsh
+# ssh/scp shim for the Windows VM only (WINVM_HOST, default 192.168.64.2): one multiplexed TCP connection reused by
+# every ssh call (ControlMaster), at least 0.3 s between new connections, and an `ssh -N -L` forward carried over the
+# live master (-O forward, held until TERM, then -O cancel). Separate tunnel connections are reset in front of the
+# guest's sshd after a few in a row. Any other host goes straight to /usr/bin/ssh. tools/vm_mcp.py --session puts this
+# directory first on PATH; TG_SSHMUX_DIR (default /tmp/tg-sshmux-$UID, short: unix socket paths max 104 chars).
+zmodload zsh/datetime
+tool=${0:t}; real=/usr/bin/$tool
+D=${TG_SSHMUX_DIR:-/tmp/tg-sshmux-$UID}
+host=${WINVM_HOST:-192.168.64.2}
+case " $* " in *$host*) ;; *) exec $real "$@";; esac
+mkdir -p -m 700 $D
+fwd=0; for a in "$@"; do case $a in -L|-R|-N|-L*|-R*) fwd=1;; esac; done
+master=0; ls $D/ 2>/dev/null | grep -q '^[0-9a-f]\{40\}$' && master=1
+if (( fwd && master )) && [[ $tool == ssh ]]; then
+  args=(); for a in "$@"; do [[ $a == -N ]] || args+=("$a"); done
+  $real -o "ControlPath=$D/%C" -O forward "${args[@]}" 2>/dev/null || exec $real -o ControlMaster=no -o ControlPath=none "$@"
+  trap '$real -o "ControlPath=$D/%C" -O cancel "${args[@]}" >/dev/null 2>&1; kill $sp 2>/dev/null; exit 0' TERM INT HUP
+  sleep 86400 & sp=$!; wait $sp
+  exit 0
+fi
+# gap: one new connection at a time, at least 0.3 s apart (a live master socket means no new TCP connection)
+if (( fwd || ! master )); then
+  until mkdir $D/.gap 2>/dev/null; do sleep 0.05; done
+  last=$(cat $D/.last 2>/dev/null || echo 0)
+  wait=$(( 0.3 - (EPOCHREALTIME - last) )); (( wait > 0 )) && sleep $wait
+  echo $EPOCHREALTIME > $D/.last; rmdir $D/.gap
+fi
+if (( fwd )); then exec $real -o ControlMaster=no -o ControlPath=none "$@"; fi
+exec $real -o ControlMaster=auto -o "ControlPath=$D/%C" -o ControlPersist=600 "$@"

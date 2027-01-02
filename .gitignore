@@ -22,3 +22,6 @@ __pycache__/
 .venv-mlx/
 .venv/
 .venv
+/planner/speech/tinyasr_helper/vendor/
+/planner/speech/tinyasr_helper/target/
+/planner/dist/

@@ -33,7 +33,7 @@ from everyday import live
 REPO = Path(__file__).resolve().parents[1]
 TASKS = Path(__file__).with_name("tasks.json")
 LOCKS = {"mac": Path("/tmp/tg-macvm.lock"), "win": Path("/tmp/tg-winvm.lock")}
-OWNER = "t3/everyday-bench"
+OWNER = os.environ.get("EVERYDAY_LOCK_OWNER", "t3/everyday-bench")  # lock owner prefix (another branch running the bench sets its own)
 GAP_SECONDS = 30
 STALE_SECONDS = 1800
 WIN_DIR = r"C:\tg-scratch\everyday"

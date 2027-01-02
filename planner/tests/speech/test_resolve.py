@@ -210,3 +210,29 @@ def test_resolve_is_fast_with_500_candidates():
         resolve_entities(t, cands)
         times.append(time.perf_counter() - t0)
     assert statistics.median(times) < 0.1
+
+
+@pytest.mark.parametrize("heard,expected", [
+    ("Open grocerylist.txt", "Open Grocery List.txt"),
+    ("attach carinsurance.pdf to the message", "attach Car Insurance.pdf to the message"),
+    ("Print boardingpass dot pdf", "Print Boarding Pass dot pdf"),  # the stem only; repair_extensions adds the dot
+    ("open activitymonitor", "open Activity Monitor"),
+])
+def test_joined_name_resolves(heard, expected):
+    r = resolve_entities(heard, ["Grocery List.txt", "Car Insurance.pdf", "Boarding Pass.pdf", "Activity Monitor",
+                                 "Notes", "Budget 2026.xlsx"])
+    assert r.text == expected
+    assert all(m.status == "resolved" for m in r.matches)
+
+
+def test_joined_name_needs_the_exact_join():
+    names = ["Grocery List.txt", "Car Insurance.pdf"]
+    for heard in ["open grocerylists.txt", "open carinsurances", "open the list"]:
+        assert resolve_entities(heard, names).text == heard
+
+
+def test_joined_name_with_two_extensions_follows_the_spoken_one_or_asks():
+    names = ["Car Insurance.pdf", "Car Insurance.docx"]
+    assert resolve_entities("open carinsurance.docx", names).text == "open Car Insurance.docx"
+    r = resolve_entities("open carinsurance", names)
+    assert r.needs_question and r.text == "open carinsurance"

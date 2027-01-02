@@ -1,0 +1,455 @@
+{
+ "_about": "voice-v0 desktop dev split: 40 spoken requests (20 macOS, 20 Windows) written for this branch from everyday phrasing, NOT copied from the everyday benchmark's task text and not from its held-out families. Each task has its own setup, check and cleanup (shell on macOS, PowerShell on Windows) and runs only in the VMs. D is the task's scratch folder (macOS ~/VoiceDev/<id>, Windows %USERPROFILE%\\VoiceDev\\<id>). Checks exit 0 on success. voice-v3 adds six macOS requests (m-timer-1, m-alarm-1, m-cal-1, m-loc-*): timers, alarms and events are checked read-only in the apps' own stores (Clock's local.sqlite, Calendar.sqlitedb) for a row made after the task started (a running timer, state 3, by a new row id); their rows are not removed by the harness (the test alarm is turned off by hand after the round). voice-v4 adds three Safari fact reads (m-read-*: the answer is checked) and three requests that name no folder (m-nofolder-*: one match opens it, two matches must ask which, none must say so).",
+ "tasks": [
+  {
+   "id": "m-rename-1",
+   "platform": "mac",
+   "family": "rename",
+   "request": "rename budget draft to budget final",
+   "files": {
+    "budget draft.txt": "groceries 40, rent 900\n",
+    "notes.txt": "x\n"
+   },
+   "finder": true,
+   "check": "ls \"$D\" | grep -iqxE 'budget final(\\.txt)?' && ! ls \"$D\" | grep -iqx 'budget draft.txt'"
+  },
+  {
+   "id": "m-rename-2",
+   "platform": "mac",
+   "family": "rename",
+   "request": "change the name of trip ideas to summer trip",
+   "files": {
+    "trip ideas.txt": "lake, hills\n",
+    "other.txt": "x\n"
+   },
+   "finder": true,
+   "check": "ls \"$D\" | grep -iqxE 'summer trip(\\.txt)?' && ! ls \"$D\" | grep -iqx 'trip ideas.txt'"
+  },
+  {
+   "id": "m-rename-3",
+   "platform": "mac",
+   "family": "rename",
+   "request": "rename the projects folder to old projects",
+   "dirs": [
+    "projects"
+   ],
+   "files": {
+    "projects/a.txt": "a\n"
+   },
+   "finder": true,
+   "check": "test -d \"$D/old projects\" && ! test -e \"$D/projects\""
+  },
+  {
+   "id": "m-move-1",
+   "platform": "mac",
+   "family": "move",
+   "request": "move invoice to the desktop",
+   "files": {
+    "invoice.txt": "invoice 1182\n",
+    "letter.txt": "x\n"
+   },
+   "finder": true,
+   "check": "test -f ~/Desktop/invoice.txt && ! test -e \"$D/invoice.txt\"",
+   "cleanup": "rm -f ~/Desktop/invoice.txt"
+  },
+  {
+   "id": "m-move-2",
+   "platform": "mac",
+   "family": "move",
+   "request": "put the photo list in the archive folder",
+   "dirs": [
+    "archive"
+   ],
+   "files": {
+    "photo list.txt": "beach.jpg\n",
+    "todo.txt": "x\n"
+   },
+   "finder": true,
+   "check": "test -f \"$D/archive/photo list.txt\" && ! test -e \"$D/photo list.txt\""
+  },
+  {
+   "id": "m-copy-1",
+   "platform": "mac",
+   "family": "copy",
+   "request": "copy recipes to my documents",
+   "files": {
+    "recipes.txt": "pancakes\n",
+    "misc.txt": "x\n"
+   },
+   "finder": true,
+   "check": "test -f ~/Documents/recipes.txt && test -f \"$D/recipes.txt\"",
+   "cleanup": "rm -f ~/Documents/recipes.txt"
+  },
+  {
+   "id": "m-copy-2",
+   "platform": "mac",
+   "family": "copy",
+   "request": "make a copy of the lease",
+   "files": {
+    "lease.txt": "12 months\n",
+    "keys.txt": "x\n"
+   },
+   "finder": true,
+   "check": "test -f \"$D/lease.txt\" && ls \"$D\" | grep -iqE '^lease.*cop'"
+  },
+  {
+   "id": "m-folder-1",
+   "platform": "mac",
+   "family": "new_folder",
+   "request": "set up a receipts folder on my desktop",
+   "check": "test -d ~/Desktop/receipts",
+   "cleanup": "rm -rf ~/Desktop/receipts"
+  },
+  {
+   "id": "m-folder-2",
+   "platform": "mac",
+   "family": "new_folder",
+   "request": "create a folder named garden plans in documents",
+   "check": "test -d ~/Documents/'garden plans'",
+   "cleanup": "rm -rf ~/Documents/'garden plans'"
+  },
+  {
+   "id": "m-search-1",
+   "platform": "mac",
+   "family": "search",
+   "request": "find the file called taxes",
+   "files": {
+    "sub/taxes.txt": "2026\n",
+    "a.txt": "x\n",
+    "b.txt": "y\n"
+   },
+   "finder": true,
+   "check": "osascript -e 'tell application \"Finder\" to get selection' | grep -iqE 'file taxes\\.txt of'"
+  },
+  {
+   "id": "m-search-2",
+   "platform": "mac",
+   "family": "search",
+   "request": "look for the file named lighthouse",
+   "files": {
+    "deep/er/lighthouse.txt": "beam\n",
+    "c.txt": "x\n"
+   },
+   "finder": true,
+   "check": "osascript -e 'tell application \"Finder\" to get selection' | grep -iqE 'file lighthouse\\.txt of'"
+  },
+  {
+   "id": "m-open-1",
+   "platform": "mac",
+   "family": "open_item",
+   "request": "open budget.txt in textedit",
+   "files": {
+    "budget.txt": "rent 900\n"
+   },
+   "finder": true,
+   "pre": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; sleep 1",
+   "check": "osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq budget",
+   "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1"
+  },
+  {
+   "id": "m-open-2",
+   "platform": "mac",
+   "family": "open_item",
+   "request": "open the file called poem",
+   "files": {
+    "poem.txt": "roses\n",
+    "prose.txt": "x\n"
+   },
+   "finder": true,
+   "pre": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; sleep 1",
+   "check": "osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq poem",
+   "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1"
+  },
+  {
+   "id": "m-open-3",
+   "platform": "mac",
+   "family": "open_item",
+   "request": "pull up downloads in finder",
+   "check": "osascript -e 'tell application \"Finder\" to get name of front window' | grep -iqx downloads"
+  },
+  {
+   "id": "m-note-1",
+   "platform": "mac",
+   "family": "add_note",
+   "request": "make a note that says buy oat bread",
+   "check": "osascript -e 'tell application \"Notes\" to get plaintext of every note' | grep -iq 'buy oat bread'",
+   "cleanup": "osascript -e 'tell application \"Notes\" to delete (every note whose plaintext contains \"buy oat bread\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m-note-2",
+   "platform": "mac",
+   "family": "add_note",
+   "request": "open notes and add pick up the dry cleaning",
+   "check": "osascript -e 'tell application \"Notes\" to get plaintext of every note' | grep -iq 'pick up the dry cleaning'",
+   "cleanup": "osascript -e 'tell application \"Notes\" to delete (every note whose plaintext contains \"pick up the dry cleaning\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m-reminder-1",
+   "platform": "mac",
+   "family": "add_reminder",
+   "request": "remind me to water the plants",
+   "check": "osascript -e 'tell application \"Reminders\" to get name of every reminder whose completed is false' | grep -iq 'water the plants'",
+   "cleanup": "osascript -e 'tell application \"Reminders\" to delete (every reminder whose name contains \"water the plants\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m-reminder-2",
+   "platform": "mac",
+   "family": "add_reminder",
+   "request": "add renew passport to my reminders",
+   "check": "osascript -e 'tell application \"Reminders\" to get name of every reminder whose completed is false' | grep -iq 'renew passport'",
+   "cleanup": "osascript -e 'tell application \"Reminders\" to delete (every reminder whose name contains \"renew passport\")' >/dev/null 2>&1"
+  },
+  {
+   "id": "m-quit-1",
+   "platform": "mac",
+   "family": "quit",
+   "request": "quit safari",
+   "pre": "open -a Safari; sleep 3",
+   "check": "! pgrep -x Safari >/dev/null"
+  },
+  {
+   "id": "m-quit-2",
+   "platform": "mac",
+   "family": "quit",
+   "request": "shut down the calculator",
+   "pre": "open -a Calculator; sleep 2",
+   "check": "! pgrep -x Calculator >/dev/null"
+  },
+  {
+   "id": "w-rename-1",
+   "platform": "win",
+   "family": "rename",
+   "request": "rename budget draft to budget final",
+   "files": {
+    "budget draft.txt": "groceries 40\n",
+    "notes.txt": "x\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $D 'budget final.txt')) -and -not (Test-Path (Join-Path $D 'budget draft.txt'))"
+  },
+  {
+   "id": "w-rename-2",
+   "platform": "win",
+   "family": "rename",
+   "request": "change the name of trip ideas to summer trip",
+   "files": {
+    "trip ideas.txt": "lake\n",
+    "other.txt": "x\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $D 'summer trip.txt')) -and -not (Test-Path (Join-Path $D 'trip ideas.txt'))"
+  },
+  {
+   "id": "w-rename-3",
+   "platform": "win",
+   "family": "rename",
+   "request": "rename the projects folder to old projects",
+   "dirs": [
+    "projects"
+   ],
+   "files": {
+    "projects/a.txt": "a\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $D 'old projects') -PathType Container) -and -not (Test-Path (Join-Path $D 'projects'))"
+  },
+  {
+   "id": "w-move-1",
+   "platform": "win",
+   "family": "move",
+   "request": "move invoice to the desktop",
+   "files": {
+    "invoice.txt": "invoice 1182\n",
+    "letter.txt": "x\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $Desk 'invoice.txt')) -and -not (Test-Path (Join-Path $D 'invoice.txt'))",
+   "cleanup": "Remove-Item -Force (Join-Path $Desk 'invoice.txt') -ErrorAction SilentlyContinue"
+  },
+  {
+   "id": "w-move-2",
+   "platform": "win",
+   "family": "move",
+   "request": "put the photo list in the archive folder",
+   "dirs": [
+    "archive"
+   ],
+   "files": {
+    "photo list.txt": "beach\n",
+    "todo.txt": "x\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $D 'archive\\photo list.txt')) -and -not (Test-Path (Join-Path $D 'photo list.txt'))"
+  },
+  {
+   "id": "w-copy-1",
+   "platform": "win",
+   "family": "copy",
+   "request": "copy recipes to my documents",
+   "files": {
+    "recipes.txt": "pancakes\n",
+    "misc.txt": "x\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $Docs 'recipes.txt')) -and (Test-Path (Join-Path $D 'recipes.txt'))",
+   "cleanup": "Remove-Item -Force (Join-Path $Docs 'recipes.txt') -ErrorAction SilentlyContinue"
+  },
+  {
+   "id": "w-copy-2",
+   "platform": "win",
+   "family": "copy",
+   "request": "make a copy of the lease",
+   "files": {
+    "lease.txt": "12 months\n",
+    "keys.txt": "x\n"
+   },
+   "explorer": true,
+   "check": "(Test-Path (Join-Path $D 'lease.txt')) -and ((Get-ChildItem $D -Filter 'lease*cop*').Count -ge 1)"
+  },
+  {
+   "id": "w-folder-1",
+   "platform": "win",
+   "family": "new_folder",
+   "request": "set up a receipts folder on my desktop",
+   "check": "Test-Path (Join-Path $Desk 'receipts') -PathType Container",
+   "cleanup": "Remove-Item -Recurse -Force (Join-Path $Desk 'receipts') -ErrorAction SilentlyContinue"
+  },
+  {
+   "id": "w-folder-2",
+   "platform": "win",
+   "family": "new_folder",
+   "request": "create a folder named garden plans in documents",
+   "check": "Test-Path (Join-Path $Docs 'garden plans') -PathType Container",
+   "cleanup": "Remove-Item -Recurse -Force (Join-Path $Docs 'garden plans') -ErrorAction SilentlyContinue"
+  },
+  {
+   "id": "w-search-1",
+   "platform": "win",
+   "family": "search",
+   "request": "find the file called taxes",
+   "files": {
+    "sub/taxes.txt": "2026\n",
+    "a.txt": "x\n",
+    "b.txt": "y\n"
+   },
+   "explorer": true,
+   "gui_check": true,
+   "check": "$w = @((New-Object -ComObject Shell.Application).Windows()); [bool]($w | ForEach-Object { try { $_.Document.SelectedItems() | ForEach-Object { $_.Name } } catch {} } | Where-Object { $_ -match 'taxes' })"
+  },
+  {
+   "id": "w-search-2",
+   "platform": "win",
+   "family": "search",
+   "request": "look for the file named lighthouse",
+   "files": {
+    "deep/er/lighthouse.txt": "beam\n",
+    "c.txt": "x\n"
+   },
+   "explorer": true,
+   "gui_check": true,
+   "check": "$w = @((New-Object -ComObject Shell.Application).Windows()); [bool]($w | ForEach-Object { try { $_.Document.SelectedItems() | ForEach-Object { $_.Name } } catch {} } | Where-Object { $_ -match 'lighthouse' })"
+  },
+  {
+   "id": "w-open-1",
+   "platform": "win",
+   "family": "open_item",
+   "request": "open budget.txt in notepad",
+   "files": {
+    "budget.txt": "rent 900\n"
+   },
+   "explorer": true,
+   "pre": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force",
+   "gui_check": true,
+   "check": "[bool](Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'budget' })",
+   "cleanup": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force"
+  },
+  {
+   "id": "w-open-2",
+   "platform": "win",
+   "family": "open_item",
+   "request": "open the file called poem",
+   "files": {
+    "poem.txt": "roses\n",
+    "prose.txt": "x\n"
+   },
+   "explorer": true,
+   "pre": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force",
+   "gui_check": true,
+   "check": "[bool](Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'poem' })",
+   "cleanup": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force"
+  },
+  {
+   "id": "w-open-3",
+   "platform": "win",
+   "family": "open_item",
+   "request": "pull up downloads in file explorer",
+   "gui_check": true,
+   "check": "[bool](@((New-Object -ComObject Shell.Application).Windows()) | Where-Object { $_.LocationName -eq 'Downloads' })"
+  },
+  {
+   "id": "w-note-1",
+   "platform": "win",
+   "family": "add_note",
+   "request": "make a text file called shopping on the desktop that says buy oat bread",
+   "check": "(Test-Path (Join-Path $Desk 'shopping.txt')) -and ((Get-Content -Raw (Join-Path $Desk 'shopping.txt')) -match 'buy oat bread')",
+   "cleanup": "Remove-Item -Force (Join-Path $Desk 'shopping.txt') -ErrorAction SilentlyContinue; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force"
+  },
+  {
+   "id": "w-note-2",
+   "platform": "win",
+   "family": "add_note",
+   "request": "open todo.txt and add pick up the dry cleaning",
+   "files": {
+    "todo.txt": "call mom\n"
+   },
+   "explorer": true,
+   "pre": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force",
+   "check": "(Get-Content -Raw (Join-Path $D 'todo.txt')) -match 'call mom' -and (Get-Content -Raw (Join-Path $D 'todo.txt')) -match 'pick up the dry cleaning'",
+   "cleanup": "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force"
+  },
+  {
+   "id": "w-folder-3",
+   "platform": "win",
+   "family": "new_folder",
+   "request": "make a folder called old bills in here",
+   "explorer": true,
+   "check": "Test-Path (Join-Path $D 'old bills') -PathType Container"
+  },
+  {
+   "id": "w-open-4",
+   "platform": "win",
+   "family": "open_item",
+   "request": "go to my documents",
+   "gui_check": true,
+   "check": "[bool](@((New-Object -ComObject Shell.Application).Windows()) | Where-Object { $_.LocationName -eq 'Documents' })"
+  },
+  {
+   "id": "w-quit-1",
+   "platform": "win",
+   "family": "quit",
+   "request": "quit notepad",
+   "pre_gui": "Start-Process notepad; Start-Sleep 3",
+   "check": "-not (Get-Process notepad -ErrorAction SilentlyContinue)"
+  },
+  {
+   "id": "w-quit-2",
+   "platform": "win",
+   "family": "quit",
+   "request": "shut down the calculator",
+   "pre_gui": "Start-Process calc; Start-Sleep 4",
+   "check": "-not (Get-Process CalculatorApp -ErrorAction SilentlyContinue)"
+  },
+  {"id": "m-timer-1", "platform": "mac", "family": "timer", "request": "start an eight hour timer for the slow cooker", "pre": "sqlite3 -readonly \"$HOME/Library/Group Containers/group.com.apple.mobiletimerd/local.sqlite\" \"select ifnull(max(Z_PK), 0) from ZMTCDTIMER\" > \"$D/.maxpk\"; osascript -e 'quit app \"Clock\"' >/dev/null 2>&1; sleep 1", "check": "[ \"$(sqlite3 -readonly \"$HOME/Library/Group Containers/group.com.apple.mobiletimerd/local.sqlite\" \"select count(*) from ZMTCDTIMER where ZDURATION = 28800 and ZSTATE = 3 and Z_PK > $(cat \"$D/.maxpk\")\")\" -ge 1 ]"},
+  {"id": "m-alarm-1", "platform": "mac", "family": "alarm", "request": "wake me up at 4:10 in the morning", "pre": "date +%s > \"$D/.start\"; osascript -e 'quit app \"Clock\"' >/dev/null 2>&1; sleep 1", "check": "S=$(( $(cat \"$D/.start\") - 978307200 )); [ \"$(sqlite3 -readonly \"$HOME/Library/Group Containers/group.com.apple.mobiletimerd/local.sqlite\" \"select count(*) from ZMTCDALARM where ZHOUR = 4 and ZMINUTE = 10 and ZENABLED = 1 and ZLASTMODIFIEDDATE > $S\")\" -ge 1 ]"},
+  {"id": "m-cal-1", "platform": "mac", "family": "calendar_event", "request": "put a dentist appointment on my calendar for january 14 at 3pm", "pre": "date +%s > \"$D/.start\"; osascript -e 'quit app \"Calendar\"' >/dev/null 2>&1; sleep 1", "check": "S=$(( $(cat \"$D/.start\") - 978307200 )); [ \"$(sqlite3 -readonly \"$HOME/Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb\" \"select count(*) from CalendarItem where summary like '%dentist%' and creation_date > $S and strftime('%m-%d %H', start_date + 978307200, 'unixepoch', 'localtime') = '01-14 15'\")\" -ge 1 ]"},
+  {"id": "m-loc-open", "platform": "mac", "family": "open_item", "request": "could you bring up my packing list from documents", "pre": "printf 'socks, charger\\n' > ~/Documents/'packing list.txt'; osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; sleep 1", "check": "osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq 'packing list'", "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; rm -f ~/Documents/'packing list.txt'"},
+  {"id": "m-loc-move", "platform": "mac", "family": "move", "request": "take the speech draft on the desktop and file it under documents", "pre": "printf 'friends, colleagues\\n' > ~/Desktop/'speech draft.txt'; rm -f ~/Documents/'speech draft.txt'", "check": "test -f ~/Documents/'speech draft.txt' && ! test -e ~/Desktop/'speech draft.txt'", "cleanup": "rm -f ~/Documents/'speech draft.txt' ~/Desktop/'speech draft.txt'"},
+  {"id": "m-loc-rename", "platform": "mac", "family": "rename", "request": "rename the old scan in my downloads to receipt scan", "pre": "printf 'scan\\n' > ~/Downloads/'old scan.txt'; rm -f ~/Downloads/'receipt scan.txt'", "check": "ls ~/Downloads | grep -iqxE 'receipt scan(\\.txt)?' && ! test -e ~/Downloads/'old scan.txt'", "cleanup": "rm -f ~/Downloads/'old scan.txt' ~/Downloads/'receipt scan.txt'"},
+  {"id": "m-read-1", "platform": "mac", "family": "web_fact", "request": "what's the height of the leaning tower of pisa in meters", "check": "true", "answer_check": "5[5-8](?:[.,]\\d+)?"},
+  {"id": "m-read-2", "platform": "mac", "family": "web_fact", "request": "what's the boiling point of water in fahrenheit", "check": "true", "answer_check": "212"},
+  {"id": "m-read-3", "platform": "mac", "family": "web_fact", "request": "how deep does lake baikal go", "check": "true", "answer_check": "1[ ,.]?6\\d\\d|5[ ,.]?3\\d\\d"},
+  {"id": "m-nofolder-1", "platform": "mac", "family": "open_item", "request": "pull up my trip budget", "pre": "printf 'flights 300\\n' > ~/Documents/'trip budget.txt'; osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; sleep 2", "check": "osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq 'trip budget'", "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; rm -f ~/Documents/'trip budget.txt'"},
+  {"id": "m-nofolder-2", "platform": "mac", "family": "open_item", "request": "open my standup notes", "pre": "osascript -e 'tell application \"Finder\" to close every window' >/dev/null 2>&1; printf 'a\\n' > ~/Documents/'standup notes.txt'; printf 'b\\n' > ~/Desktop/'standup notes.txt'; osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; sleep 2", "check": "! osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq 'standup notes'", "expect_ask": "which", "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; rm -f ~/Documents/'standup notes.txt' ~/Desktop/'standup notes.txt'"},
+  {"id": "m-nofolder-3", "platform": "mac", "family": "open_item", "request": "open the file called zebra crossing plan", "pre": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; true", "check": "! osascript -e 'tell application \"TextEdit\" to get name of every document' | grep -iq 'zebra'", "expect_ask": "couldn.t find|can.t find", "cleanup": "osascript -e 'quit app \"TextEdit\" saving no' >/dev/null 2>&1; true"}
+ ]
+}

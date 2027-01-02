@@ -45,14 +45,16 @@ class Facts:
     web: bool = False
     screen: list[str] | None = None  # the texts a fresh snapshot at finish shows (None: not taken)
     dialog_open: bool | None = None  # that snapshot shows a dialog waiting for OK or Cancel
+    aliases: dict[str, list[str]] = field(default_factory=dict)  # spoken phrase -> the labels it names (voice only)
 
 
 def _clean(s: str) -> str:
     return s.strip().strip(".").strip()
 
 
-def goal_intents(core: str, web: bool = False) -> list[Intent]:
-    """The intents of a goal's task sentence (``goal_core``). Order follows the sentence."""
+def goal_intents(core: str, web: bool = False, spoken: bool = False) -> list[Intent]:
+    """The intents of a goal's task sentence (``goal_core``). Order follows the sentence. ``spoken`` adds the short
+    shapes people say to a voice assistant (quit an app, open a named item, read a named item, turn a setting on)."""
     g = " ".join(core.split())
     out: list[Intent] = []
 
@@ -124,6 +126,8 @@ def goal_intents(core: str, web: bool = False) -> list[Intent]:
     # display goals on the desktop: a window or file brought up
     if not web and not out and re.search(r"^(?:\w+ )?(?:show|open|bring up|switch to)\b", g, re.I):
         add(Intent("navigate"))
+    if spoken:
+        _spoken_intents(g, web, out, add)
     # web outcomes
     if web:
         if re.search(r"\badd\b[^.]*\bto (?:my |the )?cart\b|\bsend\b[^.]*\bmessage\b|\bdownload\b|\bsubmit\b|\bplace (?:the |an )?order\b", g, re.I):
@@ -131,6 +135,167 @@ def goal_intents(core: str, web: bool = False) -> list[Intent]:
         elif re.search(r"^(?:\w+ )?(?:open|find|jump to|go to|show|navigate to)\b|\bopen (?:its|the|that) page\b", g, re.I):
             add(Intent("navigate"))
     return out
+
+
+REQUEST_ARGS = {"app", "query", "question", "goal"}
+SPOKEN_GLUE = {"the", "a", "an", "my", "me", "our", "your", "this", "that", "app", "application", "window", "settings",
+               "setting", "pane", "page", "please", "up", "of", "for", "in", "on"}
+NOT_AN_APP = r"(?:tab|tabs|window|windows|dialog|it|this|that|the (?:tab|window|dialog|document|file|popup))"
+
+
+def _words(text: str) -> list[str]:
+    text = re.sub(r"&(?=\w+=)", " ", text)  # a URL query's "&go=" separates words ("eiffel+tower&go=Go")
+    words = (w.strip("'") for w in re.findall(r"[\w'&]+", text.casefold().replace("\u2019", "'")))
+    return [w for w in words if w and w not in SPOKEN_GLUE]
+
+
+SPOKEN_FOLDERS = r"(?:desktop|documents|downloads|pictures|photos|music|movies|videos|home)"
+
+
+def _spoken_item(x: str) -> str:
+    x = re.sub(r"^(?:the|my|a|an)\s+", "", x.strip(), flags=re.I)
+    return _clean(re.sub(r"\s+(?:file|document|doc|folder)$", "", x, flags=re.I))
+
+
+def _spoken_files(t: str) -> list[Intent]:
+    """What a spoken file, folder, note or reminder request asks for (desktop only). These short shapes say neither
+    quotes nor paths, so the written-goal patterns above misread them ("move invoice to the desktop" is no setting)."""
+    file_noun = r"(?:file|document|doc|folder)"
+    place = r"(?:\s+(?:on|in|inside|into|to)\s+(?:the\s+|my\s+)?(?:" + SPOKEN_FOLDERS + r"|here|this folder)(?:\s+folder)?)?"
+    m = re.match(r"^(?:rename|re-name)\s+(?P<x>.+?)\s+(?:to|as|into)\s+(?P<y>.+)$", t, re.I) \
+        or re.match(r"^(?:change|switch)\s+the\s+name\s+of\s+(?P<x>.+?)\s+to\s+(?P<y>.+)$", t, re.I)
+    if m:
+        return [Intent("rename", target=_spoken_item(m.group("x")), new=_clean(m.group("y")))]
+    m = re.match(r"^(?:make|create)\s+(?:a\s+)?(?:copy|duplicate)\s+of\s+(?P<x>.+)$|^duplicate\s+(?P<y>.+)$", t, re.I)
+    if m:
+        return [Intent("copy", target=_spoken_item(m.group("x") or m.group("y")))]
+    m = re.match(r"^(?P<v>copy|move|put|drop)\s+(?P<x>.+?)\s+(?:to|into|in|onto|on)\s+(?P<y>.+)$", t, re.I)
+    if m and (m.group("v").lower() in ("copy", "move") or re.search(SPOKEN_FOLDERS + r"(?:\s+folder)?$|\bfolder$", m.group("y"), re.I)):
+        return [Intent("copy" if m.group("v").lower() == "copy" else "move", target=_spoken_item(m.group("x")))]
+    m = re.match(r"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?folder\s+(?:called|named|for)\s+(?P<n>.+?)" + place + "$", t, re.I) \
+        or re.match(r"^(?:make|create|add|set up|start)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?P<n>[\w '&.-]+?)\s+folder" + place + "$", t, re.I)
+    if m:
+        return [Intent("create", new=_clean(m.group("n")))]
+    m = re.match(r"^(?:make|create|write|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|document)\s+(?:called|named)\s+(?P<n>[\w '&.-]+?)"
+                 + place + r"\s+(?:that says|saying|with|containing|that reads)\s+(?P<x>.+)$", t, re.I)
+    if m:
+        return [Intent("create", new=_clean(m.group("n"))), Intent("append", new=_clean(m.group("x")))]
+    m = re.match(r"^(?:make|take|write|create|add|jot down|start)\s+(?:me\s+)?(?:a\s+)?(?:new\s+|quick\s+)?note\s*"
+                 r"(?:that says|saying|that reads|to say|reading|:|-|that)?\s+(?P<x>.+)$", t, re.I) \
+        or re.match(r"^(?:remind me to|remember to|set a reminder to|add a reminder to|make a reminder to)\s+(?P<x>.+)$", t, re.I) \
+        or re.match(r"^(?:add|put)\s+(?P<x>.+?)\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:reminders|reminder list|notes)$", t, re.I) \
+        or re.match(r"^open\s+(?:the\s+)?(?:notes|reminders)(?: app)?\s+and\s+(?:add|write|put)\s+(?P<y>.+)$", t, re.I)
+    if m:
+        return [Intent("create", new=_clean(m.group("x") if "x" in m.groupdict() and m.group("x") else m.group("y")))]
+    m = re.match(r"^open\s+(?:the\s+|my\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})\s+and\s+(?:add|write|put)\s+(?P<x>.+)$", t, re.I)
+    if m:
+        return [Intent("navigate", target=_clean(m.group("n"))), Intent("append", new=_clean(m.group("x")))]
+    m = re.match(r"^(?:find|locate|look for|search for|where is|where's)\s+(?:the\s+|my\s+)?" + file_noun + r"\s+(?:called|named)\s+(?P<n>.+)$", t, re.I) \
+        or re.match(r"^(?:find|locate|look for|search for|where is|where's)\s+(?:the\s+|my\s+)?(?P<n>[\w '&.-]+?)\s+" + file_noun + "$", t, re.I)
+    if m:
+        return [Intent("select", target=_clean(m.group("n")))]
+    m = re.match(r"^(?:open|show(?: me)?|pull up|bring up|take me to|go to|get me|jump to|navigate to)\s+(?:the\s+|my\s+)?(?P<f>"
+                 + SPOKEN_FOLDERS + r")(?:\s+folder)?(?:\s+(?:in|with)\s+(?:finder|file explorer|explorer|files))?$", t, re.I)
+    if m:
+        f = m.group("f").lower()
+        return [Intent("navigate", target={"photos": "pictures"}.get(f, f))]
+    m = re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?" + file_noun + r"\s+(?:called|named)\s+(?P<n>.+?)(?:\s+(?:in|with)\s+[\w ]+)?$", t, re.I) \
+        or re.match(r"^(?:open|show me|bring up|pull up)\s+(?:the\s+|my\s+)?(?P<n>[\w '&-]+\.[a-z0-9]{2,4})(?:\s+(?:in|with)\s+[\w ]+)?$", t, re.I)
+    if m:
+        return [Intent("navigate", target=_clean(m.group("n")))]
+    return []
+
+
+def _spoken_intents(g: str, web: bool, out: list[Intent], add: Any) -> None:
+    t = g.strip().rstrip(".!?")
+    files = [] if web else _spoken_files(t)
+    if files:
+        out[:] = []
+        for i in files:
+            add(i)
+        return
+    if not web:
+        # a web lookup asked from the desktop: the page the browser lands on must show what was asked for (its
+        # address carries the query: ".../search?q=banana+bread", ".../maps/search/paris")
+        m = (re.match(r"^(?:look up|search(?: the web| online| google| bing)? for|google|bing)\s+(?P<x>.+?)"
+                      r"(?:\s+on\s+(?:the web|google|bing|wikipedia|youtube|amazon|ebay|reddit))?$", t, re.I)
+             or re.match(r"^(?:show me|find|where is|where's)\s+(?P<x>.+?)\s+on\s+(?:a |the )?map$", t, re.I)
+             or re.match(r"^(?:directions|how do i get|how to get|get me directions)\s+(?:to|for)\s+(?P<x>.+?)$", t, re.I))
+        if m:
+            out[:] = []
+            add(Intent("navigate", target=_clean(re.sub(r"^(?:the|a|an|some)\s+", "", m.group("x").strip(), flags=re.I))))
+            return
+    m = re.match(r"^(?:close|quit|exit|shut down)\s+(?!" + NOT_AN_APP + r"$)(?P<x>.+?)$", t, re.I)
+    if m and not web and not re.search(r"\btab\b", t, re.I):
+        add(Intent("quit", target=_clean(m.group("x"))))
+        return
+    m = re.search(r"\b(?:what's|what is|whats|read(?: me)?|tell me what's)\s+(?:on|in)\s+(?:my|the)\s+(?P<x>[\w' ]+?)$"
+                  r"|\bwhat does (?:my|the) (?P<y>[\w' ]+?) say$", t, re.I)
+    if m:
+        add(Intent("answer_from", target=_clean(m.group("x") or m.group("y"))))
+        return
+    if not web and re.search(r"\b(?:dark|light) (?:mode|theme)\b|^(?:turn|switch) (?:on|off)\b|\bturn (?:it |the \w+ )?(?:on|off|up|down)\b"
+                             r"|^(?:enable|disable|mute|unmute)\b", t, re.I) and not any(i.kind == "set" for i in out):
+        add(Intent("set"))
+    elif not web and not any(i.kind == "set" for i in out) and _names_a_setting(t):
+        # "use 24-hour time", "make the key repeat rate as fast as it goes": a change to a known setting
+        out[:] = [i for i in out if i.kind != "navigate"]
+        add(Intent("set"))
+    for i in out:
+        if i.kind == "set" and i.new:
+            i.new = re.sub(r"\s*(?:percent|%)$", "", i.new, flags=re.I)  # "35 percent" is shown as 35
+            i.new = re.sub(r"\s+(?:mode|theme)$", "", i.new, flags=re.I)  # "dark mode" is shown as Dark
+    m = re.match(r"^(?:\w+ )?(?:open|show(?: me)?|bring up|pull up|take me to|go to|switch to)\s+(?P<x>.+?)$", t, re.I)
+    if m and not web:
+        for i in out:
+            if i.kind == "navigate" and not i.target:
+                i.target = _clean(m.group("x"))
+
+
+def _names_a_setting(t: str) -> bool:
+    from ..assistant.steps import norm, setting_match  # the settings index; imported late (no import cycle)
+    n = norm(t)
+    if re.match(r"^(?:open|go to|take me to|bring up|pull up|show me the|where (?:is|are))\b", n) \
+            or re.search(r"\b(?:settings|preferences|pane)$", n):
+        return False
+    return setting_match(n, "macos") is not None or setting_match(n, "windows") is not None
+
+
+def _shown(target: str, facts: Facts, names: Iterable[str] | None = None, evidence_only: bool = False) -> bool:
+    """Every content word of ``target`` is in what a verified step acted on or showed (its arguments and evidence).
+    Arguments that only repeat the request (the app it named, the question it asked) are not evidence: an open of
+    "my X" that lands on another window, or a read whose query names X, shows nothing about X."""
+    want = _words(target)
+    seen = " ".join(" ".join(str(v) for k, v in r.args.items() if k not in REQUEST_ARGS and not evidence_only) + " " + str(r.evidence) + " " + " ".join(getattr(r, "texts", []) or [])
+                    for r in facts.steps if r.ok and r.verified is True and (names is None or r.skill in names))
+    have = set(_words(seen)) | {w.rstrip("s") for w in _words(seen)}
+    if not want:
+        return False
+    if all(w in have or w.rstrip("s") in have for w in want):
+        return True
+    if _squashed_match(want, _words(seen)):
+        return True
+    # a phrase the alias table (or a confirmed ask) maps to a label: that label shown stands for the phrase
+    for phrase, labels in facts.aliases.items():
+        pw = _words(phrase)
+        if pw and all(w in want for w in pw):
+            rest = [w for w in want if w not in pw]
+            if all(w in have or w.rstrip("s") in have for w in rest) and any(
+                    _words(lab) and all(w in have for w in _words(lab)) for lab in labels):
+                return True
+    return False
+
+
+def _squashed_match(want: list[str], seen: list[str]) -> bool:
+    """Names that differ only in spacing are the same name: speech writes "text edit" for TextEdit and "power point"
+    for PowerPoint, and a label may be split the other way. The whole target, spaces removed, must equal one seen
+    word or a run of up to three adjacent seen words joined."""
+    squash = "".join(want)
+    if len(squash) < 4:
+        return False
+    if len(want) > 1 and squash in seen:
+        return True
+    return any("".join(seen[i:i + n]) == squash for n in (2, 3) for i in range(len(seen) - n + 1))
 
 
 def _verified(facts: Facts, names: Iterable[str]) -> list[Any]:
@@ -277,6 +442,16 @@ def unmet(intents: list[Intent], facts: Facts) -> list[str]:
             if not any(not it.target or it.target.casefold() in str(r.args.get("item", "")).casefold()
                        for r in _verified(facts, ("find_and_select",))):
                 why.append(f"{it.target or 'the item'} is not verified as selected (find_and_select)")
+        elif it.kind == "quit":
+            if not any(_shown(it.target, Facts(steps=[r])) for r in _verified(facts, ("quit_app",))):
+                why.append(f"{it.target!r} is not shown to have quit (closing a window is not quitting the app)")
+        elif it.kind == "answer_from":
+            if not _shown(it.target, facts, ("read_value", "read_rows")):
+                why.append(f"nothing was read from {it.target!r}: the answer must come from that item")
+        elif it.kind == "navigate" and it.target:
+            # what is shown, not what was clicked: a selected row whose pane did not open shows nothing
+            if not _shown(it.target, facts, evidence_only=True):
+                why.append(f"{it.target!r} is not shown: no verified step opened or showed it")
         elif it.kind in ("navigate", "submit"):
             if not any(str(r.evidence).startswith("navigated to") or r.skill in ("open_page", "press_buttons", "open_app", "open_file")
                        for r in facts.steps if r.ok and r.verified is True):

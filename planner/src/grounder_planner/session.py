@@ -192,6 +192,7 @@ class SessionResult:
     skills_verified: int = 0  # ... whose postcondition held
     skills_unverified: int = 0  # ... that ran but whose postcondition did not hold
     skills_failed: int = 0  # ... that failed (refused, not found, ambiguous, an error)
+    voice: dict[str, Any] = field(default_factory=dict)  # voice mode: request, plan path, per-step paths and model calls
     skill_sequence: list[str] = field(default_factory=list)  # skills mode: the skills chosen, in order (finish too)
 
     @property

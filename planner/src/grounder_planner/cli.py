@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import asyncio
 import json
 import os
@@ -72,7 +73,19 @@ def web_server_args(start_url: str, allow_actions: bool) -> list[str]:
     return args
 
 
-async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any]:
+@contextlib.asynccontextmanager
+async def _session_client(command: list[str], call_timeout: float, client: Any = None):
+    """The MCP client of a run: a given one (a voice session keeps one open across requests), else a new one."""
+    if client is not None:
+        yield client
+        return
+    async with GrounderClient(command, call_timeout=call_timeout) as fresh:
+        yield fresh
+
+
+async def run_session(args: argparse.Namespace, cfg: RunConfig, client: Any = None) -> dict[str, Any]:
+    """One run. ``client``: an open MCP session to reuse (then no server is started or stopped here)."""
+    reused = client is not None
     platform, desktop_os = split_platform(args.platform)
     if args.server_command:
         command = shlex.split(args.server_command)
@@ -94,12 +107,12 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                 planner_pid=os.getpid())
     started = time.monotonic()
     with RssSampler() as rss:
-        async with GrounderClient(command, call_timeout=args.call_timeout) as client:
+        async with _session_client(command, args.call_timeout, client) as client:
             ready_ms = round((time.monotonic() - started) * 1000, 1)
-            trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
+            trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info, reused=reused,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills", "cua") else cfg.planner.arm)
+            arm = args.arm or (cfg.planner.mode if cfg.planner.mode in ("cascade", "skills", "cua", "voice") else cfg.planner.arm)
             if arm == "cua":
                 from .cua.session import CuaSession
 
@@ -108,6 +121,18 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                                      desktop_os=desktop_os or detect_desktop_os(client.instructions, client.tools.values()),
                                      grounded=cfg.planner.cua_grounded, max_side=cfg.planner.cua_max_side,
                                      max_elements=cfg.planner.cua_max_elements, canvas=cfg.planner.cua_canvas)
+            elif arm == "voice":
+                from .assistant.session import VoiceSession, VoiceSettings
+
+                session = VoiceSession(client, provider, args.goal, platform, limits, trace,
+                                       include_instructions=cfg.planner.include_server_instructions,
+                                       desktop_os=desktop_os, max_elements=cfg.planner.max_elements,
+                                       settings=VoiceSettings(strict=cfg.planner.voice_strict or bool(getattr(args, "no_address_bar", False)),
+                                                              learn=cfg.planner.voice_learn,
+                                                              planner_fallback=cfg.planner.voice_planner_fallback,
+                                                              splitter=cfg.planner.voice_splitter, split_format=cfg.planner.voice_split_format,
+                                                              slots=cfg.runtime.slots,
+                                                              speculate=cfg.planner.voice_speculate))
             elif arm == "skills":
                 from .skills_session import SkillsSession
 
@@ -290,7 +315,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     port = args.port or cfg.runtime.port
     base_url = f"http://127.0.0.1:{port}"
     argv = llama_server_argv(model, port=port, ctx=cfg.runtime.ctx, gpu_layers=cfg.runtime.gpu_layers,
-                             extra=list(cfg.runtime.extra_args))
+                             extra=list(cfg.runtime.extra_args), slots=cfg.runtime.slots)
     log = Path(args.log or tempfile.mktemp(prefix="llama-server-", suffix=".log"))
     log.parent.mkdir(parents=True, exist_ok=True)
     timefile = log.with_suffix(".time")
@@ -362,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
-    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills", "cua"), default="", help="override planner.arm / planner.mode")
+    run.add_argument("--arm", choices=("plain", "compact", "cascade", "skills", "cua", "voice"), default="", help="override planner.arm / planner.mode")
     run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     conv = sub.add_parser("converse", help="run a multi-turn session spec (utterances and timing hooks)")

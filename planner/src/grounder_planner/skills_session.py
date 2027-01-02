@@ -606,6 +606,11 @@ class SkillsSession(PlannerSession):
                         "fill in the rest, then finish (completed if the rest is verified)")
         return ""
 
+    def screen_readback_needed(self) -> bool:
+        """Whether a setting must be read back from the screen at finish (a subclass whose change was read back by
+        the system itself says no)."""
+        return True
+
     async def facts(self, intents: list[Any]) -> Facts:
         """The run's verified steps and the document text before the first change and now (read once, at finish,
         only when an intent is about the document's text)."""
@@ -627,7 +632,8 @@ class SkillsSession(PlannerSession):
                 after = next((r.data["after"] for r in reversed(self.history)
                               if r.ok and r.verified is True and isinstance(r.data.get("after"), str)), None)
         screen = dialog_open = None
-        if self.platform_key() != "web" and any(i.kind == "set" for i in intents) and "snapshot" in self.client.tools:
+        if self.platform_key() != "web" and any(i.kind == "set" for i in intents) and "snapshot" in self.client.tools \
+                and self.screen_readback_needed():
             # a setting is read back from the screen as it is now: a fresh snapshot after the last act
             self._skill_name = "postcondition"
             try:
@@ -800,6 +806,12 @@ class SkillsSession(PlannerSession):
             return "stopped"
         return "ok"
 
+    def _goal_intents(self, core: str) -> list[Any]:
+        return goal_intents(core, web=self.platform_key() == "web")
+
+    def _unmet(self, intents: list[Any], facts: Facts) -> list[str]:
+        return unmet(intents, facts)
+
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
         status = args["status"]
         evidence = [t for r in self.history for t in r.texts]
@@ -818,7 +830,7 @@ class SkillsSession(PlannerSession):
                 status = "answered"
                 self.trace.write("completed_as_answer", answer=args["answer"])
         if status == "completed":
-            intents = goal_intents(goal_core(self.goal), web=self.platform_key() == "web")
+            intents = self._goal_intents(goal_core(self.goal))
             # a selection changes nothing the goal checks unless the goal asks for one: an unverified
             # find_and_select does not hold back a finish whose postcondition is checked below
             blocking = {k: v for k, v in self.pending.items()
@@ -831,7 +843,7 @@ class SkillsSession(PlannerSession):
                 why = "no skill result is verified yet"
             if not why:
                 # the goal-derived postcondition: every intent met by a verified change of its kind, on its target
-                problems = unmet(intents, await self.facts(intents))
+                problems = self._unmet(intents, await self.facts(intents))
                 self.trace.write("postcondition", intents=[i.label() for i in intents], unmet=problems)
                 why = "; ".join(problems)
             payload = {"completed": True}
@@ -841,7 +853,7 @@ class SkillsSession(PlannerSession):
             core = goal_core(self.goal)
             why = "" if support else (f"the answer {args['answer']!r} does not appear in anything read so far; "
                                       "read it first (read_value or read_rows) and copy it exactly")
-            if not ANSWER_CUE.search(core) and goal_intents(core, web=self.platform_key() == "web"):
+            if not ANSWER_CUE.search(core) and [i for i in self._goal_intents(core) if i.kind != "answer_from"]:
                 # a goal that asks for a change is finished by the change, not by an answer that names it
                 why = "the goal asks for a change, not an answer: finish completed once the change is verified"
             why = why or answer_shape_problem(self.goal, args["answer"])

@@ -354,7 +354,9 @@ async def search_field(ctx: SkillContext) -> dict[str, Any] | None:
     except SkillStop:
         button = await ctx.resolve("Search", "control")
         opened = await ctx.act({"op": "click", "ref": button["ref"]})
-        inputs = [e for e in elements_of(opened) if has(role_of(e), INPUT_ROLES)]
+        # only an input labelled as the search field: the click also adds toolbar controls ("more toolbar items",
+        # a combo box) that take no typing; else the revealed field has the focus and takes ref-less typing
+        inputs = [e for e in elements_of(opened) if has(role_of(e), INPUT_ROLES) and re.search(r"(?i)search", elem_label(e) or "")]
         return inputs[0] if inputs else None
 
 

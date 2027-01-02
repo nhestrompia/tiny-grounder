@@ -50,6 +50,7 @@ class RuntimeConfig:
     gpu_layers: int = 99
     chat_template: str = "embedded"  # the GGUF's own Jinja template, rendered by llama-server --jinja
     extra_args: tuple[str, ...] = ()
+    slots: int = 1  # llama-server -np: each slot keeps its own prompt cache (voice: split, re-plan, picks/answers)
 
 
 @dataclass(frozen=True)
@@ -91,12 +92,33 @@ class PlannerConfig:
     verifier_threshold: float = 0.9  # action goals
     value_threshold: float = -1.0  # goals that ask for a value; < 0 = verifier_threshold
     # mode "cua": a computer-use VLM acts from screenshots in its native format (cua/session.py).
+    voice_strict: bool = False  # voice mode: no address-bar URLs (the browser's default search and the site's own UI)
+    voice_learn: bool = False  # voice mode: learned recipes (never in benchmark configs)
+    voice_planner_fallback: bool = True  # voice mode: the skills planner takes over an unfinished request
+    voice_splitter: str = "json"  # voice mode: "json" (E2B json_schema split) or "grammar" (slot-form GBNF splitter)
+    voice_split_format: str = "json"  # the grammar splitter's output: "json" ({"steps": [...]}) or "kv" (one type|key=value line per step, v6)
+    voice_speculate: bool = False  # voice mode (v6): a rules-first open of a named app or address runs while the split decodes
     cua_family: str = ""  # mage | fara | scalecua | holo (prompt and action format)
     cua_grounded: bool = False  # also show tiny-grounder's element list and accept refs
     cua_max_side: int = 1280  # screenshot max_side requested from tiny-grounder
     cua_max_elements: int = 60
     cua_think_budget: int = -1  # >= 0 caps the model's <think> block (Mage); -1 leaves it alone
     cua_canvas: str = ""  # "WxH" overrides the family's harness canvas (smaller = faster prefill)  # grounded list / web point resolution candidates
+
+
+@dataclass(frozen=True)
+class SpeechConfig:
+    """grounder-voice speech input. ``asr``: "tinyasr" (the default: TinyASR en-ru-uk through the resident helper, the
+    on-screen names as context phrases; docs/voice-v0.md, "TinyASR in the agent") or "parakeet" (Parakeet TDT 0.6B v2
+    int8, no biasing)."""
+
+    asr: str = "tinyasr"
+    tinyasr_pack: str = "en-ru-uk"
+    context_score: float = 1.3  # on-screen names (the study's best one-pack setting)
+    interrupt_score: float = 1.5  # tinyasr: keyword bias for a listener stream (the listening engine opens one)
+    pad_ms: int = 300  # silence appended before a turn is finished
+    beam: int = 4
+    threads: int = 4
 
 
 @dataclass(frozen=True)
@@ -113,6 +135,7 @@ class RunConfig:
     sampling: SamplingConfig = field(default_factory=SamplingConfig)
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    speech: SpeechConfig = field(default_factory=SpeechConfig)
     hardware: str = ""
     tool_commit: str = ""
     source: str = ""
@@ -149,6 +172,7 @@ def load_config(path: str | Path | None, overrides: dict[str, Any] | None = None
         sampling=_section(SamplingConfig, data.get("sampling", {})),
         planner=_section(PlannerConfig, data.get("planner", {})),
         server=_section(ServerConfig, data.get("server", {})),
+        speech=_section(SpeechConfig, data.get("speech", {})),
         hardware=str(data.get("hardware", "")),
         tool_commit=str(data.get("tool_commit", "")),
         source=str(path or ""),
