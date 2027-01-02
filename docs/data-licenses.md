@@ -23,6 +23,15 @@ Mind2Web asks that the unzipped test files are not redistributed; the release sh
 WebArena is cleared per site: a task that touches several sites takes the most restrictive one, and an unlisted site is not cleared. The share-alike map and Wikipedia sites stay evaluation only because training is limited to "attribution at most".
 No dataset is redistributed in this repository; `data/` is gitignored and each converter downloads from the source.
 
+### Public evaluation-only replay fixtures
+
+`tests/fixtures/web_done_replay/pass_compare_wa-*.json` are public WebArena evaluation-only replay snapshots
+(task ids, page URLs/titles and recorded final `done` payloads, including returned values) from the compare runs.
+They stay unchanged solely so the offline `done`-check regression tests and the published scores reproduce; they
+are not training data, are never used to train or promote a planner model, and must not be extended with held-out
+answers. `planner/tests/fixtures/intent_replays.json` is not one of these: every recorded decision in it comes
+from a dev-split family (checked against `configs/planner-splits.json`), and it contains no held-out task ids.
+
 ## Ettin relevance experiment
 
 This experiment keeps its captures, query files, and weights out of git. The original licences apply to the sources.
