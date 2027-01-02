@@ -24,7 +24,7 @@ STEP_TYPES = ("setting", "quit", "open", "go_to", "search", "click", "type", "to
               "save", "save_as", "rename", "menu", "replace", "append", "compute", "copy", "move", "close_tab",
               "open_folder", "open_item", "find_file", "new_folder", "duplicate", "add_note", "add_reminder", "new_text_file",
               "timer", "alarm", "calendar_event", "new_tab", "bookmark",
-              "zip", "screenshot", "reminder_done", "sticky", "maps")
+              "zip", "screenshot", "reminder_done", "sticky", "maps", "zoom")
 
 # the user folders a spoken request names ("my documents", "the desktop"), by their listed name
 USER_FOLDERS = {"desktop": "Desktop", "documents": "Documents", "my documents": "Documents", "downloads": "Downloads",
@@ -243,6 +243,46 @@ def _site_in(text: str) -> tuple[str, str]:
     return best
 
 
+UNITS_SPOKEN = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+                                             "fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+TENS_SPOKEN = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
+_NUMW = (r"(?:\d+(?:\.\d+)?|(?:" + "|".join(TENS_SPOKEN) + r")(?:[\s-](?:" + "|".join(list(UNITS_SPOKEN)[1:10]) + r"))?|"
+         + "|".join(sorted(UNITS_SPOKEN, key=len, reverse=True)) + r"|a hundred|one hundred)")
+TIP = re.compile(rf"\b(?P<p>{_NUMW})\s*(?:%|percent|per cent)\s+tip\s+(?:on|for)\s+(?:a\s+|the\s+)?\$?(?P<a>{_NUMW})\b"
+                 rf"|\btip\s+(?:on|for)\s+(?:a\s+|the\s+)?\$?(?P<a2>{_NUMW})\s*(?:dollars?|bucks|euros?|pounds?)?"
+                 rf"(?:\s+(?:bill|check|meal|tab|dinner|lunch))?\s+(?:at|with|of)\s+(?P<p2>{_NUMW})\s*(?:%|percent|per cent)")
+
+
+def spoken_number(text: str | None) -> float | None:
+    """v8: "64", "twenty", "twenty five", "a hundred" as a number (None when it isn't one)."""
+    t = " ".join(str(text or "").casefold().replace("-", " ").split())
+    if re.fullmatch(r"\d+(?:\.\d+)?", t):
+        return float(t)
+    if t in ("a hundred", "one hundred"):
+        return 100.0
+    parts = t.split()
+    if len(parts) == 1 and parts[0] in UNITS_SPOKEN:
+        return float(UNITS_SPOKEN[parts[0]])
+    if parts and parts[0] in TENS_SPOKEN and (len(parts) == 1 or (len(parts) == 2 and 0 < UNITS_SPOKEN.get(parts[1], 0) < 10)):
+        return float(TENS_SPOKEN[parts[0]] + (UNITS_SPOKEN[parts[1]] if len(parts) == 2 else 0))
+    return None
+
+
+COOK_ASK = re.compile(r"^(?:show me |tell me |teach me |find (?:me )?|i want to know |i'd like to know )?how (?:do (?:i|you|we) |to |can i |should i )"
+                      r"(?:cook|bake|grill|roast|fry|brew)\s+(?:a |an |some |the |my |homemade )?(?P<x>[\w' -]{2,60}?)"
+                      r"(?:\s+(?:at home|from scratch|for dinner|for lunch|for breakfast|tonight))?$")
+
+
+def recipe_intent(text: str) -> WebIntent | None:
+    """v8: "show me how to cook shakshuka": a web search for the dish's recipe (None when the request isn't one)."""
+    t = " ".join(norm(text).split())
+    m = COOK_ASK.match(t)
+    if not m:
+        return None
+    q = f"{m.group('x').strip()} recipe"
+    return WebIntent("search", f"bing.com/search?q={url_q(q)}", q, expect=(m.group("x").split()[0],))
+
+
 def web_intent(text: str) -> WebIntent | None:
     """A request that a well-known web page answers or shows, as a one-step plan. None when it is not one."""
     t = norm(text)
@@ -260,6 +300,20 @@ def web_intent(text: str) -> WebIntent | None:
         return WebIntent("weather", f"bing.com/search?q={url_q(q)}", q, expect=("weather",) + ((place.split()[0],) if place else ()),
                          answer=("temperature" if re.search(r"\b(?:temperature|how (?:hot|cold|warm)|degrees)\b", t)
                                  else "question" if re.search(r"^(?:what|how|is|will|does|tell|should)\b", t) else ""))
+
+    # v8: a tip ("a twenty percent tip on 64 dollars", "tip on a 45 dollar bill at 15 percent"): the search engine's
+    # calculator for "<p>% of <amount>"
+    m = TIP.search(t)
+    if m:
+        pct, amount = spoken_number(m.group("p") or m.group("p2")), spoken_number(m.group("a") or m.group("a2"))
+        if pct is not None and amount is not None:
+            q = f"{pct:g}% of {amount:g}"
+            return WebIntent("convert", f"bing.com/search?q={url_q(q)}", q, answer="amount")
+
+    # v8: "how to cook X" is X's recipe, not its encyclopedia article
+    cook = recipe_intent(t)
+    if cook is not None and not site:
+        return cook
 
     # currency conversion
     cur = "|".join(sorted((re.escape(c) for c in CURRENCIES), key=len, reverse=True))
@@ -326,7 +380,8 @@ def web_intent(text: str) -> WebIntent | None:
                          site_query=sym if sname == "binance" else m.group("c"), expect=(sym,),
                          answer="price" if question else "")
     stock = "|".join(sorted((re.escape(c) for c in STOCKS), key=len, reverse=True))
-    m = re.search(rf"\b(?P<s>{stock})\s+(?:stock|shares|share price|stock price|chart)\b|\bstock (?:price )?(?:of|for)\s+(?P<s2>{stock})\b", t)
+    m = re.search(rf"\b(?P<s>{stock})(?:'s)?\s+(?:stock|shares?|share price|stock price|chart)\b"
+                  rf"|\b(?:stock (?:price )?|(?:one |a )?shares? )(?:of|for|in)\s+(?P<s2>{stock})\b", t)
     if m:
         sym = STOCKS[m.group("s") or m.group("s2")]
         question = bool(re.search(r"\b(?:what|how much|at|trading at|worth|price)\b", t))
@@ -335,15 +390,18 @@ def web_intent(text: str) -> WebIntent | None:
                          expect=(sym,), answer="price" if question else "")
 
     # media: play X (on a free web player)
-    m = re.search(r"^(?:play|put on|turn on|listen to|i want to (?:hear|listen to)|start playing)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
+    # v8: "can you stick on ...", "throw on ...", "pop on ..." too
+    m = re.search(r"^(?:(?:can|could|would) you\s+|please\s+)?(?:play|put on|turn on|listen to|i want to (?:hear|listen to)|start playing|"
+                  r"stick on|throw on|pop on|blast)\s+(?P<x>.+?)(?:\s+(?:on|in|from)\s+(?:youtube|you tube|spotify|soundcloud|the browser))?$", t)
     if m and t.startswith("turn on") and not re.search(r"\b(?:music|songs?|radio|playlist|podcast|jazz|rock|pop|blues|hip hop|rap|"
                                                        r"classical|country|reggae|metal|lofi|lo-fi|techno|edm|soul|funk|disco)\b", t):
         m = None  # "turn on bluetooth" is a toggle, "turn on some jazz" is media
     if m and not re.search(r"\b(?:file|song file|local|my music library|from my|the music app|in music|downloads?|"
                            r"recording|voice memo|on my desktop)\b", t) and not HERE.search(t):  # v6: a file here is opened
-        x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", m.group("x")).strip()
+        x = re.sub(r"^(?:one of (?:those|these|them|the)|any of (?:those|these)|some of (?:those|these|the))\s+", "", m.group("x").strip())
+        x = re.sub(r"^(?:some|a|an|the|me some|me)\s+", "", x).strip()
         if x:
-            q = x if re.search(r"\b(?:music|song|songs|playlist|album|mix|video|radio|podcast)\b", x) or len(x.split()) > 3 else f"{x} music"
+            q = x if re.search(r"\b(?:music|song|songs|playlist|album|mix|videos?|radio|podcast|sounds?|asmr|ambience)\b", x) or len(x.split()) > 3 else f"{x} music"
             dom = site if site in ("open.spotify.com", "soundcloud.com") else "youtube.com"
             return WebIntent("music", SEARCH_TEMPLATES[dom].format(q=url_q(q)), f"{q} {dom.split('.')[0]}",
                              site=site_name or "youtube", site_query=q, expect=("youtube",) if dom == "youtube.com" else (),
@@ -526,9 +584,14 @@ def site_intent(site: NamedSite, base: WebIntent | None = None) -> WebIntent:
         query = f"{site.spoken} {q}".strip() if q else site.spoken
         return WebIntent("search", f"bing.com/search?q={url_q(query + ' official site' if not q else query)}", query,
                          site="", site_query=q, expect=(), answer=answer, play=False, site_host=tuple(words), first=True)
+    # v8: "the docs for X" on a reference site is X's own page: the site's search for X, then its first result
+    page = re.match(r"(?i)^(?:the\s+)?(?:docs?|documentation|reference|reference page|page|article|entry)\s+(?:for|on|about|of)\s+(?P<x>.+)$", q or "")
+    if page:
+        q = page.group("x").strip()
     if q and site.domain in SEARCH_TEMPLATES:
         return WebIntent("search", SEARCH_TEMPLATES[site.domain].format(q=url_q(q)), f"{q} {site.spoken}", site=site.spoken,
-                         site_query=q, expect=(), answer=answer, play=base.play if base is not None else False)
+                         site_query=q, expect=(), answer=answer, play=base.play if base is not None else False,
+                         first=bool(page) and not answer)
     return WebIntent("site", site.domain, site.spoken, site=site.spoken, site_query=q, expect=(), answer=answer,
                      site_search=bool(q))
 
@@ -1171,9 +1234,40 @@ def compile_request(text: str, platform: str, strict: bool = False) -> tuple[lis
     return got
 
 
+ZOOM_IN = re.compile(r"(?i)^(?:please\s+)?(?:zoom\s+in\b|(?:make|get)\s+(?:this|the)\s+(?:page|website|site|web ?page|text)\s+"
+                     r"(?:bigger|larger)\b|(?:make|get)\s+(?:the\s+)?(?:text|words|font)\s+(?:bigger|larger)\b|"
+                     r"enlarge\s+(?:this|the)\s+(?:page|text)\b|increase\s+the\s+(?:page\s+)?zoom\b)")
+ZOOM_OUT = re.compile(r"(?i)^(?:please\s+)?(?:zoom\s+out\b|(?:make|get)\s+(?:this|the)\s+(?:page|website|site|web ?page|text)\s+"
+                      r"smaller\b|(?:make|get)\s+(?:the\s+)?(?:text|words|font)\s+smaller\b|"
+                      r"(?:reduce|decrease)\s+the\s+(?:page\s+)?zoom\b)")
+ZOOM_TAIL = re.compile(r"(?i)^(?:[,.;!]?\s*(?:a\s+(?:little|bit|touch)(?:\s+bit)?|slightly|some|please|on\s+(?:this|the)\s+"
+                       r"(?:page|website|site|web ?page|tab)|in\s+(?:the\s+)?(?:browser|edge|safari)|"
+                       r"(?:,|and|because|since|as|so)?\s*i\s+(?:can't|cannot|can not|couldn't)\s+(?:read|see)\s+(?:it|this|that|the\s+\w+)|"
+                       r"(?:,|and)?\s*it'?s\s+(?:too\s+)?(?:small|tiny|big|huge)))*\s*[.!]?$")
+
+
+ZOOM_PAGE = re.compile(r"(?i)\b(?:page|website|site|web ?page|tab|browser|edge|safari|chrome)\b")
+
+
+def zoom_request(text: str) -> dict[str, Any] | None:
+    """v8: the whole request is the browser page's zoom ("make this page bigger, I can't read it", "zoom out a little
+    on this website"): {"direction": "in"|"out"}; anything more in the request is not a zoom alone (None)."""
+    t = " ".join((text or "").strip().split())
+    for direction, pat in (("in", ZOOM_IN), ("out", ZOOM_OUT)):
+        m = pat.match(t)
+        if m and ZOOM_TAIL.match(t[m.end():]):
+            # v8 review: "page": the request names a web page, a site, a tab or the browser. A bare "zoom in" is the
+            # browser's only when the browser is in front (Preview's or Photos' own zoom otherwise: do_zoom)
+            return {"direction": direction, "page": bool(ZOOM_PAGE.search(t))}
+    return None
+
+
 def _compile(text: str, platform: str, strict: bool = False) -> tuple[list[Step], str] | None:
     """(steps, path) for a request, or None when the grammar does not cover it. ``path`` is "url" for a one-step web
     intent, "grammar" for clause steps. ``platform`` is "macos" or "windows" (the desktop the agent acts on)."""
+    zoom = zoom_request(text)
+    if zoom is not None:
+        return [Step("zoom", zoom, source="zoom")], "grammar"
     clauses = split_clauses(text)
     if len(clauses) == 1:
         wi = site_override(clauses[0], web_intent(clauses[0]))

@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/llama-server", "binaries/tinyasr-helper"],
+    "resources": { "resources/engine/": "engine/" }
+  }
+}

@@ -56,6 +56,17 @@ def wait_healthy(limit: float = 300.0) -> bool:
     return False
 
 
+def wait_load() -> float:
+    """VOICE_DEV_LOAD_GATE=N: before a task, wait until the host's 1-minute load is under N (timings are compared across
+    runs; another job's build can make every act several times slower). The load the task started at."""
+    gate = float(os.environ.get("VOICE_DEV_LOAD_GATE") or 0)
+    while True:
+        load = os.getloadavg()[0]
+        if not gate or load < gate:
+            return round(load, 2)
+        time.sleep(15)
+
+
 def take_lock(kind: str, label: str, wait: float = 1800.0) -> Path:
     lock, end = LOCKS[kind], time.time() + wait
     while True:
@@ -298,8 +309,9 @@ def run_task(t: dict, out: Path, config: str, label: str) -> dict:
         vm, setup, check, cleanup = VMConfig.from_env_or_args(), win_setup, win_check, win_cleanup
     if not wait_healthy():
         raise SystemExit("the local model server is down (no /health for 5 min): stopping the run")
+    load = wait_load()
     lock = take_lock(kind, f"{label} {t['id']}")
-    row: dict = {"id": t["id"], "platform": kind, "family": t["family"], "request": t["request"]}
+    row: dict = {"id": t["id"], "platform": kind, "family": t["family"], "request": t["request"], "load1": load}
     goal = t["request"]
     try:
         setup(vm, t)

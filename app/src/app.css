@@ -1,0 +1,317 @@
+/* Settings and First-run: small, quiet, native-feeling windows. Grouped rows like the system's own settings. */
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 18px;
+  -webkit-font-smoothing: antialiased;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+main {
+  padding: 16px 20px 14px;
+  box-sizing: border-box;
+}
+.group {
+  background: var(--surface);
+  border-radius: 10px;
+  box-shadow: 0 0 0 0.5px var(--line);
+}
+.group + .group,
+details .group {
+  margin-top: 12px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+}
+.row + .row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.row.sub {
+  min-height: 0;
+  padding-top: 0;
+  box-shadow: none;
+}
+.row .name {
+  flex: 1;
+  min-width: 0;
+}
+.row .name small {
+  display: block;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 15px;
+  margin-top: 1px;
+}
+select,
+button {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+}
+select {
+  height: 24px;
+  max-width: 200px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 0;
+  box-shadow: 0 0 0 0.5px var(--line), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+  background: var(--surface-2);
+}
+button {
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--surface-2);
+  box-shadow: 0 0 0 0.5px var(--line);
+  white-space: nowrap;
+  cursor: default;
+}
+button:active {
+  filter: brightness(0.94);
+}
+button.primary {
+  background: var(--fill-strong);
+  box-shadow: none;
+  color: #fff;
+}
+button.link {
+  height: auto;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--fill);
+  font-size: 12px;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent);
+  outline-offset: 1px;
+}
+
+/* The shortcut recorder: keycaps at rest, a focused field while recording. */
+.recorder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 96px;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.recorder kbd {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: 0 0 0 0.5px var(--line), 0 1px 0 var(--line);
+  font: 500 12px/18px var(--font);
+  text-align: center;
+}
+.recorder.recording {
+  color: var(--text-2);
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.msg {
+  color: var(--c-bad);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  position: relative;
+  flex: none;
+  transition: background-color 150ms ease-out;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.3);
+  transition: transform 180ms var(--ease-out);
+}
+.switch:checked {
+  background: var(--fill);
+}
+.switch:checked::after {
+  transform: translateX(14px);
+}
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.seg label {
+  padding: 2px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.seg input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.seg label:has(input:checked) {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0 0 0.5px var(--line), 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.seg label:has(input:focus-visible) {
+  outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent);
+}
+
+details {
+  margin-top: 14px;
+}
+summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  border-radius: 4px;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 150ms var(--ease-out);
+}
+details[open] summary::before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.warn {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-warn) 10%, var(--surface));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--c-warn) 35%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+}
+.warn strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text);
+  font-weight: 600;
+}
+.warn .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+footer .spacer {
+  flex: 1;
+}
+.conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.conn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.conn[data-state="ok"]::before {
+  background: var(--c-ok);
+}
+.conn[data-state="bad"]::before {
+  background: var(--c-bad);
+}
+
+/* Status chips and progress (First-run). */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.status.ok {
+  color: var(--c-ok);
+}
+.status.bad {
+  color: var(--c-bad);
+}
+.status.attention {
+  color: var(--c-warn);
+}
+.progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.progress i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--fill);
+  transform-origin: left;
+  transition: transform 250ms ease-out;
+}
+
+[hidden] {
+  display: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch,
+  .switch::after,
+  .progress i,
+  summary::before {
+    transition: none;
+  }
+}

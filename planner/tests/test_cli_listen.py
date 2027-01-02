@@ -15,6 +15,20 @@ def test_parser_builds_and_parses(argv):
     assert args.typed == ("--typed" in argv) and args.listen == ("--listen" in argv)
 
 
+def test_main_dispatches_serve_and_echo_test(monkeypatch):
+    """Both subcommands reach their own main, with the remaining argv, before the request parser runs."""
+    from grounder_planner.engine import server
+    from grounder_planner.speech import echotest
+
+    calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(server, "main", lambda argv: calls.append(("serve", argv)) or 21)
+    monkeypatch.setattr(echotest, "main", lambda argv: calls.append(("echo-test", argv)) or 22)
+
+    assert cli.main(["serve", "--port", "0"]) == 21
+    assert cli.main(["echo-test", "--tries", "1", "--json"]) == 22
+    assert calls == [("serve", ["--port", "0"]), ("echo-test", ["--tries", "1", "--json"])]
+
+
 def test_listen_recognizer_comes_from_the_speech_config(monkeypatch, tmp_path):
     from grounder_planner.assistant import listen
     from grounder_planner.speech import asr as A

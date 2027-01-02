@@ -1,0 +1,12 @@
+{
+  "name": "grounder-voice-app-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Headless-browser checks of the app's pages against the mock engine. No network; uses cached Playwright browsers.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.60.0"
+  }
+}

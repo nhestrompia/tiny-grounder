@@ -3,7 +3,12 @@ replies are rendered with ``say`` to buffers, played by our ReplyPlayer into an 
 speaker clipping), mixed with the user's speech and room noise, echo-cancelled, and streamed in real time into the
 listener (Silero VAD, Smart Turn, ASR, the turn classifier).
 
-    planner/.venv/bin/python -m tools.voice_ux_echo self|bargein|all [--aec webrtc|none] [--out FILE] [--no-model]
+    planner/.venv/bin/python -m tools.voice_ux_echo self|bargein|all [--aec webrtc|webrtc-nogate|none] [--stress]
+        [--seed N] [--out FILE] [--no-model]
+
+``webrtc`` is AEC3 plus the double-talk gate (speech/echogate.py), what the app uses; ``webrtc-nogate`` is AEC3
+alone (the listener's VAD on its output). ``--stress``: harder rooms than the default set (latency 10-120 ms, echo up
+to -3 dB, RT60 up to 0.7 s, speaker drive up to 3, -42 dBFS noise and keyboard clicks at the mic).
 
 * ``self``: 50 replies, nobody else talking. A self-trigger is any speech onset the listener reports while only the
   reply is playing (it would duck the reply); committed turns are counted too.
@@ -143,34 +148,69 @@ class Shared:
 
             self.asr.set_context(vocabulary("macos"))  # what a --listen session gives the recognizer
         self.vad = turn_models.SileroVAD()
+        self.gate_vad = turn_models.SileroVAD()  # the echo gate's own (its state follows the near-end signal)
         self.turn = turn_models.SmartTurn()
         self.provider = provider_or_none(use_model)
 
 
-OPTS: dict = {"duck_db": -18.0, "pause_after_s": 0.6, "ns": True, "seed": 0}
+OPTS: dict = {"duck_db": -18.0, "pause_after_s": 0.6, "ns": True, "seed": 0, "stress": False, "gate_latency": "auto"}
 
 
-async def run_case(sh: Shared, aec_name: str, reply, user: list, seconds: float, case: int, reply_at: float = 0.5):
+def clicks(seconds: float, rng: random.Random):
+    """Keyboard clicks at the mic: 5 ms noise bursts around -20 dBFS, four a second."""
+    import numpy as np
+
+    n = int(seconds * 16000)
+    x = np.zeros(n, dtype=np.float32)
+    nr = np.random.default_rng(rng.randrange(1 << 30))
+    for _ in range(int(seconds * 4)):
+        i = rng.randrange(0, max(1, n - 80))
+        x[i:i + 80] += (nr.standard_normal(80) * np.exp(-np.arange(80) / 20) * 10 ** (-20 / 20)).astype(np.float32)
+    return x
+
+
+async def run_case(sh: Shared, aec_name: str, reply, user: list, seconds: float, case: int, reply_at: float = 0.5,
+                   text: str = ""):
     from grounder_planner.assistant.turns import TurnClassifier, complete_request
     from grounder_planner.speech.duplex import EchoPath, LoopbackRig, ReplyController, ReplyPlayer, make_aec
     from grounder_planner.speech.listener import ListenConfig, Listener
 
+    from grounder_planner.speech.duplex import make_gate
+
     rng = random.Random(case + 7919 * OPTS["seed"])
-    path = EchoPath(latency_s=rng.choice([0.02, 0.04, 0.06]), gain_db=rng.choice([-6.0, -12.0, -18.0]),
-                    rt60_s=rng.choice([0.2, 0.35, 0.5]), drive=2.0, seed=case)
+    noise_db = -55.0
+    if OPTS["stress"]:
+        path = EchoPath(latency_s=rng.choice([0.01, 0.03, 0.06, 0.09, 0.12]), gain_db=rng.choice([-3.0, -6.0, -9.0, -15.0]),
+                        rt60_s=rng.choice([0.35, 0.5, 0.7]), drive=rng.choice([1.0, 2.0, 3.0]), seed=case)
+        noise_db = -42.0
+        user = list(user) + [(0.0, clicks(seconds, rng))]
+    else:
+        path = EchoPath(latency_s=rng.choice([0.02, 0.04, 0.06]), gain_db=rng.choice([-6.0, -12.0, -18.0]),
+                        rt60_s=rng.choice([0.2, 0.35, 0.5]), drive=2.0, seed=case)
     player = ReplyPlayer(duck_db=OPTS["duck_db"], pause_after_s=OPTS["pause_after_s"])
-    aec = make_aec(aec_name) if aec_name != "webrtc" else \
+    base = aec_name.split("-")[0]
+    aec = make_aec(base) if base != "webrtc" else \
         make_aec("webrtc", delay_ms=int(path.latency_s * 1000), noise_suppression=OPTS["ns"])
+    gate = None
+    if aec_name == "webrtc":
+        sh.gate_vad.reset()
+        if OPTS["gate_latency"] == "hint":  # the rig's true latency, as AEC3's delay hint gets
+            gate = make_gate(aec, path.latency_s, vad=sh.gate_vad)
+        else:  # what a device gets (speech/duplex.py make_duplex): unknown, estimated from the audio
+            from grounder_planner.speech.echogate import EchoGate
+
+            gate = EchoGate(None, vad=sh.gate_vad, adapt=True)
     clf = TurnClassifier(sh.provider, "macos")
     clf.replying = lambda: player.active
+    clf.spoken = player.recent_text
     sh.vad.reset()
     lis = Listener(sh.asr, vad=sh.vad, turn=sh.turn, classify=clf.classify, config=ListenConfig(partials=False),
                    text_complete=complete_request)
     ctl = ReplyController(player, lis)
     # the reply answers a request that just finished: corrections merge into it (the listener's follow-up window)
     lis.last_request, lis.engaged_until = "what's the weather in Lisbon", time.perf_counter() + 3600
-    rig = LoopbackRig(player, aec, path, seconds, user=user, seed=case)
-    rig.at(reply_at, lambda: player.play(reply))
+    rig = LoopbackRig(player, aec, path, seconds, user=user, seed=case, noise_db=noise_db, gate=gate)
+    rig.at(reply_at, lambda: player.play(reply, text))
     await lis.start(rig)
     await lis.wait_stopped()
     while lis.pending_classify:
@@ -182,7 +222,7 @@ async def run_self(sh: Shared, aec_name: str, replies: list) -> dict:
     rows = []
     for i, (text, voice, x) in enumerate(replies):
         secs = 0.5 + len(x) / 16000 + 1.5
-        lis, rig, player, ctl, path = await run_case(sh, aec_name, x, [], secs, i)
+        lis, rig, player, ctl, path = await run_case(sh, aec_name, x, [], secs, i, text=text)
         onsets = [e for e in lis.history if e.kind == "speech_started"]
         commits = [e for e in lis.history if e.kind == "turn_committed"]
         directed = [e for e in lis.history if e.kind in ("request", "answer", "interrupt")]
@@ -211,7 +251,7 @@ async def run_barge(sh: Shared, aec_name: str, replies: list) -> dict:
         reply_at = 0.5
         t_u = round(reply_at + rng.uniform(0.8, len(x) / 16000 - 1.2), 2)
         secs = reply_at + len(x) / 16000 + 3.5
-        lis, rig, player, ctl, path = await run_case(sh, aec_name, x, [(t_u, u)], secs, 1000 + i, reply_at)
+        lis, rig, player, ctl, path = await run_case(sh, aec_name, x, [(t_u, u)], secs, 1000 + i, reply_at, text)
         on_user = [e for e in lis.history if e.kind == "speech_started" and e.audio_t >= t_u - 0.3]
         before = [e for e in lis.history if e.kind == "speech_started" and e.audio_t < t_u - 0.3]
         detect = round((on_user[0].t - (rig.t0 + t_u)) * 1000, 1) if on_user else None
@@ -242,7 +282,8 @@ async def run_barge(sh: Shared, aec_name: str, replies: list) -> dict:
 
 
 async def amain(args) -> dict:
-    OPTS.update(duck_db=args.duck_db, pause_after_s=args.pause_after, ns=not args.no_ns, seed=args.seed)
+    OPTS.update(duck_db=args.duck_db, pause_after_s=args.pause_after, ns=not args.no_ns, seed=args.seed, stress=args.stress,
+                gate_latency=args.gate_latency)
     sh = Shared(not args.no_model)
     print("rendering replies...", flush=True)
     replies = [(t, AGENT_VOICES[i % 2], say(t, AGENT_VOICES[i % 2])) for i, t in enumerate(REPLIES)]
@@ -259,7 +300,10 @@ async def amain(args) -> dict:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("set", help="self | bargein | all (comma list ok)")
-    p.add_argument("--aec", default="webrtc", help="webrtc | none (comma list ok)")
+    p.add_argument("--aec", default="webrtc", help="webrtc | webrtc-nogate | none (comma list ok)")
+    p.add_argument("--stress", action="store_true", help="harder rooms, louder echo, noise and keyboard clicks")
+    p.add_argument("--gate-latency", choices=("auto", "hint"), default="auto",
+                   help="the echo gate's output latency: estimated from the audio, as on a device (auto), or the rig's")
     p.add_argument("--out", default="")
     p.add_argument("--no-model", action="store_true")
     p.add_argument("--duck-db", type=float, default=-18.0)

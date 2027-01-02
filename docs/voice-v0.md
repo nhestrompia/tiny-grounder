@@ -2256,7 +2256,489 @@ Checked after the fixes:
   w6-read-2 ("Lake Beckle").
 - w6-translate-1 ("goodnight" for "good night"), w6-define-1 and w5-open-1 fail with a correct transcript.
 
+## voice-aec: talk over spoken replies on laptop speakers (Jan 1, 2027)
+
+MVP requirement: people talk however they want. No headphones: the user talks over the agent's spoken replies on
+normal laptop speakers, and the agent never hears itself. Branch t3/voice-aec, on t3/voice-v0 after PR #60.
+
+### What runs (`speech/duplex.py` `make_duplex`, best first)
+
+| platform | mic path | gate while a reply plays | status |
+|---|---|---|---|
+| macOS | voice-processing I/O (`VPIOSource`, planner/speech/vpio_helper): Apple's AEC and noise suppression against the reply the helper itself plays; other apps' audio ducked as little as macOS allows (`AVAudioVoiceProcessingOtherAudioDuckingConfiguration`, advanced ducking off, level `.min`, macOS 14+) | `LevelGate` | built and type-checked; **never run** (it would open this Mac's mic). The default with spoken replies on once the helper is built. |
+| Windows | communications capture (`WasapiSource`, planner/speech/wasapi_helper): shared-mode WASAPI on the default communications endpoints, `AudioCategory_Communications`, `IAcousticEchoCancellationControl::SetEchoCancellationRenderEndpoint` to our render endpoint (Windows 11 22H2+), `IAudioEffectsManager` to see whether an AEC effect is on | `LevelGate` when Windows' AEC is on; else WebRTC AEC3 + `EchoGate` on the helper's raw capture | compiled with Windows' own csc and started once on the Windows VM: it opened both streams and reported `"aec":"none"` (the VM's virtual device has no AEC effect), then exited cleanly. **Not verified on real audio** (the VMs have none). |
+| both | `DeviceDuplex`: WebRTC AEC3 (the `aec` extra) + `EchoGate` | `EchoGate` | what the numbers below measure |
+| both | no canceller | — | headphones only |
+
+A helper that won't start (no mic permission, no device) falls back to AEC3 + the gate (`OSFirst`). AEC3 is the
+last fallback everywhere.
+
+### The double-talk gate (`speech/echogate.py`)
+
+The barge-in misses of v2/v3 were AEC3's suppressor removing the user's onset under loud echo, and the self-triggers
+were its residual in reverberant rooms, which Silero calls speech at any level. A gate on AEC3's output alone can't fix
+both (best v2 gate: 1 self-trigger and 43/60 barge-ins). So the gate looks at the raw mic beside AEC3:
+
+- **Echo prediction**, per FFT bin (512 window, 256 hop): the reference delayed by the output latency, smeared by a
+  reverb tail (110 dB/s), times a coupling learned only while AEC3 says the mic is echo alone. It starts at 0 dB and
+  moves up fast and down slowly, so it over-predicts rather than under.
+- **Unexplained energy**: mic power 13 dB above the predicted echo. A Wiener gain gives a near-end estimate (echo out
+  where it dominates, the user kept where they dominate); the gate's own Silero runs on it.
+- **Decision**, per listener frame while a reply (or its tail) is on: the user iff unexplained ≥ -42 dBFS and Silero
+  ≥ 0.5 on the near-end estimate, or ≥ -55 dBFS and ≥ 0.9. Otherwise the listener's VAD decides as before.
+- **Output latency** on a device: unknown at first (0–160 ms searched), then estimated by correlating the mic's and
+  the reference's per-bin log power; the window moves only when the peak moves ≥ 2 hops, and moving it keeps the
+  prediction continuous (the coupling is scaled up by at most 10 dB where the new window is lower).
+- **Clicks**: a 2 ms block of AEC3's output 12 dB above the rest of the window carries no unexplained energy
+  (keyboard clicks over the echo were the stress set's last self-triggers).
+- The decision rides on the audio: the gate pushes `gated` chunks (an ndarray with per-sample probabilities), released
+  one 512-sample frame at a time once decided (16–48 ms after the frame ends). The daemon's GatedSource, taps and its
+  inserted silence forward chunks unchanged, so decisions stay aligned.
+- **Own words**: a committed transcript that is ≥ 85% of our current or just-finished reply's words in order (3+
+  words) is ignored (`turns.is_echo`, "echo of our reply"), in case anything gets past the gate.
+- **VPIO / Windows AEC path** (`LevelGate`, no raw mic): while the reference's tail is loud, a frame counts only with
+  Silero ≥ 0.7, above -50 dBFS and within 25 dB of the reference tail. Untested on real devices.
+
+Rejected on the way (offline, runs/voice-aec/study, local only): a linear NLMS/FDAF canceller of our own (about 7 dB
+ERLE against the speaker's clipping: abandoned), an energy gate on AEC3's output (0 self-triggers cost 11/30
+barge-ins), `min` over a frame's two hops against clicks (barge-in 30 → 24 on the stress set), a harsher near-end
+suppression (no better), a stricter threshold until the latency is known (didn't fix the two stress cases; the
+window switch did).
+
+### Loopback rig (tools/voice_ux_echo.py, real time, AEC3 + the gate with the latency estimated as on a device)
+
+Same rig and cases as v2/v3: seed 0 is the set the earlier rounds tuned on, seed 1 the held-out draw. `--stress` is
+new: latency 10–120 ms, echo up to -3 dB, RT60 0.35–0.7 s, speaker drive 1–3, -42 dBFS noise and keyboard clicks (4 a
+second, -20 dBFS peaks). Stress seed 2 was looked at while fixing the click and latency-switch cases; stress seed 3
+was never looked at.
+
+| test | target | seed 0 (tuned in v2/v3) | seed 1 (held-out) | stress seed 2 (looked at) | stress seed 3 (never looked at) |
+|---|---|---|---|---|---|
+| 50 replies: self-triggers | 0 | **0** | **0** | **0** | **0** |
+| 30 barge-ins: detected | all | 30 | 30 | 28 ✗ | 29 ✗ |
+| barge-in ≤ 300 ms | ≥ 90% | **29/30 (97%)** | **29/30 (97%)** | 25/30 (83%) ✗ | **27/30 (90%)** |
+| barge-in p50 / p90 / max | — | 116 / 245 / 327 ms | 129 / 239 / 396 ms | 129 / 269 / 429 ms | 97 / 239 / 444 ms |
+| routed right | — | 23/30 | 21/30 | 18/30 | 15/30 |
+
+Before (AEC3 alone, the same rig): v2/v3 seed 1 had 10/50 self-triggers and 23/30 ≤ 300 ms; this round's no-gate runs
+had 9/50 and 23/30 (seed 1) and 11/50 and 21/30 (stress seed 2).
+
+- Every self set includes rooms with RT60 ≥ 0.35 s (167 of the 200 replies: 32 and 35 of seeds 0 and 1, all 100 stress replies; 101 at RT60 ≥ 0.5 s).
+- Barge-in latency is wall time from the user's first sample to the listener's onset event (when the reply ducks),
+  including the gate's release delay.
+- AEC3 + gate CPU: 0.018 s per audio second (AEC3 alone was 0.024 in v3 on a less loaded machine: the gate costs little).
+
+Offline, the same cases without real time or ducking (runs/voice-aec/study; s3 is the stress rooms with quieter users,
+-24/-30/-36 dBFS):
+
+| set | self-triggers / 50 | barge-ins ≤ 300 ms / 30 | p50 |
+|---|---|---|---|
+| s0 (seed 0) | 0 (AEC3 alone: 10) | 29 (22) | 93 ms (141) |
+| s1 (seed 1) | 0 (9) | 29 (22) | 104 ms (114) |
+| s2 (stress) | 0 (8) | 28 (16) | 110 ms (180) |
+| s3 (stress, quieter users) | 0 (10) | 19 (11) | 138 ms (191) |
+
+The thresholds were chosen on s0; s2 broke ties and found the click and latency-switch cases; s3 was examined for the
+two latency-switch self-triggers. With the rig's true latency instead of the estimate: 0 self-triggers on all four, 30/29/28/18 within 300 ms.
+
+### What routing still misses (not a gate problem)
+
+"Routed right" (the reply stops, pauses or goes on as it should) is 23/30 and 21/30 on seeds 0 and 1, about where v2/v3 were (17–22/30). The
+onsets are caught; the words aren't. Short commands said over the reply reach TinyASR through AEC3's suppressor, which
+removes them under double talk ("Stop." came back empty, "Open Notes." as "Over notes."). Neither the gate's near-end
+estimate (it carries the echo residual, which gets transcribed) nor the raw mic does better offline, and pausing the
+reply sooner (duck -30 dB, pause after 0.15 s) got 22/30, the same as the defaults. The OS cancellers (VPIO, the
+Windows AEC APO) are full-duplex designs and should do better here, but can't be measured without a device.
+
+### Clip benches (no regression check; tuned clips, TinyASR streaming, E4B on 8091)
+
+The gate only acts on gated chunks, and the own-words check only while a reply plays, so neither touches the clip
+benches. Run anyway: interrupts 32/34 (both misses are the recognizer's: "Cancel that." heard as "Hansle dad…", and
+"Wait, no, I meant Notes." whose first verdict is a hold, as in v3), 0 of 22 pauses cut early, 0 background requests
+started (3 E4B calls). Complete turns, A/B against t3/voice-v0 in three interleaved rounds: the same turn decisions,
+paired per-clip commit-time medians of -0.1, +4.7 and +9.6 ms, within-350 ms 29/29, 23/24, 19/23 (round 3 had two
+end-of-stream outliers on a loaded machine), 4 timeouts each. The listener's extra work is 1.5 µs per 32 ms frame.
+
+### The echo test (user-run)
+
+`grounder-voice echo-test [--aec auto|os|webrtc|none] [--tries 3] [--json]` plays three short replies while recording
+(stay quiet: any onset is a self-trigger), then a longer reply that asks you to talk over it, three times: caught or
+not, and the time from your voice starting (estimated from the gate's unexplained energy) to the reply ducking. Plain
+output, nothing recorded or sent; `--json` adds one line for the app's settings button. Tested on the loopback rig in
+the unit tests; never run here.
+
+On a Mac, from the repo root (speakers at your usual volume, no headphones; the terminal asks for microphone access the
+first time):
+
+```sh
+cd planner
+uv sync --extra speech --extra aec
+speech/vpio_helper/build.sh
+uv run grounder-voice echo-test               # macOS voice processing (what spoken replies use by default)
+uv run grounder-voice echo-test --aec webrtc  # the fallback: WebRTC AEC3 + the double-talk gate
+```
+
+On Windows: `powershell -File planner\speech\wasapi_helper\build.ps1`, then `uv run grounder-voice echo-test`.
+
+If the OS helper won't start, the report says so first (`OS path: FAILED`, with the helper's diagnosis), then the path
+it tested and `the app uses:` (the path a session with spoken replies takes: the same as `echo-test` without `--aec`).
+The talk-over latency is measured from the start of the last stretch where the gate sees both unexplained energy
+(≥ -55 dBFS) and near-end speech, so a late start over the reply's residual doesn't read as slow.
+
+### First run on a real Mac (Jan 1), and the -10875 fix
+
+The user's MacBook Pro: `echo-test` fell back to WebRTC AEC3 because the helper failed with `engine start: ...
+com.apple.coreaudio.avfaudio error -10875` (kAudioUnitErr_FailedInitialization). WebRTC AEC3 + the gate: 0/3
+self-triggers, 3/3 talk-overs caught at 160, 64 and 64 ms (`--aec webrtc`: 0/3, 3/3 at 1248, 96 and 128 ms; the 1248
+ms try was a late start).
+
+Cause: voice processing turns the engine's input and output into one duplex unit, and its client-side input format
+(the input node's output) must match its client-side output format (what the main mixer feeds the output node);
+otherwise the unit fails to initialise with -10875 ("AUVPAggregate: client-side input and output formats do not
+match"). The old helper never connected `mainMixerNode -> outputNode` itself, so the output side took the output
+device's format (stereo) against a mono voice-processed input. That is most likely when the mic and the speaker are
+different devices: the probe on that Mac shows `MacBook Pro Microphone` (48 kHz, 1 ch) in and `Steinberg UR12` (USB,
+48 kHz, 2 ch) out.
+
+The helper now builds Apple's UsingVoiceProcessing graph: the output node and main mixer exist first, voice
+processing is enabled while the engine is stopped, then `mainMixer -> output` and the input tap both get one
+explicit mono float format at the voice-processing rate; `prepare()`, `start()`. If that fails it tries the input
+node's own format on both sides, then the old implicit graph. Every attempt prints an `{"ev":"diag"}` line on stderr
+(formats before and after enabling, the step that failed, the error code), after one line with the default devices
+(names, nominal rates, channel counts, transport, whether they are the same device); `vpio-helper --probe` prints
+only that device line and opens nothing. A device change (`AVAudioEngineConfigurationChange`) rebuilds the graph.
+`HelperDuplex` keeps the diag lines and the echo test prints them when the OS path fails. If voice processing still
+refuses the USB-output pair, the fallback (WebRTC AEC3 + the gate) is what runs, and choosing the Mac's own speakers
+as the output should let voice processing start; the diagnosis says which.
+
+### For the engine daemon (t3/voice-engine)
+
+`speech.duplex.DuplexFeed` is an `engine.audio.Feed` (`start(push)` / `stop()`) for when `voice_replies` is on:
+
+- `source.open(DuplexFeed(device=settings.mic_device))` instead of `MicFeed(...)`;
+- `_speak(text)`: `samples = await asyncio.to_thread(tts.render, text)`, then `feed.say(samples, text)`; the phase
+  is `speaking` while `feed.speaking`, and `feed.player.done` is the event to wait on;
+- `_stop_speaking()`: `feed.stop_speaking()`;
+- `ReplyController(feed.player, listener)` ducks, pauses and stops the reply on the user's speech, and
+  `classifier.replying = lambda: feed.speaking`, `classifier.spoken = feed.player.recent_text`;
+- `feed.mode` says which path runs ("os (os)", "os (webrtc)", "webrtc", "none"), for the app's settings.
+
+Nothing on their branch was changed.
+
+### Left
+
+- Real devices: the Windows communications path is unmeasured; on the user's Mac the WebRTC fallback passed (0/3
+  self-triggers, 3/3 caught), and VPIO failed to start (-10875, fixed above, awaiting the user's rerun).
+- Routing of short commands said over the reply (above).
+- The quiet-user stress set: barge-in | set | self-triggers / 50 | barge-ins ≤ 300 ms / 30 | p50 |
+|---|---|---|---|
+| s0 (seed 0) | 0 (AEC3 alone: 10) | 29 (22) | 93 ms (141) |
+| s1 (seed 1) | 0 (9) | 29 (22) | 104 ms (114) |
+| s2 (stress) | 0 (8) | 28 (16) | 110 ms (180) |
+| s3 (stress, quieter users) | 0 (10) | 19 (11) | 138 ms (191) |
+
+The thresholds were chosen on s0; s2 broke ties and found the click and latency-switch cases; s3 was examined for the
+two latency-switch self-triggers. With the rig's true latency instead of the estimate: 0 self-triggers on all four, 30/29/28/18 within 300 ms._S3 offline at -30/-36 dBFS users under -3 dB echo.
+
+## voice-v8: dev-trace fixes, new dev sets (t3/voice-v8, Jan 1)
+
+The voice agent (`voice-v6.toml`, E4B splitter on :8091) against the current tiny-grounder. Only dev traces were read
+(`runs/voice/dev*`, the new v8 sets); no benchmark trace. No tiny-grounder code changed.
+
+**New dev sets.** `tools/voice_web_dev_v8.json` (34 Windows web requests: news, stock and crypto prices, GitHub
+stars, docs pages, shopping, maps, a chess site, page zoom, closing a tab, currency, tips, recipes, facts,
+definitions, translations, video play) and `tools/voice_dev_v8_mac.json` (12 Mac requests: definitions, four YouTube
+plays, facts, conversions, two TextEdit settings). Each has a checker. They are far from every benchmark text (word
+Jaccard < 0.5: `test_v8_dev_requests_are_far_from_benchmark_requests`, which prints only counts).
+
+**Load gate.** `VOICE_DEV_LOAD_GATE=6`: each task waits until the host's 1-minute load is under 6. Each row records
+its `load1`.
+
+### The fixes
+
+1. **Verbatim checks ignore line wraps** (fd311733). The answer and the page text are compared with whitespace runs
+   collapsed and ':' / '–' / '—' joiners normalised. The answer then takes the page's own spelling.
+2. **OCR text reaches the model** (fd311733). Root cause: Windows OCR lines come back from the receipt parser as a
+   list of strings, and `ocr_text` read only dicts, so every Windows OCR pass was empty. Now the OCR text is read
+   alone first, then OCR + tree text. There is no prompt cache in front of `_ask_json`. Grounding is unchanged: the
+   value must be in the text it was read from.
+3. **macOS YouTube results by find** (44b04dc4, 51695ef6, 9bf2d8ab). When Safari's walk shows no result links,
+   result links come from find, filtered as organic results:
+   - chapter marks ("0:00 Introduction") and channel names are dropped (one name under several results is a channel);
+   - a click that leaves the results page's address unchanged is retried;
+   - a play's followed result must stay on the player site (an ad leaving YouTube goes back to the next result).
+4. **Windows foreground popups** (44b04dc4). A small popup surface holding the foreground is closed by its dismiss
+   button, by ref. The label policy is ranked (Close, Not now, No thanks, Dismiss, Maybe later, Never translate…) and
+   never presses OK / Yes / Allow / Accept / Agree / Delete / Remove / Save / Send / Install / Sign in / Buy / Pay.
+   The refused input is retried once. No keyless keys.
+5. **Quit with several windows** (57e95b1a, 8457e1c4). Windows quits per window, by surface id (two windows can
+   share a title), up to 5:
+   - each window is opened and confirmed in front;
+   - Alt+F4 goes to its text editor's ref, not a tab (Notepad's tab strip swallowed the key);
+   - its own Close button by ref is used when the key is refused or closes nothing;
+   - the fresh window list decides "gone" (the server keeps a closed surface readable for ~15 s);
+   - a save prompt still asks; unsaved work is never discarded.
+6. **open_item** (dbd9632b, 20326aad, 8457e1c4):
+   - bounded: a failed open gives up within 14 s of the open key;
+   - a look first, then the app's own open-document list (read-only shell readback), then one raise without retries;
+   - macOS asks Launch Services which app opens the selected file. This Mac VM opens .aiff in Music, not QuickTime,
+     so m6-playfile-1 could never pass. Music is checked by its loaded track;
+   - Windows' "Select an app to open this .txt file" picker: the step's app and "Just once" by ref, never "Always".
+7. **General fixes from the v8 dev traces** (rounds 2–3):
+   - stock prices ("apple's share price", "one share of nvidia") open the quote page;
+   - a quote page's price is the bare number followed by its "(±x%)" change line (Windows OCR mixes Yahoo's columns);
+   - an unknown price is searched as "<x> price";
+   - "the docs for X" on a reference site opens its first result;
+   - a browser zoom step (Ctrl/Cmd + '=' / '-' by ref, verified by Edge's zoom level);
+   - tips use the search engine's calculator ("20% of 64");
+   - "convert 200 pesos into dollars" asks for a value, not a file edit;
+   - a conversion always reads its value;
+   - a spelled count ("three") answers a how-many;
+   - "how to cook X" searches X's recipe, also on the model's split path;
+   - "start a … video", "i want to watch", "throw on / stick on / pop on" are plays;
+   - a model's search query of the request's own words in another order is taken, and a search for a question reads
+     its answer;
+   - a question's search with no app in the plan is a web search in the browser (an Edge "Translate page" bubble in
+     front took the in-app search path);
+   - "check the <x> count/price" reads the value;
+   - the search step's title check matches words, not letters ("of" inside "Profile");
+   - a translation is copied with the translator page's own "Copy translation" button (by ref) and read back from the
+     clipboard through the target's shell (`Get-Clipboard` / `pbpaste`). The copy must be non-empty, at most 400
+     characters, and differ from the source text in the page's `text=` address; else the usual read. OCR dropped or
+     swapped the accents ("bibliothèque" read as "bibliothéque", "buenos días" as "buen dia"). Side effect: the clipboard holds the translation;
+   - every verified open keeps its arguments: the quote rule and the translation copy read them there. A "price" or
+     "translate" open is not a navigation intent, so before 01a32b72 / 882096dc neither rule ever ran live; the unit
+     tests had set the navigation-only field by hand;
+   - a play's results-page links skip channel avatars ("Go to channel X") on the tree path too (Windows followed a
+     channel avatar as the first result);
+   - a count question's answer must not count another noun on the page ("Vue has 124 repositories" for "how many
+     github stars"): the plural word right after every occurrence of the number must be the asked noun, a modifier,
+     or nothing.
+8. **Safety: system appearance only when asked** (305450e7). In the baseline, a split turned Mac dark mode on for
+   "make textedit start new documents as plain text". The appearance setting and the dark-mode toggle are now
+   refused unless the request is about dark/light mode, theme or appearance. The VM was put back in light mode at
+   once (under the Mac lock), and the v8 Mac settings tasks' cleanup also sets light mode.
+
+
+### Results
+
+"Before" is the baseline at a5772ce2 (the branch point) for the v8 sets, and the voice-v7 step-1 records for the v5+v6
+sets. Pass counts use the fixed checkers (see Disclosure). No Haiku runs on this branch.
+
+| set | before: pass / claimed-but-failed | after: pass / claimed-but-failed | code measured |
+|---|---|---|---|
+| Win web v8 (34) | 15 / 2 | **31 / 0** | composite, 709fc07b → 1e6fbb91 (below) |
+| Mac v8 (12) | 3 / 3 | **10 / 0** | efbb77b8, after the VM restart (9 / 0 at 9bf2d8ab) |
+| Win v5+v6 regression (37) | 32 / 0 (first pass 29) | **36 / 0**, first pass | f786d4d1 |
+| Mac v5+v6 regression (35) | 31 / 0 | **34 / 0** | efbb77b8 (also 34 / 0 at 9bf2d8ab) |
+| keep-browser sequence, Win (8) | 6 / 0 (first attempt 0/8) | **8 / 0**, first attempt | f786d4d1 |
+
+The Win v8 composite takes each task's last run. 27 tasks come from 709fc07b. The rows later rounds changed were rerun:
+- stock ×2 and stars ×2 at 01a32b72;
+- zoom-1 at f786d4d1;
+- play ×2 at 89c4182b;
+- translate ×2 at 1e6fbb91.
+
+Every earlier row of those tasks is kept in its run directory. The Win v5+v6 pass at f786d4d1 reran all 37 tasks,
+dev7's failures included.
+
+**Latency (tools/voice_latency.py: plan ready / first action / done; median, p90):**
+
+| set | before | after |
+|---|---|---|
+| Win web v8 | 0.62 / 0.67 / 4.18 s, p90 0.81 / 0.79 / 9.48 s | 0.62 / 0.68 / **3.54 s**, p90 0.78 / 0.86 / 10.02 s |
+| Mac v8 | 0.75 / 0.76 / 11.04 s, p90 1.08 / 1.89 / 16.66 s | 0.67 / 0.67 / 11.88 s, p90 1.32 / 1.79 / 21.27 s |
+| Win v5+v6 | done 6.09 s, p90 15.31 s | 0.61 / 0.62 / **5.76 s**, p90 0.71 / 0.72 / 15.78 s |
+| Mac v5+v6 | plan 0.81 s, done 8.18 s, p90 43.68 s | 0.62 / 0.62 / **4.59 s**, p90 1.87 / 1.87 / 16.19 s |
+| keep-browser sequence | n/a | 0.64 / 0.79 / 10.81 s, p90 15.55 s |
+
+- The median done is better on both regression sets and on Win v8; the Win v5+v6 p90 is 0.5 s worse.
+- **Miss:** Mac v8's median done is 0.8 s slower and its p90 4.6 s slower. More requests now do the work (four YouTube
+  plays that used to stop early, reads that used to end unverified). One Safari find on a long Wikipedia page took
+  19.6 s.
+
+### Remaining failures
+
+- **w5-open-1** (Win): the VM has no default app for .txt, so Windows shows "Select an app to open this .txt file".
+  That picker is not in tiny-grounder's window list, so the picker step finds no refs. open_item gives up in time,
+  but the replan's file search adds about 15 s (35.6 s in all).
+- **w8-chess-1:** no rule opens a named site's sub-page ("the daily lichess puzzle"); the agent asks which one.
+- **w8-stars-1/2:**
+  - Bing's results page for "vue framework github stars" shows no star count. The read is refused (it was "124",
+    a repository count, before round 3h).
+  - For the Rust repository, the site rule opened github.com's home page, not the repository.
+- **m8-convert-2:** a Bing cookie banner in Safari covers the converter. The model's hallucinated "62.1371" was
+  refused as not on the page.
+- **m8-settings-1/2:** there is no TextEdit settings step; the agent asks.
+- **m6-playfile-1:** not passing after the Music fix; not diagnosed further (Mac VM down).
+- **w8-translate-2** passes, but the answer at 1e6fbb91 was the page's example phrase "Un livre de bibliothèque", not
+  the bare word.
+
+### Disclosure
+
+- **Checker fixes, with rescoring** (tools/voice_dev_rescore.py rescores from each row's recorded title and answer,
+  keeping `<id>.row.orig.json`; GUI-checked tasks were rerun instead):
+  - m6-playfile-1 accepts Music: this VM opens .aiff in Music;
+  - w8-define-2 and m8-define-2 take more correct definitions;
+  - the play checks exclude only the results page's own title (a video titled "Jazz Piano Music 10 Hours" was scored
+    as the results page);
+  - the zoom checks close Edge gracefully before reading Preferences (Edge writes the zoom on close). w8-zoom-1
+    accepts any positive `zoom_level`: Edge stores log1.2 of the zoom, so 110% is 0.52, and the old `[1-9]` failed a
+    correct zoom;
+  - w8-translate-1 takes "buenos días" or "buen día": the old pattern wanted "buen días", and Google Translate shows
+    "buen día";
+  - w8-translate-2 compares the accent loosely, because the request asks the meaning, not the spelling.
+- **Translations:**
+  - the "Copy translation" + clipboard path (round 3g) never ran on Windows: Edge's tree doesn't expose the button.
+    It is untested live on Mac (VM down);
+  - on Windows, an OCR-only translation answer now says "(read from the screen; the accents may be off)".
+- **Shell:** the shell use is read-only readbacks (the app's open-document list, the Launch Services default app, the
+  clipboard), except the Copy translation click, which overwrites the clipboard.
+- **Dark mode:** in the baseline, one split turned Mac dark mode on (fix 8). The VM was put back in light mode at
+  once.
+- **Load:** host load was 6–7.5 for most of the day, from other work on the host. Every task waited for load1 < 6,
+  and each row records its load1. No load sample I took was above 15.
+- **Head switches:** some runs were stopped between tasks when a later round touched their code; their rows are in
+  `*-dropped-*` and `aborted-*` directories and are not counted.
+- **f-seq:** the first keep-browser sequence ran next to my own v8 tasks, whose setup closes Edge. Two of its
+  requests found no browser, so it was rerun whole and alone (i-seq). Other agents' tasks (t3/voice-ux,
+  t3/voice-tinyasr) shared the VM locks throughout.
+- **Mac VM:** WindowServer crashed at 18:52 VM time, after a Jetsam event at 18:14. Mac runs after 9bf2d8ab are parked
+  as "VM down, not run": m8-play-1..4 on fa7c9f6e are in `g-mac8-vm-down/` with a note. Mac v8 rounds 3c–3l are not
+  measured on Mac.
+- **Merge:** t3/voice-v0 (PRs #58–#60) was merged in after the runs. It conflicted only in tools/voice_dev.py (the row
+  fields) and in new definitions in split.py, and the interrupt hook is intact. The last two Win v8 reruns (89c4182b,
+  1e6fbb91) include the merge.
+- **Planner tests at 1e6fbb91:** 1061 passed, 8 skipped.
+
+### Review fixes (PR #61 review, 4c2206dd)
+
+Ten fixes from the PR review, each with a regression test that fails on the old code:
+1. `shell.parse_kv` reads `CLIP64=` as a whole-line key. Before, the digits in the key and the base64 "=" padding
+   kept it from parsing, so `clip_text` was always empty. The test goes through the real `readback`.
+2. `do_zoom` checks the find receipt before iterating it (a None receipt raised).
+3. `copied_translation` reads the clipboard before the click; it never clears it, because it is the user's. An
+   unchanged copy is rejected, and so is a copy that neither the page's text nor its OCR text (accents aside) shows.
+4. `web_question` treats these as a desktop search: a folder, file or app step in the plan; a place on the computer in
+   the request ("where's my report in downloads?"); an app window in front ("Downloads - File Explorer"). A browser
+   bubble is still not an app window.
+5. `complete_web` adds a question's read only to a web search plan. The added read is `web_only` and is skipped when
+   the search ran in a desktop app.
+6. `found_results` keeps a label found twice once (a thumbnail and its title link). Only a short, non-video-like
+   repeated label is taken for a channel.
+7. `counts_other_noun` takes the first plural after "how many" ("people", not "live"). It refuses only a known other
+   page metric (repositories, forks, followers, views…); synonyms and unknown words ("residents") pass.
+8. A bare "zoom in/out" with an app window in front zooms that app with the same keys, unverified (Preview, Photos).
+   The browser's zoom needs a page, site, tab or browser named, or the browser in front.
+9. `quit_windows` checks for the save prompt first, and counts a window gone only when a fresh window list lacks it. A
+   save dialog returned as its own surface had counted as gone.
+10. `APPEARANCE_ASK` needs dark/light/night mode, a theme, the appearance or "go dark"; never a bare "night"/"light".
+
+**Windows rerun at 4c2206dd:**
+
+| set | pass | claimed-but-failed |
+|---|---|---|
+| Win web v8, all 34 | 31/34 | 0 |
+| Win v5+v6, the 19 tasks these fixes touch (files, folders, quit, plays, translations, every question) | 18/19 | 0 |
+
+- **Fails:**
+  - w8-chess-1 and w8-stars-2, as before;
+  - w8-play-2: this time a real video was picked, but neither its click nor Enter left the results page. It passed at
+    89c4182b, so it is intermittent;
+  - w5-open-1: the "Select an app" picker, as before.
+- w8-stars-1 now passes.
+- **Load gate:** this rerun is a correctness check. Host load stayed around 6–8, so after its first 16 tasks it ran
+  with the gate at load1 < 8, pausing above 15. Its latency is not used, and the latency tables above stand.
+- **My process error:** when I switched gates, a wrapper script's retry loop restarted a second runner on the same
+  output directory. The two runners shared the per-task lock, and each task ran once (one session per trace). Some
+  rows' wall times include waiting for that lock.
+- **Screen-read note:** it also lands on translations without accents ("Vielen Dank (read from the screen; …)").
+- **Planner tests at 4c2206dd:** 1072 passed, 8 skipped.
+
+### Mac after the VM came back (4bf8d39a)
+
+**Two Mac fixes from the dev traces** (unit-tested; not measured live, see below):
+- **m6-playfile-1:** Finder's open sent the .aiff to Music, the Mac's default. The step then:
+  - read Music's now-playing track once, about 2 s later, before Music had imported and started the file;
+  - raised a "doorbell recording" window that a player never has, in two 5.8 s timeouts, which used up the 14 s
+    budget.
+
+  A player (Music, TV) is now polled for its now-playing track within the budget and never raised by the file's
+  name.
+- **m8-convert-2:** Safari's find lists Bing's consent buttons as role-less navigation matches (`{"type":
+  "navigation", "text": "Reject"}`). The decline wanted role "button", so the banner stayed over the converter. On
+  macOS, a role-less navigation match whose whole label is a decline now counts. A sentence or plain text that
+  mentions "Reject" does not.
+
+**4bf8d39a also:** two comments now use a generic file name, since `test_planner_comments_name_no_task_values`
+flagged a task value. Planner tests: 1075 passed, 8 skipped. Root `tests/`: 3416 passed, 81 skipped.
+
+**Mac passes at 4bf8d39a: not counted.**
+- **What happened:** the Mac v8 set (12) and the Mac v5+v6 regression (35) ran under a VM guard. Before each task
+  the guard checked that WindowServer was up, free memory was at least 25% and the VM's load was at most 12. It also
+  read the appearance after each task.
+- **The VM stayed healthy:** 66–71% free memory, 0 swapouts, WindowServer up, light mode after every task.
+- **Why the rows don't count:** since the VM's re-login, `NSWorkspace.frontmostApplication` is nil for every ssh
+  process (a JXA probe over ssh returns nil, while System Events still sees Safari in front). tiny-grounder's
+  `axdump` therefore reports "no frontmost application" / "the target application did not become frontmost", and
+  every GUI step failed. Only shell-verified tasks passed (1/12, 11/35), with 0 claimed-but-failed.
+- **Where they are:** the rows are in `mac-no-frontmost-4bf8d39a/`.
+- **The guard now stops at once** when that probe returns nil.
+- **Still needed:** the VM's GUI session has to be fixed, which is not mine to do: it needs the VM GUI. The last
+  valid Mac measurement is still 9bf2d8ab (Mac v8 9/12, Mac v5+v6 34/35).
+
+### Mac after the VM restart (efbb77b8)
+
+- **VM state before the runs:** the user restarted the VM. `NSWorkspace.frontmostApplication` works over ssh again
+  (TextEdit in front, so no `open -a Finder` was needed). One read-only tiny-grounder snapshot through
+  `tools/vm_mcp` returned a normal ax tree. macOS had restored the earlier leftover apps (Calculator, Safari,
+  TextEdit, Notes, Maps, Tips, Contacts, Photos). They were closed the way the Mac bench's `quit_app` does it (quit
+  saving no, then kill), Finder's windows were closed, and only Finder was left, in light mode. Before that, another
+  agent's Grounder Voice test app was in front (mock engine, its own screenshots). The runs waited until it had quit
+  on its own.
+- **Guard:** the same VM guard as before, plus the host load gate at 6. Free memory stayed between 57% and 83% with
+  0 swapouts, WindowServer stayed up, and every task ended in light mode.
+
+| set | 9bf2d8ab (last valid) | **efbb77b8** | claimed-but-failed |
+|---|---|---|---|
+| Mac v8 (12) | 9 / 12 | **10 / 12** | 0 |
+| Mac v5+v6 regression (35) | 34 / 35 | **34 / 35** | 0 |
+
+- **Changed rows:**
+  - m8-convert-2 now passes: Bing's consent buttons are declined (decline_button).
+  - m8-play-4 now fails, honestly: YouTube's first result was a sponsored card that leads to epidemicsound.com. The
+    click left youtube.com, and the agent stopped and said so.
+- **Still failing:** m8-settings-1 and m8-settings-2 (TextEdit settings, no skill for them), and m6-playfile-1.
+  m6-playfile-1 is now an honest stop within the open budget ("did not start playing in Music") instead of raising
+  the window by the file's name.
+- **Latency (plan / first / done, median, p90):**
+  - Mac v8: 1.75 / 1.75 / 17.31 s, p90 4.16 / 4.17 / 37.52 s (9bf2d8ab: 0.67 / 0.67 / 11.88 s, p90 21.27 s).
+  - Mac v5+v6: 0.64 / 0.69 / 6.21 s, p90 1.95 / 2.69 / 22.58 s (9bf2d8ab: 0.62 / 0.62 / 4.59 s, p90 16.19 s).
+- **Why the runs are slower:** the VM is slower after the restart, not the code. tiny-grounder's own `open` and
+  Safari acts take longer: `open Maps` took 9.6 s against 5.4 s, with identical planner steps. An interleaved A/B
+  in the same window (old, new, old, new; the 9bf2d8ab and efbb77b8 worktrees) gave:
+  - m5-maps-1: 7.9 / 5.7 s old against 7.3 / 5.4 s new;
+  - m5-read-1: 23.6 / 29.2 s old against 32.0 / 28.4 s new.
+  No file under grounder_tool/, grounder/ or demo/ differs between the two heads. The Mac v8 plan median is also
+  higher (1.75 s against 0.67 s). During the runs the host shared the GPU with other agents' model servers and a
+  distillation job; the load gate only holds a task's start. These latencies are therefore not comparable with the
+  9bf2d8ab ones, and they are not claimed as a regression or an improvement.
+- **The m8 play answers** say "opened ''" (the opened video's name is empty on macOS), although the checker sees the
+  video playing. It's cosmetic; left for later.
+
 ## Known gaps
+
+- **voice-aec:** on the loopback rig, 0/50 self-triggers on all four sets (seeds 0 and 1, two stress sets with
+  RT60 up to 0.7 s and keyboard clicks), and 29/30 barge-ins within 300 ms on seeds 0 and 1. Stress seed 2 is at
+  25/30 (target 90%). Routing of short commands said over the reply is still 21–23/30: AEC3 removes the words. VPIO
+  (now the macOS default) and Windows communications capture are built but not measured on real audio: the user's
+  `grounder-voice echo-test` is the first check. See the voice-aec section.
+
+- **voice-v8:** Win web v8 31/34 with 0 claimed-but-failed (15/34, 2 before). Mac v8 10/12 with 0 (3/12, 3 before), on
+  efbb77b8 after the VM restart. Regressions: Win v5+v6 36/37, Mac v5+v6 34/35, keep-browser sequence 8/8. The Mac
+  medians after the restart are slower, as is 9bf2d8ab's code in the same window (VM speed, not the code). Still open: the Windows "Select an app" picker is not in
+  tiny-grounder's window list, a named site's sub-page (lichess puzzle), the GitHub star counts, YouTube's
+  sponsored first result on Mac, and TextEdit settings. See the voice-v8 section.
 
 - **voice-ux v3:** short commands are at 90.6% tuned and 81.9% held-out (target 95%). The listener no longer drops
   short words. What's left is the recognizer. Held-out interrupts are at 88% (target 90%). Background requests

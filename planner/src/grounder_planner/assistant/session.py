@@ -231,6 +231,12 @@ BROWSER_SUFFIX = re.compile(r"(?i)(?:\s+[-–—]\s+(?:(?:personal|work|profile 
                             r"(?:mozilla )?firefox|safari))+\s*$")
 
 
+# a place on this computer a request names: a search there is the file browser's, never the web's
+DESKTOP_PLACE = re.compile(r"(?i)\b(?:in|on|from|under) (?:(?:my |the )?(?:downloads?|documents?|desktop)\b|"
+                           r"my (?:pictures|music|videos|home)\b|(?:my |the )?[\w-]+ folder\b)"
+                           r"|\bmy (?:files?|folders?|computer|pc|mac|documents|downloads)\b")
+
+
 def is_browser_title(title: str) -> bool:
     t = clean_title(title)
     return any(b in t for b in ("Microsoft Edge", "Safari", "Google Chrome", "Firefox")) or t.endswith(" - Edge")
@@ -338,6 +344,70 @@ UNSAFE_KEY_WINDOW = re.compile(r"(?i)\b(?:microsoft teams|teams|slack|discord|ou
                                r"|powershell|command prompt|\bcmd(?:\.exe)?\b|terminal|windows terminal|bash|\bssh\b")
 
 
+# v8: an Edge popup or flyout in front of the browser (a translate offer, a restore bubble) is closed by its own
+# dismiss button, by ref; a button that agrees to, saves, deletes or allows something is never pressed
+DISMISS_LABELS = (re.compile(r"(?i)^close$"), re.compile(r"(?i)^not now$"), re.compile(r"(?i)^no,? thanks$"),
+                  re.compile(r"(?i)^dismiss$"), re.compile(r"(?i)^maybe later$"), re.compile(r"(?i)^never translate\b.{0,40}$"))
+NEVER_PRESS = re.compile(r"(?i)\b(?:ok|okay|yes|allow|accept|agree|delete|remove|save|send|install|sign in|buy|pay)\b")
+POPUP_MAX_CONTROLS = 12
+
+
+def dismiss_label(label: str) -> int | None:
+    """The rank of a dismiss button's label (lower is preferred: Close first), None when it is not one."""
+    lab = " ".join((label or "").split())
+    if not lab or NEVER_PRESS.search(lab):
+        return None
+    return next((i for i, pat in enumerate(DISMISS_LABELS) if pat.match(lab)), None)
+
+
+def popup_dismiss_ref(front: Receipt | None, target: str) -> str | None:
+    """The dismiss button of a small popup surface that holds the foreground in place of ``target`` (the window the
+    input was for): another surface, not a terminal, a chat app, a browser window or an app's document window
+    ("report.txt - Notepad"), with at most POPUP_MAX_CONTROLS controls. None when it isn't one."""
+    if front is None or not getattr(front, "ok", False) or not front.surface or front.surface == target:
+        return None
+    data = front.data if isinstance(front.data, dict) else {}
+    surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    title = clean_title(str(surf.get("title") or active_title(front) or ""))
+    if not title or UNSAFE_KEY_WINDOW.search(title) or SHELL_WINDOW.search(title) or is_browser_title(title) \
+            or re.search(r"\s[-\u2013\u2014]\s", title):
+        return None
+    controls = {str(e["ref"]): e for e in elements_of(front) if e.get("ref")}
+    if not controls or len(controls) > POPUP_MAX_CONTROLS:
+        return None
+    ranked = sorted(((dismiss_label(elem_label(e)), ref) for ref, e in controls.items()
+                     if "button" in str(e.get("role") or "button").casefold()), key=lambda x: (x[0] is None, x[0] or 0))
+    return ranked[0][1] if ranked and ranked[0][0] is not None else None
+
+
+QUIT_KEY_ROLE = re.compile(r"(?i)^(?:document|textbox|edit|pane|text)$")
+
+
+def quit_key_ref(elements: list[dict[str, Any]]) -> str | None:
+    """v8: the ref Alt+F4 is pressed on: the window's document or text editor, else its first control that is not a
+    tab, menu item or Close button (a tab keeps the key in Notepad's tab strip)."""
+    es = [e for e in elements if e.get("ref")]
+    doc = next((e for e in es if QUIT_KEY_ROLE.search(str(e.get("role") or ""))), None)
+    if doc is None:
+        doc = next((e for e in es if not re.search(r"(?i)tab|menu", str(e.get("role") or ""))
+                    and elem_label(e).strip() != "Close"), None)
+    if doc is None and es:
+        doc = es[0]
+    return str(doc["ref"]) if doc is not None else None
+
+
+def refused_after_focus(receipt: Receipt | None, actions: list[Any]) -> bool:
+    """An act whose input was refused for foreground focus with only focus steps before it: nothing was typed or
+    pressed, so the act can run again."""
+    if not input_refused(receipt):
+        return False
+    steps = (receipt.data or {}).get("steps") if isinstance(getattr(receipt, "data", None), dict) else None
+    if not isinstance(steps, list):
+        return False
+    failed = next((i for i, st in enumerate(steps) if isinstance(st, dict) and st.get("status") == "failed"), None)
+    return failed is not None and all(isinstance(a, dict) and a.get("op") == "focus" for a in actions[:failed])
+
+
 def is_search_results(address: str) -> bool:
     """A search engine's results page (Bing, Google, DuckDuckGo, Yahoo): never the page of another site that was asked
     for, even when the query names that site ("bing.com/search?q=ebay" is not eBay). A map or another service of the
@@ -349,6 +419,12 @@ def is_search_results(address: str) -> bool:
     if site_stem(host) not in SEARCH_ENGINES:
         return False
     return bool(re.match(r"(?:search\b|html\b|\?|(?:images|videos|news|shop)/search\b|$)", path))
+
+
+def addr_key(address: str) -> str:
+    """v8: an address compared as a page: no scheme, no "www.", no trailing slash, casefolded."""
+    a = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(address or "").casefold().strip())
+    return re.sub(r"^www\.", "", a).rstrip("/")
 
 
 def is_address(value: str) -> bool:
@@ -580,10 +656,76 @@ def organic_links(receipt: Receipt | None, play: bool = False) -> list[dict[str,
         if lab.endswith("?") or SECTION_SKIP.match(lab) or (ctx and SECTION_SKIP.search(ctx.split(" · ")[-1].strip())):
             continue
         out.append(e)
+    if play:
+        # v8: a results page's channel avatar ("Go to channel X") and chapter marks are links too, never the video
+        out = [e for e in out if not NOT_A_VIDEO.search(" ".join(elem_label(e).split()))]
     videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
     if play:
         return videos[:1] + [e for e in out if e not in videos[:1]]
     return [e for e in out if e not in videos] or out
+
+
+RESULT_FILLER = frozenset("youtube music video videos song songs playlist mix sounds sound watch play listen "
+                          "chill relaxing best new latest".split())
+
+
+def result_words(args: dict[str, Any]) -> list[str]:
+    """A results page's query words that a result's own label names ("lofi" for "chill lofi youtube music"): the
+    navigation's query without the site's name and generic media words, longest first, at most two."""
+    site = set(re.findall(r"[a-z0-9]+", str(args.get("site") or "").casefold()))
+    words = [w for w in query_words(str(args.get("site_query") or args.get("query") or ""))
+             if len(w) > 2 and w not in site and w not in RESULT_FILLER]
+    return sorted(dict.fromkeys(words), key=len, reverse=True)[:2]
+
+
+def found_results(matches: list[dict[str, Any]], query: str, title: str, play: bool) -> list[dict[str, Any]]:
+    """Result links among find matches (macOS: a video site's results sit in the tree's navigation, where a walk at
+    the reading budget never reaches them): links only (a navigation match carries no role), never the search
+    field's echo of the query, the tab's own title, the site's chrome or a short control. The organic filters, and
+    with ``play`` the first video first."""
+    q, t = " ".join(query.casefold().split()), " ".join(clean_title(title).casefold().split())
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in matches:
+        ref, role, lab = str(m.get("ref") or ""), str(m.get("role") or ""), " ".join(elem_label(m).split())
+        if not ref or ref in seen or len(lab) < 12:
+            continue
+        if role and "link" not in role.casefold():
+            continue
+        if not role and str(m.get("type") or "") != "navigation":
+            continue
+        low = lab.casefold()
+        if low == q or (t and low in t) or low.endswith(" - youtube"):
+            continue
+        if BROWSER_CHROME.search(lab) or RESULT_SKIP.search(lab) or RESULT_CONTROL.match(lab) or SECTION_SKIP.match(lab) \
+                or lab.endswith("?"):
+            continue
+        seen.add(ref)
+        out.append(m)
+    if play:
+        # v8: a video site's results also link chapter marks ("0:00 Introduction") and channels ("X - Topic", one
+        # channel's name under several results): never the video itself. One label under two refs is often one
+        # result (its thumbnail and its title link, or two query words' finds): it is kept once, and dropped as a
+        # channel only when it is short and not video-like
+        counts: dict[str, int] = {}
+        for e in out:
+            counts[norm_label(elem_label(e))] = counts.get(norm_label(elem_label(e)), 0) + 1
+        kept: list[dict[str, Any]] = []
+        labels: set[str] = set()
+        for e in out:
+            lab, key = " ".join(elem_label(e).split()), norm_label(elem_label(e))
+            if key in labels or NOT_A_VIDEO.search(lab):
+                continue
+            if counts[key] >= 2 and len(lab.split()) <= 4 and not VIDEO_LABEL.search(lab):
+                continue
+            labels.add(key)
+            kept.append(e)
+        out = kept
+    videos = [e for e in out if VIDEO_LABEL.search(elem_label(e))]
+    return (videos[:1] + [e for e in out if e not in videos[:1]]) if play else ([e for e in out if e not in videos] or out)
+
+
+NOT_A_VIDEO = re.compile(r"(?i)^\d{1,2}:\d{2}(?::\d{2})?\b|^subscribe\b|\s-\stopic\.?$|^view full playlist\b|^(?:shorts|channel)$|^go to channel\b")
 
 
 def main_text(receipt: Receipt | None) -> str:
@@ -641,6 +783,10 @@ MAC_VIEWERS = ((r"(?i)\.(?:aiff?|wav|mp3|m4a|aac|mov|mp4|m4v)$", "QuickTime Play
                (r"(?i)\.(?:pdf|png|jpe?g|gif|heic|tiff?)$", "Preview"))
 
 
+# v8: a count the page spells out ("three hearts") is a number too
+NUMBER_WORD = re.compile(r"(?i)\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+                         r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+                         r"ninety|hundred|thousand|million|billion|dozen)\b")
 DEFINE_ASK = re.compile(r"(?i)\b(?:meaning|define|definitions?)\b|\bmeans?\s*[?.!]*\s*$|\bdoes\b.*\bmean\b")
 USAGE_NOTE = re.compile(r"(?i)^(?:it\s+|this\s+)?(?:suggests|implies|stresses|emphasizes|applies to|may apply|is applied|"
                         r"connotes|carries the idea)\b")
@@ -649,22 +795,48 @@ HEADING_WORDS = frozenset("definition definitions meaning meanings define define
                           "vocabulary com word pronunciation".split())
 
 
+JOINER = re.compile(r"\s*([:\u2013\u2014])\s*")
+
+
+def flat(text: str) -> str:
+    """Text as compared verbatim: casefolded, every whitespace run (a line wrap too) one space, and a ':' or dash
+    joined to the next word without a space ("companionship:SOCIABLE") the same as with one."""
+    return " ".join(JOINER.sub(r"\1 ", text or "").casefold().split())
+
+
+def folded(text: str) -> str:
+    """``flat`` with the accents dropped ("bibliothèque" ~ OCR's "bibliothéque" ~ "bibliotheque")."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", flat(text)) if not unicodedata.combining(c))
+
+
+def page_span(value: str, body: str) -> str:
+    """``value`` as the page text spells it (its own words and joiners, a line wrap read as one space): the answer
+    the finish rule finds verbatim in what was read. ``value`` unchanged when the page has no such span."""
+    toks = re.findall(r"[^\s:\u2013\u2014]+|[:\u2013\u2014]", value or "")
+    if not toks:
+        return value
+    m = re.search(r"\s*".join(re.escape(t) for t in toks), body or "", re.I)
+    return " ".join(m.group(0).split()) if m else value
+
+
 def answer_problem(request: str, value: str, body: str, title: str) -> str:
     """Why ``value`` is not an answer to ``request`` read from the page body ("" when it is one): it must be in the
-    page's own text (not only its title), not a generic word, and of the value type the request asks for."""
+    page's own text (not only its title), not a generic word, and of the value type the request asks for. v8: the
+    value and the text are compared with line wraps and runs of spaces collapsed (an OCR line break inside a quoted
+    definition is not a different text)."""
     v = (value or "").strip()
     if not v:
         return "no answer in the page text"
     if v.casefold() in GENERIC_VALUE:
         return f"{v!r} is not an answer"
-    low = body.casefold()
-    if v.casefold() not in low:
+    low, fv, ft = flat(body), flat(v), flat(title)
+    if fv not in low:
         return "the answer is not in the page text"
-    if title and (v.casefold() in title.casefold() or title.casefold() in v.casefold()) and low.count(v.casefold()) <= 1 \
-            and len(v) > 20:
+    if ft and (fv in ft or ft in fv) and low.count(fv) <= 1 and len(v) > 20:
         return "the answer is only the page's title"
-    page = BROWSER_SUFFIX.sub("", clean_title(title or "")).strip(" .").casefold()
-    if page and (v.strip(" .").casefold() == page or (len(v) > 20 and v.strip(" .").casefold() in page)):
+    page = flat(BROWSER_SUFFIX.sub("", clean_title(title or "")).strip(" ."))
+    if page and (fv.strip(" .") == page or (len(v) > 20 and fv.strip(" .") in page)):
         # v6: the tab's own title, however often the page repeats it ("WORD Definition & Meaning - Site")
         return "the answer is only the page's title"
     if DEFINE_ASK.search(request):
@@ -678,10 +850,82 @@ def answer_problem(request: str, value: str, body: str, title: str) -> str:
             # v6: a dictionary's synonym discussion ("... suggests a quick vanishing") compares words; it is not the
             # word's own definition
             return f"{v[:60]!r} is a usage note, not the meaning"
-    if NUMBER_ASK.search(request) and not re.search(r"\d", v):
+    if NUMBER_ASK.search(request) and not re.search(r"\d", v) and not NUMBER_WORD.search(v):
         return f"the question asks for a number and {v!r} has none"
     if TIME_ASK.search(request) and not re.search(r"\d|\b(?:noon|midnight|today|tomorrow|yesterday)\b", v, re.I):
         return f"the question asks for a time or date and {v!r} has none"
+    other = counts_other_noun(request, v, body)
+    if other:
+        return f"{v!r} counts {other}, not what was asked"
+    return ""
+
+
+COUNT_NOUN_ASK = re.compile(r"(?i)\bhow many ((?:[a-z]+ ){0,3}[a-z]+)|\b([a-z]+) (?:count|total)\b|\bnumber of ([a-z]+)")
+IRREGULAR_PLURALS = frozenset(("people", "children", "men", "women", "feet", "teeth", "mice", "geese", "sheep", "fish",
+                               "deer", "staff", "police", "cattle"))
+# the counts a page shows next to each other (a repository's stars, forks and watchers; a channel's views and
+# subscribers): a number labelled by one of these is not a count of another. Any other word after a number is
+# unknown and never a mismatch ("14 million residents" for "how many people")
+PAGE_METRICS = frozenset(("repositories", "repos", "forks", "followers", "following", "watchers", "watching", "issues",
+                          "commits", "contributors", "stars", "stargazers", "views", "likes", "comments", "subscribers",
+                          "videos", "posts", "reviews", "ratings", "downloads", "releases", "branches", "tags",
+                          "packages", "projects", "tweets", "shares", "retweets", "votes", "answers", "questions"))
+METRIC_SYNONYMS = ({"stars", "stargazers"}, {"repositories", "repos"}, {"watchers", "watching"},
+                   {"shares", "retweets"})
+
+
+def asked_count_noun(request: str) -> str:
+    """The noun a count question asks about: the first plural after "how many" ("how many github stars" -> stars, "how
+    many people live in tokyo" -> people), else the word before "count"/"total" or after "number of"; "" when none."""
+    m = COUNT_NOUN_ASK.search(request or "")
+    if not m:
+        return ""
+    if m.group(1):
+        words = m.group(1).casefold().split()
+        plural = next((w for w in words if w in IRREGULAR_PLURALS or (len(w) > 3 and w.endswith("s")
+                                                                        and not w.endswith("ss"))), "")
+        return plural or words[0]
+    return (m.group(2) or m.group(3) or "").casefold()
+
+
+def counts_other_noun(request: str, value: str, body: str) -> str:
+    """v8: a count question's answer must not be a number that counts another of the page's metrics ("Vue has 124
+    repositories" for "how many github stars"): the word right after every bare occurrence of the value, when it is a
+    known page metric other than the asked noun (or its synonym). "" otherwise: no asked noun, a value with words of
+    its own, an unknown or synonymous word ("14 million residents"), or any occurrence that fits."""
+    asked = asked_count_noun(request)
+    v = (value or "").strip()
+    if not asked or not re.fullmatch(r"[\d.,]+\s?[kKmMbB]?", v):
+        return ""
+    stem = asked[:4]
+    same = next((g for g in METRIC_SYNONYMS if asked in g or asked + "s" in g), {asked, asked + "s"})
+    others = []
+    for hit in re.finditer(r"(?<![\w.,])" + re.escape(v) + r"(?![\w.,])((?:[ \t]+[A-Za-z]+){0,3})", body or ""):
+        words = [w.casefold() for w in hit.group(1).split()]
+        if any(w.startswith(stem) or w in same for w in words):
+            return ""
+        nxt = words[0] if words else ""
+        if nxt not in PAGE_METRICS or nxt in same:
+            return ""
+        others.append(nxt)
+    return others[0] if others else ""
+
+
+def quote_price(text: str, symbols: list[str], title: str = "") -> str:
+    """v8: a quote page's price: the first bare price followed by its change line with the percent in parentheses
+    ("337.33" then "-2.65 (-0.78%)"; a ticker strip's lines read "-7.14 -0.98%"), only on the page of the instrument
+    the step opened (its title or text names "(SYM)"); "" otherwise."""
+    syms = [str(x) for x in symbols if re.fullmatch(r"[A-Z][A-Z.\-]{0,5}", str(x))]
+    if not syms:
+        return ""
+    named = re.compile(r"\((?:" + "|".join(re.escape(x) for x in syms) + r")\)")
+    if not named.search(title or "") and not named.search(text or ""):
+        return ""
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    for ln, nxt in zip(lines, lines[1:]):
+        m = re.fullmatch(r"\$?(\d{1,3}(?:,\d{3})*\.\d{2,4})", ln)
+        if m and re.match(r"^[+\-\u2212]\s?\d[\d.,]*\s*\(\s*[+\-\u2212]?\d[\d.,]*\s?%\s*\)", nxt):
+            return m.group(1)
     return ""
 
 
@@ -737,7 +981,10 @@ ASK_WORDS = {"how", "far", "tall", "high", "deep", "long", "heavy", "fast", "old
 UNRESOLVABLE = re.compile("\\.\\.\\.|\u2026|[\U00010000-\U0010FFFF]")
 # a request to start something playing (not just to find it): the player's state is checked
 PLAY_ASK = re.compile(r"(?i)^\s*(?:(?:please|can you|could you|would you)\s+)?(?:play|put on|start playing|stream|listen to|watch|blast|throw on)\b|\b(?:and|then)\s+(?:play|watch|listen to|put on)\b"
-                      r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b")
+                      r"|\bget\b.{1,60}\bgoing\b|\b(?:hear|listen to|start playing)\b"
+                      # v8: "start a rain sounds video", "stick on some jazz", "i want to watch a video about ..."
+                      r"|^\s*(?:start|begin|stick on|throw on|pop on|queue up)\b.{0,60}\b(?:videos?|songs?|music|tracks?|playlist|sounds?|mix|album)\b"
+                      r"|\bi(?: want|'d like| would like) to watch\b")
 
 
 SITE_ASK = re.compile(r"(?i)^(?:go to|open|visit|take me to|navigate to|pull up|bring up|load|show me)\b.*\b(?:website|web site|site|homepage|home page)$")
@@ -1214,13 +1461,15 @@ class VoiceSession(SkillsSession):
                 'Reply {"answer": "<value>"} or {"answer": ""} if the text does not answer it.')
         try:
             data = await asyncio.to_thread(self._ask_json, "You read answers off the screen; you never guess.", user, schema)
-        except (ProviderError, ValueError, json.JSONDecodeError):
+        except (ProviderError, ValueError, json.JSONDecodeError) as exc:
+            # v8: a failed read is traced (no prompt cache sits in front of _ask_json: every call reaches the server)
+            self.trace.write("voice_model_error", where="model_answer", error=f"{type(exc).__name__}: {exc}"[:300])
             return ""
         return str(data.get("answer") or "").strip()
 
     # ------------------------------------------------------------------ helpers
 
-    async def skill(self, name: str, args: dict[str, Any]) -> SkillResult:
+    async def skill(self, name: str, args: dict[str, Any], retries: int | None = None) -> SkillResult:
         skill = self.registry.get(name)
         assert skill is not None, name
         args = {k: v for k, v in args.items() if k in skill.properties}
@@ -1229,7 +1478,7 @@ class VoiceSession(SkillsSession):
         res = self.history[-1]
         if name == "open_app" and res.ok and args.get("app"):
             self.current_app = str(args["app"])
-        for _ in range(2 if name == "open_app" else 0):
+        for _ in range((2 if retries is None else retries) if name == "open_app" else 0):
             # a launch that is still starting (no running app yet, or no window yet): give it a moment, once or twice
             if res.ok or not re.search(r"did not become observable|has no accessible window|no running app", res.error):
                 break
@@ -1275,9 +1524,15 @@ class VoiceSession(SkillsSession):
             return scored[0][1]
         return None
 
+    VALUE_CONVERT = re.compile(r"(?i)^\s*(?:please\s+)?(?:can you\s+|could you\s+)?convert\s+(?:a\s+|an\s+)?[\d.,]+\s*[a-z$\u20ac\u00a3]")
+
     def _goal_intents(self, core: str) -> list[Any]:  # type: ignore[override]
-        """The goal-derived postcondition with the spoken shapes (quit an app, open or read a named item)."""
-        return goal_intents(core, web=self.platform_key() == "web", spoken=True)
+        """The goal-derived postcondition with the spoken shapes (quit an app, open or read a named item). v8: "convert
+        200 pesos into dollars" asks for a value, not a file edit."""
+        got = goal_intents(core, web=self.platform_key() == "web", spoken=True)
+        if self.VALUE_CONVERT.match(clean(core)):
+            got = [i for i in got if i.kind != "edit"]
+        return got
 
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:  # type: ignore[override]
         if args.get("status") == "answered":
@@ -1435,6 +1690,10 @@ class VoiceSession(SkillsSession):
                 raise MacroStop("keyless_refused")
             args = {**args, "actions": pinned}
         receipt = await super().call(tool, args, skill)
+        if tool == "act" and self.platform_key() == "windows" and self.browsing \
+                and refused_after_focus(receipt, list(args.get("actions") or [])) and await self.clear_popup(receipt.surface):
+            receipt = await super().call(tool, args, skill)
+            self.trace.write("voice_popup_retry", ok=receipt.ok, refused=input_refused(receipt))
         if not receipt.ok and tool in ("act", "snapshot", "find") and await self.recover_window(receipt) \
                 and (tool != "act" or receipt.error_code == "ambiguous_surface"):
             # once, the browser in front again: a read, or an act the server refused before running any of it (an
@@ -1452,6 +1711,29 @@ class VoiceSession(SkillsSession):
                 if e.get("ref"):
                     self.ref_labels[str(e["ref"])] = elem_label(e)
         return receipt
+
+    async def clear_popup(self, target: str) -> bool:
+        """v8, Windows: an input refused because another surface holds the foreground. When the front surface is a
+        small popup (a browser's flyout: "Translate page from Russian?"), its dismiss button is clicked by ref and
+        ``target`` opened again; True then (the caller retries once). Once per request; never a keyless key."""
+        if getattr(self, "_popup_cleared", 0) >= 1 or not target:
+            return False
+        self._popup_cleared = getattr(self, "_popup_cleared", 0) + 1
+        try:
+            front = await super().call("snapshot", {}, "voice")
+        except MacroStop:
+            return False
+        ref = popup_dismiss_ref(front, target)
+        self.trace.write("voice_popup", front=front.surface if front is not None else "", title=active_title(front)[:80],
+                         dismiss=label_of(front, ref) if ref else "", target=target)
+        if ref is None:
+            return False
+        try:
+            clicked = await super().call("act", {"actions": [{"op": "click", "ref": ref}]}, "voice")
+            opened = await super().call("open", {"destination": target}, "voice") if clicked.ok else None
+        except MacroStop:
+            return False
+        return bool(opened is not None and opened.ok)
 
     RECOVER_CODES = ("ambiguous_surface", "server_error")
 
@@ -1645,12 +1927,24 @@ class VoiceSession(SkillsSession):
     CONSENT = re.compile(r"(?i)^(?:reject all|reject the use of cookies|reject|decline(?: all)?|refuse all|i decline|"
                          r"only (?:allow )?(?:essential|necessary) cookies|necessary only|απόρριψη όλων)\b")
 
+    def decline_button(self, e: dict[str, Any]) -> bool:
+        """A consent dialog's decline button: a button whose label declines; v8, macOS: also a role-less navigation
+        match whose whole label is a decline ("Reject"), the way Safari's find lists Bing's consent buttons (never a
+        sentence that mentions 'Reject', never plain text)."""
+        label = elem_label(e).strip()
+        if not e.get("ref") or not self.CONSENT.match(label):
+            return False
+        if "button" in str(e.get("role") or ""):
+            return True
+        return (self.platform_key() == "macos" and not e.get("role") and str(e.get("type") or "") == "navigation"
+                and len(label.split()) <= 4 and not label.endswith((".", ",")))
+
     async def dismiss_consent(self, receipt: Receipt | None) -> Receipt | None:
         """A cookie/consent banner covers the page: decline it (the privacy-preserving choice), then refresh."""
         if receipt is None:
             return receipt
         for e in elements_of(receipt):
-            if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+            if self.decline_button(e):
                 return await self.decline(e)
         where = host_of(str(getattr(self, "last_address", "") or (getattr(self, "last_nav_args", None) or {}).get("address") or ""))
         if self.browsing and not self.consent_looked and not NO_CONSENT_HOST.search(where):
@@ -1662,7 +1956,7 @@ class VoiceSession(SkillsSession):
             except MacroStop:
                 return receipt
             for e in elements_of(found):
-                if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                if self.decline_button(e):
                     return await self.decline(e, via="find")
             # the dialog's own subtree: its buttons are past what find realized ("Before you continue to YouTube")
             box = next((e for e in elements_of(receipt) if e.get("ref") and CONSENT_TITLE.search(elem_label(e).strip())), None)
@@ -1672,7 +1966,7 @@ class VoiceSession(SkillsSession):
                 except MacroStop:
                     return receipt
                 for e in elements_of(inner) if inner is not None and inner.ok else []:
-                    if "button" in str(e.get("role") or "") and self.CONSENT.match(elem_label(e).strip()) and e.get("ref"):
+                    if self.decline_button(e):
                         return await self.decline(e, via="root")
                 # the dialog's buttons are not in the tree at all (Safari): walk its controls with the keyboard (Safari's
                 # Tab skips buttons, Option-Tab reaches them) to the decline button, then press it
@@ -1784,7 +2078,7 @@ class VoiceSession(SkillsSession):
             self.trace.write("voice_step", **asdict(rep))
         return rep
 
-    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent")
+    SPEC_ATTRS = ("nav_landed", "answer", "ask", "last_address", "last_nav_args", "last_expect", "last_intent", "last_open_args", "last_search_web")
 
     def spec_state(self) -> dict[str, Any]:
         """What a step records as evidence (the finish rule's facts, landings, answers): kept before a step runs
@@ -2056,6 +2350,29 @@ class VoiceSession(SkillsSession):
                     if self.browser_window():
                         return True
         return False
+
+    def web_question(self, step: Step) -> bool:
+        """v8: the search is a web lookup: the request asks a question, its plan opens no app, folder or file, the
+        request names no place on the computer ("in downloads", "my documents"), and no app window other than the
+        browser is in front (a browser bubble like Edge's "Translate page from Russian?" is not an app window)."""
+        from .split import is_question
+        steps = [r.step for r in self.reports] + [step.record()]
+        desktop = any(isinstance(st, dict) and (st.get("type") in ("open_item", "open_folder", "find_file", "reveal")
+                                                or any((st.get("args") or {}).get(k) for k in ("app", "folder", "from")))
+                      for st in steps)
+        return is_question(self.request) and not desktop and not DESKTOP_PLACE.search(self.request) \
+            and not self.app_window_in_front()
+
+    def app_window_in_front(self) -> bool:
+        """A desktop app's own window is in front, not the browser: a Windows title with its app's name after " - "
+        ("Downloads - File Explorer", "report.txt - Notepad"); on macOS the front surface is another app's."""
+        title = clean_title(self.front_title())
+        if not title or is_browser_title(title):
+            return False
+        if self.platform_key() == "macos":
+            surface = str(getattr(self._last_receipt, "surface", "") or "").casefold()
+            return surface.startswith("ax-") and "safari" not in surface
+        return bool(re.search(r" [-\u2013\u2014] [A-Z][\w.]*(?: [A-Z][\w.]*){0,3}$", title))
 
     async def to_browser(self) -> bool:
         self.browsing = True
@@ -2354,6 +2671,7 @@ class VoiceSession(SkillsSession):
             self.mark_verified("open_page", {"url": step.args.get("address")}, rep.evidence)
             self.last_expect = expect
             self.last_intent = str(step.args.get("intent") or "")
+            self.last_open_args = dict(step.args)  # v8: every verified open's args (last_nav_args: navigation intents only)
             if step.args.get("intent") in self.NAV_INTENTS and step.args.get("intent") not in self.PLAY_INTENTS:
                 self.nav_landed = rep.evidence
             if step.args.get("site_search") and step.args.get("site_query"):
@@ -2450,12 +2768,34 @@ class VoiceSession(SkillsSession):
             title = self.front_title()
             on_results = not expect or any(e in title.casefold() for e in expect)
             links = [e for e in organic_links(r, play) if norm_label(elem_label(e)) not in skip] if (r is not None and on_results) else []
+            if not links and r is not None and on_results and self.platform_key() == "macos":
+                # v8, macOS: Safari's walk of a video site's results page at the reading budget is filled by empty
+                # containers (the result links are past it, in the navigation section): grep for the query's words
+                links = [e for e in await self.find_result_links(play) if norm_label(elem_label(e)) not in skip]
             # a label with an ellipsis or an emoji never resolves by ref (the live name differs from the walked
             # one: stale_ref): those links go last
             links.sort(key=lambda e: bool(UNRESOLVABLE.search(elem_label(e))))
             if links or time.monotonic() >= deadline:
                 return links, title
             await self.nap(POLL_SECONDS * 2)
+
+    async def find_result_links(self, play: bool) -> list[dict[str, Any]]:
+        """v8, macOS: result links found by the query's own words (tiny-grounder's find, k=8 per word), filtered as
+        organic results; [] when the query names nothing a result would."""
+        nav = getattr(self, "last_nav_args", None) or {}
+        words = result_words(nav)
+        matches: list[dict[str, Any]] = []
+        for w in words:
+            try:
+                got = await self.call("find", {"text": w, "k": 16 if play else 8}, skill="voice")
+            except MacroStop:
+                got = None
+            if got is not None and got.ok:
+                matches.extend(elements_of(got))
+        hits = found_results(matches, str(nav.get("site_query") or nav.get("query") or ""), self.front_title(), play)
+        self.trace.write("voice_result_links_by_find", words=words, matches=len(matches), links=len(hits),
+                         first=elem_label(hits[0])[:80] if hits else "")
+        return hits
 
     async def follow(self, target: dict[str, Any], before: str) -> str:
         """Click a result link and wait for the new page: the server-side wait in the click's act, then the address
@@ -2524,10 +2864,11 @@ class VoiceSession(SkillsSession):
         engine. One retry with the next result (after going back) when the click stays on the search engine."""
         rep.path = "rule"
         tried: set[str] = set()
+        results_page = ""
         for attempt in range(2):
             if attempt:
                 here = await self.read_address()
-                if here and not is_search_results(here):
+                if here and not is_search_results(here) and not (results_page and addr_key(here) == addr_key(results_page)):
                     # the next result only from a results page: never a link on whatever page opened
                     self.trace.write("voice_first_result_off_results", address=here[:120])
                     return
@@ -2544,6 +2885,12 @@ class VoiceSession(SkillsSession):
             if not moved and (not title or PLACEHOLDER_TITLE.match(title)):
                 rep.error = "clicking the first result changed nothing"
                 continue
+            if where and start and addr_key(where) == addr_key(start):
+                # v8: the address is still the results page (a link inside a result, like a chapter mark)
+                rep.error = f"clicking {elem_label(target)[:60]!r} stayed on the results page"
+                self.trace.write("voice_first_result_same_page", label=elem_label(target)[:80])
+                results_page = start
+                continue
             where = where or await self.read_address()
             if where and is_search_results(where):
                 rep.error = f"the result {elem_label(target)[:60]!r} stayed on the search engine ({host_of(where)})"
@@ -2553,6 +2900,17 @@ class VoiceSession(SkillsSession):
                     await self.until_title(title, "", time.monotonic() + NAV_SECONDS / 2)
                 continue
             nav = getattr(self, "last_nav_args", None)
+            if (nav or {}).get("intent") in ("music", "video") and where and start \
+                    and site_stem(host_of(where)) != site_stem(host_of(start)):
+                # v8: a play follows a video on the player site itself, never an ad that leaves it
+                rep.error = f"the result {elem_label(target)[:60]!r} left {host_of(start)} for {host_of(where)}"
+                self.trace.write("voice_first_result_left_site", label=elem_label(target)[:80], host=host_of(where))
+                if attempt == 0:
+                    await self.press("ALT+LEFT" if self.platform_key() == "windows" else "CMD+[")
+                    await self.until_title(title, "", time.monotonic() + NAV_SECONDS / 2)
+                    self.last_address = await self.read_address()
+                    results_page = start
+                continue
             hosts = [str(w).casefold() for w in (nav or {}).get("site_host") or [] if w]
             if hosts and where and not any(w in host_of(where).replace("-", "") for w in hosts):
                 # the named site is not this result's host: back to the results and the next one
@@ -2627,6 +2985,14 @@ class VoiceSession(SkillsSession):
         type the request asks for (the tree's text, then the window's OCR text); else done-unverified with what was found.
         An answer that only the title shows is not one."""
         kind = step.args.get("question") or ""
+        if step.args.get("web_only") and getattr(self, "last_search_web", None) is False:
+            # v8: the read the split adds after a question's web search; the search ran in a desktop app (a file
+            # browser's own search): no web page to read, the search's result is the answer
+            rep.ok, rep.path = True, "rule"
+            rep.evidence = "the search ran in the app in front; no web page to read"
+            return
+        if kind == "translation" and await self.copied_translation(rep):
+            return
         # macOS, v6: the landing's own snapshot (taken after the new page's title showed, nothing done since) is the
         # page; a fresh open + walk of a heavy page costs 2-6 s. Read from it first, and walk again only when it
         # doesn't hold the answer
@@ -2656,16 +3022,29 @@ class VoiceSession(SkillsSession):
             # pixels too, then the same extraction and checks on that text
             seen = await self.ocr_text()
             if seen:
-                body = body + "\n" + seen
-                value2, problem2, path2 = await self.answer_from(kind, body, title, step)
+                # v8: the OCR text alone first (what the user sees; after a long tree text it fell past the model's
+                # 120-line window), then OCR and tree text together. The value must be in the text it was read from
+                value2, problem2, path2 = await self.answer_from(kind, seen, title, step)
+                read_from = seen
+                if problem2:
+                    self.trace.write("voice_read_ocr_widen", problem=problem2[:120])
+                    read_from = seen + "\n" + body
+                    value2, problem2, path2 = await self.answer_from(kind, read_from, title, step)
                 if not problem2:
-                    value, problem, path = value2, problem2, path2 + "+ocr"
+                    tree = body
+                    value, problem, path, body = value2, problem2, path2 + "+ocr", read_from
+                    if kind == "translation" and flat(value) not in flat(tree):
+                        # v8: OCR drops or swaps accents ("bibliothèque" read as "bibliothéque") and the translator's
+                        # own copy button is not in Edge's tree: the answer says where it was read
+                        value = f"{value} {self.OCR_NOTE}"
         rep.path = path
         if not problem:
             rep.ok = rep.verified = True
             rep.evidence = value
             self.answer = value
-            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body])
+            # the screen-read note is ours, not the page's: the noted answer (its value grounded in body) is evidence too
+            noted = [value] if value.endswith(self.OCR_NOTE) else []
+            self.mark_verified("read_value", {"query": kind, "source": title}, f"read {value!r}", texts=[body, *noted])
         else:
             # no grounded answer: done, unverified, with what was found (never a made-up answer, never a claim)
             rep.ok, rep.soft = True, True
@@ -2673,6 +3052,60 @@ class VoiceSession(SkillsSession):
             rep.evidence = (f"opened {title or 'the page'!r} but couldn't read the answer there ({problem})"
                             + (f"; the closest text was {value[:80]!r}" if value else ""))
             self.unverified.append(rep.evidence)
+
+    OCR_NOTE = "(read from the screen; the accents may be off)"
+    COPY_TRANSLATION = re.compile(r"(?i)^copy translation$")
+
+    async def copied_translation(self, rep: StepReport) -> bool:
+        """v8: a translator page's own "Copy translation" button (clicked by ref), then the clipboard read back through
+        the target's shell: the exact text, accents included (OCR drops or swaps them). Verified when the copy is not
+        empty, differs from the text that was translated and from what the clipboard held before the click (read, never
+        cleared), and the page shows it (its text, else its OCR text with the accents aside). False (the usual read follows) without that button or a
+        shell. Side effect: the clipboard holds the translation (what the button is for)."""
+        from urllib.parse import parse_qs, urlparse
+
+        from .shell import clip_text, mac_clipboard, win_clipboard
+
+        nav = getattr(self, "last_open_args", None) or getattr(self, "last_nav_args", None) or {}
+        if self.target_shell() is None or "translate" not in str(nav.get("url") or nav.get("address") or "").casefold():
+            return False
+        try:
+            got = await self.call("find", {"text": "Copy translation", "k": 5}, skill="voice")
+        except MacroStop:
+            return False
+        ref = next((str(e["ref"]) for e in (elements_of(got) if got is not None and got.ok else [])
+                    if e.get("ref") and self.COPY_TRANSLATION.match(elem_label(e).strip())), None)
+        self.trace.write("voice_copy_translation", found=ref is not None)
+        if ref is None:
+            return False
+        script = win_clipboard() if self.platform_key() == "windows" else mac_clipboard()
+        # what the clipboard held before (read, never cleared: it is the user's): a copy that changes nothing is stale
+        before = clip_text(await self.shell_readback(script, "clipboard"))
+        clicked = await self.act({"op": "click", "ref": ref})
+        if clicked is None or not clicked.ok:
+            return False
+        await self.nap(0.3)
+        text = clip_text(await self.shell_readback(script, "clipboard"))
+        source = " ".join(parse_qs(urlparse("https://" + re.sub(r"^https?://", "", str(nav.get("url") or ""))).query)
+                          .get("text", [""])[0].split())
+        why = ("empty" if not text else "too long" if len(text) > 400
+               else "the source text" if source and text.casefold() == source.casefold()
+               else "unchanged" if text == before else "")
+        if not why:
+            # the copy must be the page's own translation: in its text or (accents aside) its OCR text
+            page = main_text(await self.refresh(self.page_budget()))
+            if folded(text) not in folded(page) and "ocr" in getattr(self.client, "tools", {}):
+                page += "\n" + await self.ocr_text()
+            why = "" if folded(text) in folded(page) else "not on the page"
+        if why:
+            self.trace.write("voice_copy_translation_rejected", why=why)
+            return False
+        rep.path, rep.ok, rep.verified = "rule+clipboard", True, True
+        rep.evidence = text
+        self.answer = text
+        self.mark_verified("read_value", {"query": "translation", "source": self.front_title()},
+                           f"read {text!r} (copied with the page's Copy translation button)", texts=[text])
+        return True
 
     async def read_from(self, r: Receipt | None, kind: str, step: Step, wide: bool = False) -> tuple[str, str, str, str, str]:
         """The answer read from receipt ``r`` and the finds on its page: (value, problem, path, body, title)."""
@@ -2730,13 +3163,25 @@ class VoiceSession(SkillsSession):
         checks (in the text, of the asked type, a temperature for weather)."""
         value = extract_answer(kind, body, step) or (extract_typed(self.request, body) if kind in ("question", "") else "")
         path = "rule"
+        # the symbols the last verified open expected (last_expect is kept for every intent; last_nav_args only for
+        # the navigation intents, so a "price" open never reached this rule live)
+        symbols = [str(e).upper() for e in getattr(self, "last_expect", None) or []] \
+            or list((getattr(self, "last_nav_args", None) or {}).get("expect") or [])
+        quote = quote_price(body, symbols, title) if kind == "price" else ""
+        if quote and (not value or not MONEY.search(value)):
+            # v8: a quote page's price is the bare number right under the "Name (SYM)" heading (the ticker strip
+            # above it holds other instruments' numbers)
+            value, path = quote, "rule"
         if not value:
             value = await self.model_answer(self.request if kind in ("temperature", "price", "amount", "definition",
                                                                      "translation", "question") else kind, body)
             path = "model_read"
         problem = answer_problem(self.request, value, body, title)
+        if not problem:
+            value = page_span(value, body)  # v8: the page's own spelling across a line wrap ("companionship:SOCIABLE")
         asked, _ = ask_pattern(self.request)
-        if not problem and value and asked is not None and asked is not TEMP and not asked.search(value):
+        if not problem and value and asked is not None and asked is not TEMP and not asked.search(value) and value != quote \
+                and not (kind == "amount" and re.fullmatch(r"[\d.,]+", value.strip())):  # v8: a calculator's bare amount
             # the question asks a typed value (a length, a price): an answer of another type is not one
             problem = f"{value!r} is not the kind of value asked"
         if not problem and kind == "temperature" and not TEMP.search(value):
@@ -2757,9 +3202,15 @@ class VoiceSession(SkillsSession):
         if got is None or not got.ok:
             return ""
         lines = got.data.get("lines") if isinstance(got.data, dict) else None
-        if isinstance(lines, list):  # macOS: the lines as records
+        if isinstance(lines, list) and any(isinstance(ln, dict) for ln in lines):  # macOS: the lines as records
             return "\n".join(str(ln.get("text") or "") for ln in lines if isinstance(ln, dict) and ln.get("text"))
-        return "\n".join(m.group(1) for m in re.finditer(r'(?m)^"(.*)" @[\d.,-]+', got.text or ""))  # Windows: text lines
+        if isinstance(lines, list):
+            # v8, Windows: the receipt parser turns the text block into a list of '"text" @x,y' strings (before, this
+            # read none of them: no Windows read ever saw its OCR text)
+            text = "\n".join(str(ln) for ln in lines if isinstance(ln, str))
+        else:
+            text = got.text or ""
+        return "\n".join(m.group(1) for m in re.finditer(r'(?m)^"(.*)" @[\d.,-]+', text))  # Windows: text lines
 
     # -- desktop steps
 
@@ -2803,37 +3254,17 @@ class VoiceSession(SkillsSession):
             rep.error = res.error or f"{app} is not open"
             return
         surface = r.surface
-        chord = "ALT+F4" if self.platform_key() == "windows" else "CMD+Q"
-        if self.platform_key() == "windows":  # a terminal can hold focus there: never a keyless key (see SHELL_WINDOW)
-            ref = next((str(e["ref"]) for e in elements_of(r) if e.get("ref")), None)
-            await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
-        else:
-            await self.press(chord)
-        closes = 0
+        if self.platform_key() == "windows":
+            await self.quit_windows(app, r, rep)
+            return
+        await self.press("CMD+Q")
         for _ in range(3 + 4):
             await self.nap(1.2)
             try:
                 after = await self.call("snapshot", {"surface": surface}, skill="voice")
             except MacroStop:
                 after = None
-            gone = after is None or not after.ok or (after.surface and after.surface != surface)
-            if gone and self.platform_key() == "windows" and closes < 4:
-                # a Windows app quits per window: another window of the same app ("x.txt - Notepad") is closed too
-                # (only windows the receipts list as open: never a launch)
-                other = next((t for t, sid in self.window_targets.items()
-                              if isinstance(sid, str) and sid != surface
-                              and re.search(rf"(?i)(?:^|\s[-–—]\s){re.escape(app)}$", clean_title(t))), None)
-                if other is not None:
-                    try:
-                        r2 = await self.call("open", {"destination": self.window_targets[other]}, skill="voice")
-                    except MacroStop:
-                        r2 = None
-                    if r2 is not None and r2.ok and r2.surface:
-                        surface, closes = r2.surface, closes + 1
-                        ref = next((str(e["ref"]) for e in elements_of(r2) if e.get("ref")), None)
-                        await self.act({"op": "key", "chord": chord, **({"ref": ref} if ref else {})})
-                        continue
-            if gone:
+            if after is None or not after.ok or (after.surface and after.surface != surface):
                 rep.ok = rep.verified = True
                 rep.evidence = f"{app} quit: its window {surface} is gone"
                 self.mark_verified("quit_app", {"app": app}, rep.evidence)
@@ -2843,6 +3274,105 @@ class VoiceSession(SkillsSession):
                 self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
                 return
         rep.error = f"{app} is still open"
+
+    QUIT_WINDOWS = 5  # Windows: at most this many windows of one app are closed per request
+    SAVE_PROMPT = re.compile(r"(?i)don.t save|do you want to (?:save|keep)|save changes")
+
+    async def front_window(self, surface: str, opened: Receipt | None = None) -> Receipt | None:
+        """v8, Windows: ``surface`` opened (brought to the front) by its own id, once more when the open didn't
+        arrive on it. The open receipt, None when the window is gone or never came up. (tiny-grounder refuses a key
+        by ref unless that window holds the foreground, so the key after this goes to it or nowhere.)"""
+        for attempt in range(2):
+            if opened is None or attempt:
+                try:
+                    opened = await self.call("open", {"destination": surface}, skill="voice")
+                except MacroStop:
+                    opened = None
+            if opened is not None and opened.ok and opened.surface == surface:
+                return opened
+            await self.nap(POLL_SECONDS)
+        return None
+
+    async def quit_windows(self, app: str, first: Receipt, rep: StepReport) -> None:
+        """v8, Windows: an app quits per window. Each remaining window of ``app`` (from a fresh window list, at most
+        QUIT_WINDOWS) is opened and confirmed in front, then Alt+F4 by its ref; a window that won't come forward is
+        closed by its own Close button by ref instead (never a key that could land on another window: the desktop
+        takes Alt+F4 as shut down). A save prompt stops the step with a question: unsaved work is never discarded."""
+        mine = re.compile(rf"(?i)(?:^|\s[-\u2013\u2014]\s){re.escape(app)}$")
+        closed: list[str] = []
+        surface, opened = first.surface, first
+        for _ in range(self.QUIT_WINDOWS):
+            opened = await self.front_window(surface, opened)
+            if opened is None:
+                rep.error = f"{app}'s window {surface} would not come to the front"
+                return
+            ref = quit_key_ref(elements_of(opened))
+            close = next((str(e["ref"]) for e in elements_of(opened) if e.get("ref") and elem_label(e).strip() == "Close"
+                          and "button" in str(e.get("role") or "")), None)
+            sent = await self.act({"op": "key", "chord": "ALT+F4", "ref": ref}) if ref else None
+            pressed_close = False
+            if sent is None or not sent.ok or step_failed(sent, "unavailable"):
+                # the key was refused (the window didn't hold the foreground): its own Close button, by ref
+                self.trace.write("voice_quit_close_button", surface=surface, found=bool(close))
+                if close is None:
+                    rep.error = f"{app}'s window {clean_title(active_title(opened))!r} would not come to the front"
+                    return
+                await self.act({"op": "click", "ref": close})
+                pressed_close = True
+            gone = False
+            for look_no in range(7):
+                if look_no == 3 and not pressed_close and close is not None:
+                    # the key settled on a control that kept it (a tab strip): the window's own Close button, by ref
+                    self.trace.write("voice_quit_close_button", surface=surface, found=True, after_key=True)
+                    await self.act({"op": "click", "ref": close})
+                    pressed_close = True
+                await self.nap(POLL_SECONDS * 2)
+                try:
+                    after = await self.call("snapshot", {"surface": surface}, skill="voice")
+                except MacroStop:
+                    after = None
+                # a save prompt first, wherever it shows (the window's snapshot, or the dialog returned as its own
+                # surface): while it waits the window is not gone
+                if after is not None and after.ok and self.SAVE_PROMPT.search(after.text or ""):
+                    rep.error = f"{app} asks whether to save changes"
+                    self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
+                    return
+                listed = [str(w.get("surface")) for w in window_list(after)] if after is not None and after.ok else []
+                if not listed:
+                    # no window list in that receipt (the surface is gone, or another one answered): a fresh look
+                    try:
+                        look = await self.call("snapshot", {}, skill="voice")
+                    except MacroStop:
+                        look = None
+                    if look is not None and look.ok and self.SAVE_PROMPT.search(look.text or ""):
+                        rep.error = f"{app} asks whether to save changes"
+                        self.ask = f"{app} has unsaved changes. Should I save them or discard them?"
+                        return
+                    listed = [str(w.get("surface")) for w in window_list(look)] if look is not None and look.ok else []
+                # the server keeps a closed window's surface for a while: only the fresh window list says it is gone
+                if listed and surface not in listed:
+                    gone = True
+                    break
+            if not gone:
+                rep.error = f"{app} is still open"
+                return
+            closed.append(surface)
+            # the next window of the same app ("x.txt - Notepad"), from the server's current window list (two windows
+            # can share a title, so never by title alone); only windows that list shows: never a launch
+            try:
+                look = await self.call("snapshot", {}, skill="voice")
+            except MacroStop:
+                look = None
+            wins = window_list(look) if look is not None and look.ok else window_list(self._last_receipt)
+            nxt = next((str(w["surface"]) for w in wins if w.get("surface") and str(w["surface"]) not in closed
+                        and mine.search(clean_title(str(w.get("title") or "")))), None)
+            if nxt is None:
+                rep.ok = rep.verified = True
+                rep.evidence = f"{app} quit: {len(closed)} window(s) closed, none left"
+                self.mark_verified("quit_app", {"app": app}, rep.evidence)
+                return
+            surface, opened = nxt, None
+        rep.error = f"{app} is still open" + (f" ({len(closed)} windows closed)" if closed else "")
 
     async def do_append(self, step: Step, rep: StepReport) -> None:
         res = await self.skill("append_text", {"text": step.args["text"], "target": None, "new_line": None})
@@ -2858,9 +3388,21 @@ class VoiceSession(SkillsSession):
         self.settle(rep, res, "skill")
 
     async def do_search(self, step: Step, rep: StepReport) -> None:
-        if is_browser_title(self.front_title()) or self.platform == "web":
+        web_question = not is_browser_title(self.front_title()) and self.web_question(step)
+        if web_question:
+            # v8: a question searched with no app in the plan is a web search (a browser bubble in front, like
+            # Edge's "Translate page", is not the app to search in)
+            self.trace.write("voice_search_to_browser", front=clean_title(self.front_title())[:80])
+            if not await self.to_browser():
+                rep.error = "no browser window for the web search"
+                return
+        self.last_search_web = bool(web_question or is_browser_title(self.front_title()) or self.platform == "web")
+        if self.last_search_web:
             title = await self.navigate(step.args["query"])
-            ok = bool(title) and any(w.casefold() in title.casefold() for w in step.args["query"].split()[:2])
+            # v8: a query word in the title as a word, never a stop word inside another ("of" in "Profile")
+            words = [w for w in re.findall(r"[\w']+", step.args["query"].casefold()) if w not in STOPWORDS][:2]
+            shown = set(re.findall(r"[\w']+", clean_title(title or "").casefold()))
+            ok = bool(title) and any(w in shown for w in words)
             rep.path, rep.ok, rep.verified = "rule", ok, ok
             rep.evidence = f"title {title!r}"
             if ok:
@@ -3331,6 +3873,47 @@ class VoiceSession(SkillsSession):
                 return
         rep.error = f"no new tab in front (front window {after!r})"
 
+    ZOOM_SHOWN = re.compile(r"(?i)\bzoom\b[^\d]{0,12}(\d{2,3})\s*%")
+
+    async def do_zoom(self, step: Step, rep: StepReport) -> None:
+        """v8: the browser page's zoom, one step in or out (the browser's own Ctrl/Cmd + '=' or '-', by ref on the
+        browser window); verified when the browser shows a zoom level other than 100%."""
+        rep.path = "rule"
+        out = step.args.get("direction") == "out"
+        mod = "CTRL" if self.platform_key() == "windows" else "CMD"
+        chord = f"{mod}+-" if out else (f"{mod}+=" if self.platform_key() == "windows" else f"{mod}+EQUALS")
+        if not step.args.get("page", True) and self.app_window_in_front():
+            # v8 review: a bare "zoom in" with an app's window in front (Preview, Photos, a text editor) is that app's
+            # own zoom, the same keys; never the browser brought forward. Its zoom level can't be read: unverified
+            app = clean_title(self.front_title())
+            if not await self.press(chord):
+                rep.error = f"the zoom keys were not taken by {app!r}"
+                return
+            rep.ok, rep.soft = True, True
+            rep.evidence = f"pressed {chord} in {app!r}; couldn't read its zoom level"
+            self.unverified.append(rep.evidence)
+            return
+        if not await self.to_browser():
+            rep.error = "no web page in front to zoom"
+            return
+        before = self.front_title()
+        if not await self.press(chord):
+            rep.error = "the zoom keys were not taken"
+            return
+        await self.nap(0.4)
+        try:
+            got = await self.call("find", {"text": "Zoom"}, skill="voice")
+        except MacroStop:
+            got = None
+        shown = next((m for m in (self.ZOOM_SHOWN.search(elem_label(e)) for e in (elements_of(got) if got is not None and got.ok else []))
+                      if m), None)
+        rep.ok = True
+        if shown is not None and shown.group(1) != "100":
+            self.done_change(rep, "zoom", {"direction": "out" if out else "in"},
+                             f"{clean_title(before)!r} is now at {shown.group(1)}% zoom")
+            return
+        rep.evidence = f"pressed {chord} on {clean_title(before)!r}"
+
     BOOKMARK_DONE = re.compile(r"\b(favorite added|added to favorites|bookmark added|favorite edited)\b", re.I)
 
     async def do_bookmark(self, step: Step, rep: StepReport) -> None:
@@ -3706,22 +4289,122 @@ class VoiceSession(SkillsSession):
         named = listed if re.search(r"\.\w{2,4}$", listed) else item
         app = step.args.get("app") or ("Notepad" if self.platform_key() == "windows" else "TextEdit") \
             if re.search(r"(?i)\.(?:txt|rtf|md|log|csv)$", named) or not re.search(r"\.\w{2,4}$", named) else step.args.get("app")
+        started = time.monotonic()
         if not app and self.platform_key() == "macos":
             app = next((a for pat, a in MAC_VIEWERS if re.search(pat, named)), None)
+            if app:
+                # v8: the Mac's own default for this file type decides the app (a sound opens in Music on some
+                # Macs, not QuickTime): asked of Launch Services for Finder's selection (read-only)
+                app = await self.mac_opener() or app
+        if app and self.platform_key() == "windows":
+            await self.pick_open_with(app)
         if app:
-            # the app that opened the document, raised (a plain snapshot stays on the file browser's surface); by the
-            # window's name only when the app's front window is another document (each miss waits out a timeout)
+            # v8: the opened document usually comes to the front by itself; a look first, then the app's own list of
+            # open documents (a read-only shell readback), and only then one raise of the app (an app the grounder
+            # can't observe waits out a 5 s timeout per open: three tries of two opens took 30 s or more). Every
+            # stage only while the step is inside OPEN_ITEM_SECONDS
             stem = re.sub(r"\.\w{2,4}$", "", item)
-            await self.nap(0.5)
-            raised = await self.skill("open_app", {"app": app, "window": None})
-            # v6: an app the grounder can't raise (each open waits out a 5 s timeout) is not tried again by window
-            if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3):
-                await self.skill("open_app", {"app": app, "window": stem})
-        if await self.opened_item(item):
+            if await self.opened_item(item, tries=3):
+                rep.ok = rep.verified = True
+                rep.evidence = f"{item} is open"
+                return
+            if await self.opened_by_shell(app, item, rep):
+                return
+            if self.platform_key() == "macos" and app.casefold() in self.MAC_PLAYERS:
+                # v8: a player (Music, TV) imports the file, then starts it: seconds on a slow Mac. Its now-playing
+                # track is polled (read-only); a player has no document window to raise by the file's name
+                while time.monotonic() - started < self.OPEN_ITEM_SECONDS - 1:
+                    await self.nap(0.8)
+                    if await self.opened_by_shell(app, item, rep):
+                        return
+                rep.error = f"{item} did not start playing in {app}"
+                return
+            if time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
+                raised = await self.skill("open_app", {"app": app, "window": None}, retries=0)
+                if getattr(raised, "ok", True) and not await self.opened_item(item, tries=3) \
+                        and time.monotonic() - started < self.OPEN_ITEM_SECONDS - 6:
+                    await self.skill("open_app", {"app": app, "window": stem}, retries=0)
+        left = self.OPEN_ITEM_SECONDS - (time.monotonic() - started)
+        if left > 0 and await self.opened_item(item, tries=max(2, min(8, int(left / 0.7)))):
             rep.ok = rep.verified = True
             rep.evidence = f"{item} is open"
+        elif app and time.monotonic() - started < self.OPEN_ITEM_SECONDS and await self.opened_by_shell(app, item, rep):
+            return
         else:
             rep.error = f"{item} did not open"
+
+    OPEN_WITH = re.compile(r"(?i)^(?:select an app to open this|how do you want to open (?:this|this file)|open with)\b")
+
+    async def pick_open_with(self, app: str) -> bool:
+        """v8, Windows: a file type with no default app opens Windows' app picker ("Select an app to open this .txt
+        file") instead of the file. The app the step names (the default for its type: Notepad for text) is picked by
+        its ref, then "Just once" by its ref: never "Always" (no default is changed). True when it was picked."""
+        r = self._last_receipt
+        data = r.data if r is not None and isinstance(r.data, dict) else {}
+        named = " ".join(str((st.get("focus_readback") or {}).get("name") or "") for st in data.get("steps") or []
+                         if isinstance(st, dict))
+        if not self.OPEN_WITH.search(named.strip()):
+            return False
+        try:
+            look = await self.call("snapshot", {}, skill="voice")
+        except MacroStop:
+            return False
+        es = [e for e in elements_of(look) if e.get("ref")] if look is not None and look.ok else []
+        pick = next((e for e in es if norm_label(elem_label(e)) == norm_label(app)), None)
+        once = next((e for e in es if norm_label(elem_label(e)) == "just once" and "button" in str(e.get("role") or "button")), None)
+        self.trace.write("voice_open_with", app=app, title=active_title(look)[:80] if look is not None else "",
+                         app_found=pick is not None, once_found=once is not None)
+        if pick is None or once is None:
+            return False
+        got = await self.act({"op": "click", "ref": pick["ref"]})
+        if got is None or not got.ok:
+            return False
+        await self.act({"op": "click", "ref": once["ref"]})
+        return True
+
+    OPEN_ITEM_SECONDS = 14.0  # v8: a failed open_item gives up within this (after the open key)
+    WIN_PROCESS = {"notepad": "notepad", "paint": "mspaint", "wordpad": "wordpad", "photos": "Microsoft.Photos",
+                   "media player": "Microsoft.Media.Player"}
+
+    MAC_PLAYERS = frozenset({"music", "tv"})  # apps that load a file as a track, not a document
+
+    async def mac_opener(self) -> str | None:
+        """v8, macOS: the app Finder's selected file opens with by default (Launch Services, read-only), or None
+        without a shell."""
+        from .shell import mac_selection_opener
+
+        if self.target_shell() is None:
+            return None
+        got = await self.shell_readback(mac_selection_opener(), "file opener")
+        app = str((got or {}).get("APP") or "").strip()
+        return app or None
+
+    async def opened_by_shell(self, app: str, item: str, rep: StepReport) -> bool:
+        """v8: the file is open when ``app``'s own list of open documents (macOS: its documents; Windows: its
+        window titles) names it, read through the target's shell (read-only). False without a shell."""
+        from .shell import mac_app_documents, mac_now_playing, win_app_windows
+
+        if self.target_shell() is None:
+            return False
+        if self.platform_key() == "windows":
+            proc = self.WIN_PROCESS.get(app.casefold())
+            if not proc:
+                return False
+            got = await self.shell_readback(win_app_windows(proc), "app windows")
+        elif app.casefold() in self.MAC_PLAYERS:
+            got = await self.shell_readback(mac_now_playing(app), "now playing")
+        else:
+            got = await self.shell_readback(mac_app_documents(app), "app documents")
+        names = [n for n in str((got or {}).get("NAMES") or "").split("|") if n.strip()]
+        want = [w for w in re.findall(r"[\w']+", re.sub(r"\.\w{2,4}$", "", item).casefold())]
+        hit = next((n for n in names if want and all(w in re.findall(r"[\w']+", n.casefold()) for w in want)), None)
+        if hit is None:
+            return False
+        rep.ok = rep.verified = True
+        rep.path = "skill+shell"
+        rep.evidence = f"{app} has {hit!r} open"
+        self.mark_verified("landed", {}, rep.evidence)
+        return True
 
     HOME_SEARCH_SECONDS = 8.0
 

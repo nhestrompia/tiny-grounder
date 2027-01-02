@@ -1,0 +1,60 @@
+/* Shared design tokens. The small windows follow the OS appearance (light default) unless a page forces
+   data-theme; the island is always black and has its own three accents. */
+:root {
+  color-scheme: light dark;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --bg: #f2f2f4;
+  --surface: #ffffff;
+  --surface-2: rgba(0, 0, 0, 0.05);
+  --text: #1d1d1f;
+  --text-2: rgba(0, 0, 0, 0.56);
+  --text-3: rgba(0, 0, 0, 0.38);
+  --line: rgba(0, 0, 0, 0.08);
+  --focus: #007aff;
+  --fill: #007aff;
+  /* Filled buttons: a deeper blue so white labels pass 4.5:1 in both themes. */
+  --fill-strong: #0064d2;
+  --c-ok: #28a745;
+  --c-bad: #e0382d;
+  --c-warn: #c25e00;
+
+  /* The island: the macOS mic-indicator orange, and the dark-appearance system green and red. */
+  --island-mic: #ff9f0a;
+  --island-ok: #30d158;
+  --island-bad: #ff453a;
+
+  --ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1e1e20;
+    --surface: #2a2a2d;
+    --surface-2: rgba(255, 255, 255, 0.08);
+    --text: #f5f5f7;
+    --text-2: rgba(255, 255, 255, 0.6);
+    --text-3: rgba(255, 255, 255, 0.38);
+    --line: rgba(255, 255, 255, 0.08);
+    --focus: #0a84ff;
+    --fill: #0a84ff;
+    --c-ok: #30d158;
+    --c-bad: #ff453a;
+    --c-warn: #ff9f0a;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1e1e20;
+  --surface: #2a2a2d;
+  --surface-2: rgba(255, 255, 255, 0.08);
+  --text: #f5f5f7;
+  --text-2: rgba(255, 255, 255, 0.6);
+  --text-3: rgba(255, 255, 255, 0.38);
+  --line: rgba(255, 255, 255, 0.08);
+  --focus: #0a84ff;
+  --fill: #0a84ff;
+  --c-ok: #30d158;
+  --c-bad: #ff453a;
+  --c-warn: #ff9f0a;
+}
