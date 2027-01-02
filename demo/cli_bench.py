@@ -22,7 +22,7 @@ a stdio MCP server inside the agent CLI, owns one browser for the task and write
 the agent CLI's own output goes to `OUT/logs/<run>.agent.jsonl`; `OUT/logs/<run>.json` is the merged run record.
 Success, tool calls and context volume come from the server log, never from the agent's claims.
 
-A run whose `.json` exists is skipped, so an interrupted sweep resumes (delete the file to repeat a run).
+Resume preserves existing attempts and stops on unmatched launch traces. Use a fresh output directory to repeat a suite.
 
 Lock-down. Claude: `--tools ""` removes every built-in tool, `--strict-mcp-config` loads only our server,
 `--setting-sources ""` skips user/project settings and CLAUDE.md, no skills, empty temp cwd.
@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import io
 import json
 import os
 import re
@@ -51,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from demo.benchmark_attempts import load_attempt
 from demo.browser import Task, load_tasks
 from demo.mcp_server import BENCH_CONFIGS, CONFIG_HINTS, SERVER_NAME, tools_for
 from tools.devin_agent import devin_command, find_devin, parse_devin, prepare_devin
@@ -343,6 +345,16 @@ def codex_command(agent: Agent, prompt: str, argv: list[str], workdir: Path, eff
 # ---- parsing the agents' own output -----------------------------------------------------------------------------
 
 
+_CLAUDE_COUNTERS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
+def _claude_usage(event: dict[str, Any]) -> dict[str, int]:
+    usage = event.get("usage")
+    if not isinstance(usage, dict):
+        return {}
+    return {k: usage[k] for k in _CLAUDE_COUNTERS if type(usage.get(k)) is int and usage[k] >= 0}
+
+
 def parse_claude(stdout: str) -> dict[str, Any]:
     """Fields of Claude Code's `--output-format stream-json --verbose` events: the final result's usage / turns /
     cost, the tools offered in the init event and every tool the model called."""
@@ -352,15 +364,31 @@ def parse_claude(stdout: str) -> dict[str, Any]:
     tool_use_names: dict[str, str] = {}
     rejected: set[str] = set()
     seen_chars = oversized = 0
-    for line in stdout.splitlines():
+    no_usage = True
+    limited = False
+    per_message: dict[str, dict[str, int]] = {}
+    for line in io.StringIO(stdout):
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
+            no_usage = False
+            continue
+        if not isinstance(ev, dict):
+            no_usage = False
             continue
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             offered = list(ev.get("tools") or [])
         elif ev.get("type") == "assistant":
-            for block in (ev.get("message") or {}).get("content") or []:
+            if ev.get("is_api_error_message") and (ev.get("error") == "rate_limit" or ev.get("api_error_status") == 429):
+                limited = True
+            message = ev.get("message") or {}
+            usage = _claude_usage(message)
+            no_usage &= len(usage) == len(_CLAUDE_COUNTERS) and not any(usage.values())
+            # A single message can arrive in multiple blocks with cumulative counters.
+            totals = per_message.setdefault(str(message.get("id") or ""), {})
+            for key, count in usage.items():
+                totals[key] = max(totals.get(key, 0), count)
+            for block in message.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     name = str(block.get("name"))
                     used.add(name)
@@ -384,18 +412,28 @@ def parse_claude(stdout: str) -> dict[str, Any]:
                     oversized += text.startswith(("<persisted-output>", "Error: result ("))
         elif ev.get("type") == "result":
             result = ev
+            usage = _claude_usage(result)
+            no_usage &= len(usage) == len(_CLAUDE_COUNTERS) and not any(usage.values())
     extra = {"model_visible_chars": seen_chars, "oversized_results": oversized}
-    if not result:
-        return {"agent_error": "no result event", "agent_tools": sorted(used), "tools_offered": offered,
-                "rejected_tool_names": sorted(rejected), **extra}
-    usage = result.get("usage") or {}
-    in_new, cache_r, cache_w = (usage.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    usage = _claude_usage(result)
+    observed = {k: sum(m.get(k, 0) for m in per_message.values()) for k in _CLAUDE_COUNTERS}
+    if len(usage) != len(_CLAUDE_COUNTERS) or any(observed[k] > usage[k] for k in _CLAUDE_COUNTERS):
+        extra["usage_incomplete"] = True
+    # Never add final cumulative totals to the per-message lower bound.
+    in_new, cache_r, cache_w, output = (max(usage.get(k, 0), observed[k]) for k in _CLAUDE_COUNTERS)
+    error = str(result.get("result") or "")[:300] if result.get("is_error") else ""
+    if limited and (not result or result.get("is_error")):
+        error = "rate limit: " + error
+    cost = result.get("total_cost_usd")
+    if cost == 0 and any(observed.values()) and extra.get("usage_incomplete"):
+        cost = None
     return {
+        "zero_usage_confirmed": bool(result) and no_usage and not used and not seen_chars,
         "input_tokens": in_new + cache_r + cache_w, "uncached_input_tokens": in_new, "cache_read_tokens": cache_r,
-        "cache_creation_tokens": cache_w, "output_tokens": usage.get("output_tokens", 0) or 0,
-        "turns": result.get("num_turns"), "cost_usd": result.get("total_cost_usd"),
+        "cache_creation_tokens": cache_w, "output_tokens": output,
+        "turns": result.get("num_turns"), "cost_usd": cost,
         "agent_duration_ms": result.get("duration_ms"),
-        "agent_error": str(result.get("result", ""))[:300] if result.get("is_error") else "",
+        "agent_error": error if result or error else "no result event",
         "agent_tools": sorted(used), "tools_offered": offered, "rejected_tool_names": sorted(rejected), **extra,
     }
 
@@ -405,7 +443,7 @@ def parse_codex(stdout: str) -> dict[str, Any]:
     tokens = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
               "reasoning_output_tokens": 0}
     turns, tools, error = 0, set(), ""
-    for line in stdout.splitlines():
+    for line in io.StringIO(stdout):
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
@@ -451,7 +489,7 @@ def run_overhead(summary, calls, wall):
 def server_ready_at(server_log: Path) -> float | None:
     """Epoch time at which the MCP server had finished startup and registered its tools."""
     try:
-        lines = server_log.read_text(encoding="utf-8").splitlines()
+        lines = server_log.read_text(encoding="utf-8").split("\n")
     except OSError:
         return None
     for line in lines:
@@ -467,7 +505,7 @@ def read_server_log(path: Path) -> tuple[dict[str, Any] | None, list[dict[str, A
     """(summary or None, call events) of a server log."""
     summary, calls = None, []
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").split("\n"):
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
@@ -498,7 +536,7 @@ def kill_group(proc: subprocess.Popen) -> None:
 
 def server_log_has_summary(server_log: Path) -> bool:
     try:
-        lines = server_log.read_text().splitlines()
+        lines = server_log.read_text(encoding="utf-8").split("\n")
     except OSError:
         return False
     for line in lines:
@@ -542,6 +580,10 @@ def run_agent(cmd: list[str], cwd: Path, timeout: int, env: dict[str, str],
               server_log: Path | None = None) -> tuple[str, str, int | None, bool]:
     """(stdout, stderr, returncode, timed_out). Runs in its own process group; the group and the MCP server are
     killed on timeout, and reading the output after that is bounded too (a stray child may hold the pipes)."""
+    if server_log is not None:
+        # Reserve the launch before the agent can consume usage. The MCP server
+        # appends its own events later. An empty trace is never proof of readiness.
+        server_log.touch(exist_ok=False)
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -738,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"{len(missing)} task snapshot(s) missing, e.g. {missing[:5]} (tools.bench_v2 record, or --live)")
 
     jobs = [(a, t, arm, label, r) for t in tasks for arm, label in zip(arms, labels) for a in agents
-            for r in range(args.repeats) if not run_path(out, run_id(a, arm.config, t.id, r, label)).exists()]
+            for r in range(args.repeats) if load_attempt(run_path(out, run_id(a, arm.config, t.id, r, label))) is None]
     total = len(jobs)
     print(f"{total} runs to do", file=sys.stderr)
 

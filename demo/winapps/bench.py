@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 from pathlib import Path
 import sys
 import tempfile
@@ -17,6 +16,7 @@ import time
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
+from demo.benchmark_attempts import QUOTA_ERROR, authentication_failed, mark_auth_stop, mark_quota_stop, resume_attempt
 from demo.winapps.model import interleave, load_tasks, selectable_tasks
 from demo.winapps.tools import DEFAULT_ARMS, install_table, tool_spec
 from demo.winapps.vm import VMConfig, deploy, run_helper, start_mcp_server, stop_interactive, tcp_tunnel
@@ -82,23 +82,12 @@ def write_results_jsonl(out: Path) -> None:
     (out / RESULTS_FILE).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
-QUOTA_ERROR_PATTERN = re.compile(r"weekly limit|usage limit|rate.?limit|quota|out of (api )?(credit|tokens)|credit balance", re.I)
-
-
 def quota_exhausted(record: dict[str, Any]) -> bool:
-    """True when the attempt never really ran because the agent API refused service.
-
-    Two independent signals. The first is always sufficient: the agent error text names a
-    usage/weekly/rate limit. The second — zero API input tokens and zero tool calls — applies ONLY
-    when the agent actually launched (a real attempt always burns tokens, even a confused one).
-    Pre-agent setup failures (VM reset, MCP bridge start, deploy) never reach the agent, so their
-    zero-token records must keep their true setup error rather than being misfiled as quota."""
-    error = str(record.get("agent_error") or "")
-    if QUOTA_ERROR_PATTERN.search(error):
-        return True
-    if not record.get("launch_id"):
-        return False
-    return not record.get("input_tokens") and not record.get("tool_calls")
+    """The driver must stop on quota errors, even when a billable attempt has started."""
+    return bool(QUOTA_ERROR.search(str(record.get("agent_error") or ""))) or (
+        bool(record.get("launch_id")) and record.get("input_tokens") == 0
+        and not record.get("output_tokens") and record.get("tool_calls") == 0
+    )
 
 
 def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, out: Path) -> dict[str, Any]:
@@ -111,8 +100,6 @@ def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, 
         "input_tokens": 0, "output_tokens": 0, "cost_usd": None, "timed_out": False,
     }
     run_record_path(out, rid).parent.mkdir(parents=True, exist_ok=True)
-    if quota_exhausted(record):
-        record["invalid_reason"] = "quota_exhausted"
     run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
@@ -122,8 +109,10 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     logs = out / LOGS_DIR
     logs.mkdir(parents=True, exist_ok=True)
-    if run_record_path(out, rid).exists():
-        return json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
+    path = run_record_path(out, rid)
+    previous = resume_attempt(path)
+    if previous is not None:
+        return previous
 
     prepared = run_helper(vm, "prepare", task.id, timeout=90)
     if not prepared.get("ok"):
@@ -201,6 +190,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "answer": answer, "final_url": "", "wall_seconds": round(wall, 1),
         "tool_calls": summary.get("calls", len(calls)), "steps": summary.get("steps", 0),
         "tool_errors": summary.get("errors", 0), "tool_chars": tool_chars,
+        **{key: summary.get(key, 0) for key in ("mcp_error_flags", "structured_errors", "policy_blocks", "timeouts")},
         "image_bytes": summary.get("image_bytes", 0), "images": summary.get("images", 0),
         **tokens,
         "timed_out": timed_out, "returncode": code, "agent_tools": tools_used, FOREIGN_NOTE: foreign_tools,
@@ -209,7 +199,11 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "cleanup_ok": bool(cleanup.get("ok")), "bridge_jobdir": bridge.get("jobdir", ""),
         **parsed,
     }
-    run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    if authentication_failed(record):
+        mark_auth_stop(record)
+    elif quota_exhausted(record):
+        mark_quota_stop(record)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
 
@@ -283,13 +277,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}", flush=True)
-        if record.get("invalid_reason") == "quota_exhausted":
+        if record.get("auth_stop") and not record.get("resumed"):
+            print("aborting matrix: agent authentication failed; restore login before resuming", flush=True)
+            write_results_jsonl(out)
+            return 2
+        if record.get("quota_stop") and not record.get("resumed"):
             # Burning the remaining schedule against a dead API quota only manufactures invalid
             # cells to rerun later; stop immediately so the runner can wait for the reset instead.
             print("aborting matrix: agent API quota exhausted; rerun after the limit resets", flush=True)
             write_results_jsonl(out)
             return 2
-        if not record.get("valid", True) and record.get("invalid_reason"):
+        if not record.get("valid", True) and record.get("invalid_reason") not in (None, "quota_exhausted", "authentication_failed"):
             # Setup/deploy/MCP-start failures are environmental and symmetric: every later attempt
             # would fail the same way, and misfiled setup failures once cost a matrix to silent
             # quota misclassification. Stop loudly with the real reason instead of grinding on.

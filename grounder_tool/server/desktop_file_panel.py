@@ -226,21 +226,58 @@ def windows_goal_file_path(goal: str) -> str:
 def windows_file_dialog_field(page: Page) -> tuple[Any, Any] | None:
     """(name field, commit button) of a standard Windows common file dialog, or None.
 
-    Structural, not app-specific: an editable field labelled 'File name' plus Save/Open and Cancel
-    buttons is the common-dialog contract every Windows save/open panel satisfies (comdlg32). The
-    label match is prefix-tolerant because UIA names carry the trailing colon and access keys.
+    Structural, not app-specific: a File name field plus enabled Save/Open and Cancel buttons.
+    A combo and its contained edit may alias the same field; prefer that edit only when both
+    ancestor context and bounds establish the relationship. Independent candidates are ambiguous.
+    Labels tolerate the trailing colon and access keys used by UIA.
     """
     if not str(page.url or "").startswith("uia://"):
         return None
-    field = None
-    for element in page.elements:
-        if element.role not in {"textbox", "searchbox", "combobox"}:
-            continue
-        label = _canonical(element.text)
-        if label.startswith("file name") or label.startswith("filename"):
-            field = element
-            break
-    if field is None:
+
+    def filename_label(text: str) -> bool:
+        label = _canonical(text.replace("&", "")).rstrip(": ")
+        return label in {"file name", "filename"}
+
+    def editable(element: Any) -> bool:
+        return (
+            element.role in {"textbox", "combobox"}
+            and element.enabled
+            and not element.readonly
+            and _canonical(element.tag) not in {"search", "searchbox"}
+        )
+
+    def nested_edit(edit: Any, combo: Any) -> bool:
+        # Context contains the nearest ancestor names. Geometry alone could also match an
+        # unrelated overlay; a shared name alone could belong to an independent field.
+        if not any(_canonical(part) == _canonical(combo.text) for part in edit.context.split(" · ")):
+            return False
+        x, y, width, height = combo.abs_box
+        ex, ey, ew, eh = edit.abs_box
+        return (
+            width > 0 and height > 0 and ew > 0 and eh > 0
+            and x <= ex and y <= ey
+            and ex + ew <= x + width and ey + eh <= y + height
+        )
+
+    candidates = [
+        element for element in page.elements
+        if editable(element) and filename_label(element.text)
+    ]
+    # An edit may inherit its File name identity solely from its enclosing combo.
+    combos = [element for element in candidates if element.role == "combobox"]
+    candidates.extend(
+        element for element in page.elements
+        if editable(element) and element.role == "textbox"
+        and not filename_label(element.text)
+        and not re.search(r"\bsearch\b", _canonical(element.text))
+        and any(nested_edit(element, combo) for combo in combos)
+    )
+    edits = [element for element in candidates if element.role == "textbox"]
+    if len(edits) == 1 and all(nested_edit(edits[0], combo) for combo in combos):
+        field = edits[0]
+    elif len(candidates) == 1:
+        field = candidates[0]
+    else:
         return None
     buttons = {
         _canonical(element.text)

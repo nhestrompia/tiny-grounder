@@ -53,7 +53,7 @@ def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
                 for cell in row.get("cells", []):
                     if not cell.get("text"):
                         cell["text"] = fallback
-    return Page(
+    page = Page(
         page_id=page_id, url=f"ax://{site}", site=site, title=raw.get("title", ""),
         viewport=[int(v) for v in raw["viewport"]], doc_size=[int(v) for v in raw["doc_size"]],
         elements=elements,
@@ -61,6 +61,9 @@ def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
         document=str(raw.get("document") or ""),
         document_edited=raw.get("document_edited") if isinstance(raw.get("document_edited"), bool) else None,
     )
+    if raw.get("_grounder_partial_tree") is True:
+        page._grounder_partial_tree = True
+    return page
 
 
 def run_axdump(target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) -> dict[str, Any]:

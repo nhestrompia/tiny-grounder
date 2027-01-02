@@ -1112,9 +1112,11 @@ def test_ax_reopened_window_is_not_served_from_the_cached_page():
     core = GrounderCore(adapter)
     first = core.open({"app": "Finder"}, detail="compact")
     assert first["data"]["title"] == "Old folder"
+    # An external folder change needs a fresh sample even without a reopen event.
+    window["title"] = "Desktop"
+    assert core.open({"app": "Finder"}, detail="compact")["data"]["title"] == "Desktop"
     # The app's last window closed; opening it again reopens a new window under the same surface id.
     window["title"] = "Recents"
-    assert core.open({"app": "Finder"}, detail="compact")["data"]["title"] == "Old folder"  # no reopen: cached
     adapter._reopened_apps.add("Finder")
     again = core.open({"app": "Finder"}, detail="compact")
     assert again["surface"] == first["surface"]

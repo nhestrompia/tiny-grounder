@@ -165,6 +165,29 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
     return AdapterError("action_failed", detail)
 
 
+def _occlusion_recovery(detail: str, surface: str) -> dict[str, Any] | None:
+    """Translate axdump's fixed refusal prefixes without interpreting window titles as calls."""
+    if detail.startswith("the referenced element is blocked by a modal sheet;"):
+        return {
+            "action": "inspect the modal sheet before interacting with the blocked control",
+            "next_call": {"tool": "snapshot", "arguments": {"surface": surface}},
+        }
+    prefix = "the referenced element is covered by "
+    if not detail.startswith(prefix):
+        return None
+    blocker = detail[len(prefix):]
+    if blocker.startswith("a modal or overlay in the same window;"):
+        action = "inspect the overlay before interacting with the covered control"
+    elif blocker.startswith("application modal window '"):
+        action = "inspect the application's modal dialog before returning to the target"
+    elif blocker.startswith(("application window '", "another window of the same application;")):
+        action = "check the application's windows and bring the intended one forward"
+    else:
+        action = "check which window covers the target before bringing the target forward"
+    # The default MCP profile exposes the window inventory through snapshot.
+    return {"action": action, "next_call": {"tool": "snapshot", "arguments": {"surface": surface}}}
+
+
 def capture_bounds(window_info: dict[str, Any]) -> list[float]:
     """Bounds of the composited window capture: the owner plus any attached sheet area."""
     surface = window_info.get("surface_bounds")
@@ -245,6 +268,9 @@ class AXAdapter(DesktopAdapter):
         # The walk generation currently held by the persistent helper. A dump for one surface evicts
         # every other surface's generation, so cached_action_available compares against this value.
         self._active_walk = ""
+        # A local sequence orders observations even with a coarse clock or a
+        # walkless helper reply. Native target validation still uses _active_walk.
+        self.walk_generation = 0
         self.dumper = dumper if dumper is not None else partial(
             dump_page, binary=axdump_binary, runner=self._helper_run_capture,
             manual_accessibility=manual_accessibility,
@@ -590,7 +616,7 @@ class AXAdapter(DesktopAdapter):
         def app_ready() -> bool:
             nonlocal last_error
             try:
-                self.dumper(app=app)
+                self._walk(app=app)
                 return True
             except Exception as exc:  # app launch is asynchronous; keep the concrete error for the final message
                 last_error = exc
@@ -601,6 +627,11 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("open_failed", f"{app!r} did not become observable: {detail}")
         return self._register(app)
 
+    def _walk(self, **kwargs: Any) -> Page:
+        # Even a failed or uncommitted walk may displace the helper's last tree.
+        self.walk_generation += 1
+        return self.dumper(**kwargs)
+
     def snapshot(self, surface: str) -> Page:
         info = self._surfaces.get(surface)
         if info is None:
@@ -610,7 +641,7 @@ class AXAdapter(DesktopAdapter):
             kwargs["window_title"] = str(info["window_title"])
         self._take_helper_cache()
         try:
-            page = self.dumper(**kwargs)
+            page = self._walk(**kwargs)
         except AxdumpError as exc:
             # A failed dump exports no generation; any previously recorded walk is unverifiable now.
             self._active_walk = ""
@@ -688,7 +719,15 @@ class AXAdapter(DesktopAdapter):
         if not self.capabilities.get(op):
             raise AdapterError("unsupported", self.capability_notes.get(op, f"AX action {op!r} is not implemented"))
         if op in AX_FILE_OPS:
-            return self._finder_file_op(surface, info, action)
+            try:
+                return self._finder_file_op(surface, info, action)
+            except AdapterError as exc:
+                # A refusal in one native step cannot establish that the whole composite
+                # failed before dispatch. Never instruct the caller to blindly replay it.
+                exc.pre_dispatch = False
+                if exc.code == "invalid_bounds" and not exc.recovery:
+                    exc.recovery = _occlusion_recovery(exc.detail, surface)
+                raise
         element = self._element_for_action(surface, node_id)
         enforce_desktop_safety(
             element,
@@ -741,15 +780,24 @@ class AXAdapter(DesktopAdapter):
             inventory = self._window_inventory()
             if inventory is not None:
                 self._dispatch_windows[surface] = inventory
+
+        def dispatch_target(spec: dict[str, Any], target_id: str | None, target: Element | None) -> dict[str, Any]:
+            try:
+                return self._run_action(target_app, spec, target_id, target, window_title, pid, cache_walk)
+            except AdapterError as exc:
+                if exc.code == "invalid_bounds" and not exc.recovery:
+                    exc.recovery = _occlusion_recovery(exc.detail, surface)
+                raise
+
         try:
-            result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
+            result = dispatch_target(action, node_id, element)
         except AdapterError as exc:
             row = self._row_backing_element(surface, element) if op == "click" and exc.code == "not_actionable" else None
             if row is None:
                 raise
             # A list/outline row's text or cell rarely supports AXPress (System Settings sidebar labels);
             # choosing the row is what the click means, so select the owning row instead.
-            result = self._run_action(target_app, {"op": "select"}, row.node_id, row, window_title, pid, cache_walk)
+            result = dispatch_target({"op": "select"}, row.node_id, row)
             result = dict(result, method=f"{result.get('method', 'AX')} (row select fallback)")
         if action.get("discard_created_document") is True:
             self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))
@@ -857,33 +905,41 @@ class AXAdapter(DesktopAdapter):
     def _norm_name(text: Any) -> str:
         return " ".join(str(text or "").casefold().split())
 
-    def _finder_items(self, page: Page) -> dict[str, Element]:
-        """Current-folder items by normalised name (the row key or the item label), sidebar excluded."""
+    def _finder_items(self, page: Page) -> dict[str, Element | None]:
+        """Index authoritative row names, retaining collisions as ambiguous."""
         by_id = {element.id: element for element in page.elements}
-        items: dict[str, Element] = {}
+        items: dict[str, Element | None] = {}
         for collection in page.collections:
             if self._norm_name(collection.label) == "sidebar":
                 continue
             for row in collection.rows:
                 element = next((by_id[i] for i in row.actions if i in by_id and by_id[i].node_id), None)
                 if element is None:
+                    # An unaddressable row may be selected or clash with the paste.
+                    # Retain the uncertainty even if the row has no usable label.
+                    items[self._norm_name(row.key)] = None
                     continue
-                for name in (row.key, element.text, *(cell.text for cell in row.cells)):
+                for name in (row.key, element.text):
                     key = self._norm_name(name)
                     if key:
-                        items.setdefault(key, element)
+                        if key in items and items[key] is not element:
+                            items[key] = None
+                        else:
+                            items[key] = element
         return items
 
-    def _finder_match(self, items: dict[str, Element], name: str) -> Element | None:
+    def _finder_match(self, items: dict[str, Element | None], name: str) -> Element | None:
         wanted = self._norm_name(name)
         if wanted in items:
             return items[wanted]
-        # Finder hides known extensions by default: accept the stem when exactly one item has it.
-        stem = wanted.rsplit(".", 1)[0] if "." in wanted else ""
-        candidates = {id(e): e for k, e in items.items() if stem and (k == stem or k.rsplit(".", 1)[0] == stem)}
-        if not stem:
-            candidates = {id(e): e for k, e in items.items() if "." in k and k.rsplit(".", 1)[0] == wanted}
-        return next(iter(candidates.values())) if len(candidates) == 1 else None
+        # A visible stem cannot establish an explicitly requested extension.
+        if "." in wanted:
+            return None
+        candidates = [item for key, item in items.items() if "." in key and key.rsplit(".", 1)[0] == wanted]
+        if any(item is None for item in candidates):
+            return None
+        unique = {id(item): item for item in candidates}
+        return next(iter(unique.values())) if len(unique) == 1 else None
 
     def _finder_run(self, surface: str, info: dict[str, Any], action: dict[str, Any], element: Element | None = None) -> dict[str, Any]:
         pid = int(info["pid"]) if info.get("pid") else None
@@ -891,25 +947,41 @@ class AXAdapter(DesktopAdapter):
         cache_walk = str(info.get("cache_walk") or "") if node and info.get("cache_walk") == self._active_walk else ""
         return self._run_action(str(info["app"]), action, node, element, str(info.get("window_title") or ""), pid, cache_walk)
 
-    def _finder_select(self, surface: str, info: dict[str, Any], names: list[str]) -> tuple[list[str], list[str]]:
+    def _finder_view_complete(self, page: Page) -> bool:
+        listings = [c for c in page.collections if self._norm_name(c.label) != "sidebar"]
+        return bool(listings) and not getattr(page, "_grounder_partial_tree", False) and all(
+            c.coverage.get("complete") is True for c in listings
+        )
+
+    def _finder_select(
+        self, surface: str, info: dict[str, Any], names: list[str], *, destination: str = "",
+    ) -> tuple[list[str], list[str]]:
         page = self.snapshot(surface)
         items = self._finder_items(page)
+        if destination:
+            if not self._finder_view_complete(page):
+                raise AdapterError("action_failed", "Finder source listing is incomplete")
+            if any(item is None for item in items.values()):
+                raise AdapterError("action_failed", "Finder source has unresolved or ambiguous rows")
+            if not destination.startswith(("/", "~")) and items.get(self._norm_name(destination)) is None:
+                raise AdapterError("action_failed", f"the destination folder {destination!r} is not in the current Finder view")
         targets = [(name, self._finder_match(items, name)) for name in names]
         missing = [name for name, element in targets if element is None]
         found = [(name, element) for name, element in targets if element is not None]
 
-        def extras(current: dict[str, Element]) -> list[str]:
-            # Only file items count: same element kind as the targets (the path bar and toolbar never do).
+        def extras(current: dict[str, Element | None]) -> list[str]:
+            # Include other selected files and folders regardless of their AX role.
             wanted_items = [self._finder_match(current, name) for name, _e in found]
             wanted = {id(item) for item in wanted_items if item is not None}
-            tags = {item.tag for item in wanted_items if item is not None}
             out, seen = [], set()
             for label, item in current.items():
-                if item.selected is True and id(item) not in wanted and item.tag in tags and id(item) not in seen:
+                if item is not None and item.selected is True and id(item) not in wanted and id(item) not in seen:
                     seen.add(id(item))
                     out.append(item.text or label)
             return out
 
+        if len({id(element) for _, element in found}) != len(found):
+            raise AdapterError("action_failed", "multiple requested names identify the same Finder item")
         if found and extras(items):
             # Finder keeps the folder it just came back from (Cmd+Up) selected, and an AXSelected write on
             # another icon adds to that selection instead of replacing it; a move would carry the stray
@@ -918,20 +990,35 @@ class AXAdapter(DesktopAdapter):
             time.sleep(0.15)
             page = self.snapshot(surface)
             items = self._finder_items(page)
-            found = [(name, element) for name, element in ((n, self._finder_match(items, n)) for n, _e in found) if element is not None]
-        for index, (_name, element) in enumerate(found):
-            self._finder_run(surface, info, {"op": "select", **({"additive": True} if index else {})}, element)
+            targets = [(name, self._finder_match(items, name)) for name in names]
+            missing = [name for name, element in targets if element is None]
+            found = [(name, element) for name, element in targets if element is not None]
+        # A previous interrupted selection may already have selected most of the group.
+        # Extend only a positively observed subset. Always select at least one target to
+        # establish input focus before Cmd+C, and recheck the whole group afterward.
+        pending = [element for _, element in found if element.selected is not True]
+        extend = (
+            0 < len(pending) < len(found) and not missing and not extras(items)
+            and all(element.selected is False for element in pending)
+            and all(c.coverage.get("complete") is True for c in page.collections)
+        )
+        for index, element in enumerate(pending if extend else [element for _, element in found]):
+            self._finder_run(surface, info, {"op": "select", **({"additive": True} if extend or index else {})}, element)
         if not found:
             return [], missing
         page = self.snapshot(surface)
         items = self._finder_items(page)
+        if (destination or extend) and not self._finder_view_complete(page):
+            raise AdapterError("action_failed", "Finder selection changed to a partial view before verification")
+        if destination and any(item is None or item.selected is None for item in items.values()):
+            raise AdapterError("action_failed", "Finder selection contains ambiguous or unknown items")
         stray = extras(items)
         if stray:
             raise AdapterError("action_failed", "other items stayed selected with the requested files: " + ", ".join(stray[:8]))
         selected = []
         for name, _element in found:
             now = self._finder_match(items, name)
-            if now is not None and now.selected is not False:
+            if now is not None and (now.selected is True or (not destination and not extend and now.selected is None)):
                 selected.append(name)
         unselected = [name for name, _e in found if name not in selected]
         return selected, missing + unselected
@@ -949,7 +1036,7 @@ class AXAdapter(DesktopAdapter):
                 return None
             time.sleep(0.25)
 
-    def _finder_enter(self, surface: str, info: dict[str, Any], destination: str) -> None:
+    def _finder_enter(self, surface: str, info: dict[str, Any], destination: str) -> Page:
         """Make the Finder window show ``destination``: a subfolder of the current view, or a full path."""
         leaf = destination.rstrip("/").rsplit("/", 1)[-1] or destination
         if destination.startswith(("/", "~")):
@@ -958,13 +1045,15 @@ class AXAdapter(DesktopAdapter):
             self._finder_run(surface, info, {"op": "type", "text": destination, "submit": True})
         else:
             page = self.snapshot(surface)
-            folder = self._finder_match(self._finder_items(page), destination)
+            folder = self._finder_items(page).get(self._norm_name(destination))
             if folder is None:
                 raise AdapterError("action_failed", f"the destination folder {destination!r} is not in the current Finder view")
             self._finder_run(surface, info, {"op": "select"}, folder)
             self._finder_run(surface, info, {"op": "key", "chord": "cmd+down"})
-        if self._finder_wait(surface, lambda page: self._norm_name(page.title) == self._norm_name(leaf), 4.0) is None:
+        arrived = self._finder_wait(surface, lambda page: self._norm_name(page.title) == self._norm_name(leaf), 4.0)
+        if arrived is None:
             raise AdapterError("action_failed", f"the Finder window did not open {destination!r}")
+        return arrived
 
     def _finder_file_op(self, surface: str, info: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
         """Finder composites with the Windows op names: select_files, move_files, copy_files, new_folder.
@@ -993,7 +1082,7 @@ class AXAdapter(DesktopAdapter):
                     self._finder_run(surface, info, {"op": "type", "text": name, "replace": True, "submit": True})
                     break
                 except AdapterError as exc:
-                    if "focused" not in str(exc.detail) or time.monotonic() >= deadline:
+                    if not exc.pre_dispatch or "focused" not in str(exc.detail) or time.monotonic() >= deadline:
                         raise
             created = self._finder_wait(surface, lambda page: self._finder_match(self._finder_items(page), name) is not None, 3.0)
             report: dict[str, Any] = {"op": op, "name": name, "created": created is not None}
@@ -1003,38 +1092,66 @@ class AXAdapter(DesktopAdapter):
             if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
                 raise AdapterError("invalid_argument", f"{op} requires names: a non-empty list of file names")
             names = [n.strip() for n in names]
-            selected, missing = self._finder_select(surface, info, names)
-            report = {"op": op, "selected": selected, **({"missing": missing} if missing else {})}
-            method = "select by name"
+            destination = ""
             if op in {"move_files", "copy_files"}:
                 destination = str(action.get("destination") or "").strip()
-                if not destination:
-                    raise AdapterError("invalid_argument", f"{op} requires destination: a subfolder name or a full folder path")
+                if not destination or ".." in destination.split("/"):
+                    raise AdapterError("invalid_argument", f"{op} requires a visible subfolder name or an absolute folder path")
+            selected, missing = self._finder_select(surface, info, names, destination=destination)
+            report = {"op": op, "selected": selected, **({"missing": missing} if missing else {})}
+            method = "select by name"
+            if destination:
                 if missing:
                     raise AdapterError("action_failed", "these files are not in the current Finder view: " + ", ".join(missing))
                 move = op == "move_files"
                 self._finder_run(surface, info, {"op": "key", "chord": "cmd+c"})
                 time.sleep(0.15)
-                self._finder_enter(surface, info, destination)
+                destination_page = self._finder_enter(surface, info, destination)
+                if not self._finder_view_complete(destination_page):
+                    raise AdapterError("action_failed", "destination view is incomplete; cannot verify absence before paste")
+                existing = self._finder_items(destination_page)
+
+                def possibly_present(name: str) -> bool:
+                    wanted = self._norm_name(name)
+                    stem = wanted.rsplit(".", 1)[0] if "." in wanted else wanted
+                    return any(key == wanted or key == stem or ("." not in wanted and key.rsplit(".", 1)[0] == stem) for key in existing)
+
+                if any(item is None for item in existing.values()) or any(possibly_present(name) for name in names):
+                    raise AdapterError("action_failed", "destination already contains a requested item or its identity is ambiguous")
                 self._finder_run(surface, info, {"op": "key", "chord": "cmd+option+v" if move else "cmd+v"})
-                arrived = self._finder_wait(
-                    surface, lambda page: all(self._finder_match(self._finder_items(page), n) is not None for n in names), 6.0,
-                )
-                final = arrived or self._last_pages.get(surface)
-                present = self._finder_items(final) if final is not None else {}
-                transferred = [n for n in names if self._finder_match(present, n) is not None]
+
                 leaf = destination.rstrip("/").rsplit("/", 1)[-1] or destination
-                if not transferred and final is not None and self._norm_name(final.title) != self._norm_name(leaf):
+                latest: list[Page] = []
+
+                def all_present(page: Page) -> bool:
+                    latest[:] = [page]
+                    if self._norm_name(page.title) != self._norm_name(leaf) or not self._finder_view_complete(page):
+                        return False
+                    items = self._finder_items(page)
+                    if any(item is None for item in items.values()):
+                        return False
+                    matched = [self._finder_match(items, name) for name in names]
+                    return all(matched) and len({id(item) for item in matched}) == len(names)
+
+                arrived = self._finder_wait(surface, all_present, 6.0)
+                final = arrived or (latest[0] if latest else None)
+                same_view = final is not None and self._norm_name(final.title) == self._norm_name(leaf)
+                present = self._finder_items(final) if same_view else {}
+                observed = [name for name in names if self._finder_match(present, name) is not None]
+                # Presence does not prove source removal. Only a complete, fresh
+                # destination listing can establish a copy of the requested group.
+                transferred = observed if not move and arrived is not None else []
+                if not observed and final is not None and self._norm_name(final.title) != self._norm_name(leaf):
                     # Finder answered with an alert ("The operation can't be completed ...") instead of
                     # showing the destination. Report it as a failure with the alert text rather than a
                     # settled receipt whose only hint is an "unverified" list.
                     message = next((e.context for e in final.elements if e.role == "button" and e.context), "") or final.title
                     raise AdapterError(
                         "action_failed",
-                        f"Finder showed {final.title!r} instead of {leaf!r}; nothing was moved: {message[:160]}",
+                        f"Finder showed {final.title!r} instead of {leaf!r}; transfer outcome is unknown: {message[:160]}",
                     )
                 report.update({
-                    "transferred": transferred, "destination": destination,
+                    "transferred": transferred, "observed_arrivals": observed, "destination": destination,
                     **({"unverified": [n for n in names if n not in transferred]} if len(transferred) < len(names) else {}),
                 })
                 method = "select, cmd+c, open destination, " + ("cmd+option+v" if move else "cmd+v")
@@ -1243,7 +1360,12 @@ class AXAdapter(DesktopAdapter):
             with os.fdopen(fd, "wb") as handle:
                 handle.write(png)
             try:
-                proc = subprocess.run([str(binary), ocr_path], capture_output=True, text=True, timeout=10)
+                # Only this child may fall back to fast recognition on a stalled Vision request.
+                # Older helpers ignore the flag and keep the accurate-only path.
+                proc = subprocess.run(
+                    [str(binary), ocr_path], capture_output=True, text=True, timeout=10,
+                    env={**os.environ, "TINY_GROUNDER_INTERACTIVE_OCR": ocr_path},
+                )
             except subprocess.TimeoutExpired as exc:
                 raise AdapterError("timeout", "ocrlines did not finish within 10s") from exc
             if proc.returncode != 0:
@@ -1264,6 +1386,8 @@ class AXAdapter(DesktopAdapter):
             "coordinate_frame": frame,
             "lines": lines[:200],
             "truncated": len(lines) > 200,
+            **({"recognition": "fast", "warning": "Accurate OCR was slow. Fast OCR may miss or misread text."}
+               if isinstance(raw, dict) and raw.get("recognition") == "fast" else {}),
         }
 
     def close(self) -> None:

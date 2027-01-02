@@ -9,11 +9,12 @@ import time
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import QueryError, run_query, validate_query_plan
+from grounder_tool.query.schema import column_matches, column_specs
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
@@ -296,6 +297,101 @@ def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[
     return out
 
 
+def _predicate_text_column(collection: Collection, types: dict[str, str]) -> str | None:
+    """Only suggest substring filtering on a uniquely addressable text field."""
+    specs = column_specs(collection)
+    text = [spec for spec in specs if types.get(spec["id"]) == "string"]
+    names = [spec for spec in text if any(
+        canonical_label(spec[key]) in {"title", "name"} for key in ("id", "label")
+    )]
+    candidates = names or text
+    if len(candidates) != 1:
+        return None
+    column = candidates[0]["id"]
+    return column if len(column_matches(column, specs)[0]) == 1 else None
+
+
+def _predicate_template(request: QueryRequest, where: list[list[str]]) -> dict[str, Any]:
+    arguments = {
+        "surface": request.surface, "collection": request.collection,
+        "scope": request.scope, "sort": request.sort, "where": where,
+    }
+    for key in ("columns", "linked", "subgoal", "limit"):
+        value = getattr(request, key)
+        if value is not None and value != "":
+            arguments[key] = value
+    if request.max_pages_explicit:
+        arguments["max_pages"] = request.max_pages
+    if request.population_time_budget_seconds != DEFAULT_POPULATION_TIME_BUDGET_SECONDS:
+        arguments["population_time_budget_seconds"] = request.population_time_budget_seconds
+    return {
+        "tool": "read_rows", "arguments": arguments,
+        "note": "Only for a user-confirmed substring. Replace the placeholder and restart this search without a cursor.",
+    }
+
+
+def _ranked_search_evidence(
+    data: dict[str, Any], page: Page, collection: Collection, request: QueryRequest,
+) -> dict[str, Any] | None:
+    """Separate a broad source search from predicates actually checked by this query.
+
+    Search parameters describe the source, not an implicit AND over row titles. Keep
+    repeated parameters and their site-defined semantics; never turn them into where.
+    """
+    if not request.sort or request.sql is not None or request.measures or request.group_by or data["coverage"].get("complete"):
+        return None
+    source = urlparse(page.url)
+    if source.scheme not in {"http", "https"}:
+        return None
+    source_query = [
+        [key, value] for key, value in parse_qsl(source.query)
+        if key.casefold() in {"q", "query", "search", "search_query", "term", "keyword", "keywords"}
+    ]
+    scope = data.get("scope") or {}
+    source_filter = scope.get("source_filter")
+    if not source_query and not source_filter:
+        return None
+    coverage = data["coverage"]
+    total, seen = coverage.get("total"), coverage.get("seen")
+    broad = (
+        isinstance(total, int) and isinstance(seen, int) and total > 0 and seen / total < 0.25
+    ) or (total is None and not coverage.get("complete"))
+    if not broad:
+        return None
+    answerability = data["answerability"]
+    guarantee = "requested_query" if answerability["definitive"] else (
+        "first_match" if answerability["winner_definitive"] else "sample_only"
+    )
+    evidence = {
+        "source_match": "site_defined",
+        "where": data.get("filters") or [],
+        "sort": data.get("sort") or [],
+        "ordering": "native" if coverage.get("native_sort") else "local",
+        "guarantee": guarantee,
+        "guarantee_scope": "source_results_with_explicit_where_only",
+        "next_step": {
+            "action": "verify_required_attributes_or_set_where",
+            "columns": [column["id"] for column in collection.columns],
+            "preserve": ["sort", "source_query", "source_filter"],
+        },
+    }
+    if source_query:
+        evidence["source_query"] = source_query
+    if source_filter:
+        evidence["source_filter"] = source_filter
+    if not request.where and not evidence["where"] and guarantee != "first_match":
+        column = _predicate_text_column(collection, data.get("column_types") or {})
+        if column:
+            where = [[column, "contains", "<user-confirmed substring>"]]
+            if guarantee == "sample_only":
+                evidence["predicate_template"] = _predicate_template(request, where)
+            elif coverage.get("native_sort"):
+                # The requested prefix is valid. Show how to narrow it without
+                # claiming the site enforced an unstated attribute.
+                evidence["where_example"] = where
+    return evidence
+
+
 def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: dict[str, Any] | None = None) -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
     full_coverage = dict(data.get("coverage") or {})
@@ -304,6 +400,28 @@ def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: di
     for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_coverage", "linked_note", "duplicate_rows", "source_url"):
         if _present(data.get(key)):
             compact[key] = data[key]
+    if search := data.get("ranked_search"):
+        # The source filter, sort and visible columns already accompany the rows.
+        # Keep the actual predicates separate from the site's relevance ranking.
+        ranked = {"guarantee": search["guarantee"], "where": search["where"]}
+        if "source_query" in search:
+            pairs = search["source_query"]
+            if len(pairs) <= 4 and sum(len(value) for _, value in pairs) <= 120:
+                ranked["site_search"] = pairs
+            else:
+                ranked["site_search_omitted"] = True
+        if not coverage.get("definitive_for") or ranked["where"]:
+            ranked["scope"] = "Site results only. Use where for required attributes."
+        for key in ("predicate_template", "where_example"):
+            if key in search:
+                ranked[key] = search[key]
+        compact["ranked_search"] = ranked
+        if isinstance(coverage.get("native_sort"), dict):
+            # URL implementation details remain available with detail=full.
+            coverage["native_sort"] = {
+                k: v for k, v in coverage["native_sort"].items()
+                if k not in {"option_value", "order_parameter", "direction_parameter", "reason"}
+            }
     source = data.get("source_collection") if isinstance(data.get("source_collection"), dict) else {}
     collection = data.get("collection") or source.get("id")
     if _present(collection):
@@ -333,8 +451,12 @@ def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: di
             coverage["end_evidence"] = evidence[:180]
         if error_count:
             coverage["error_count"] = error_count
-        if data.get("continuation"):
+        if (data.get("coverage_guidance") or {}).get("next_call"):
+            action = "for complete coverage, copy coverage_guidance.next_call"
+        elif data.get("continuation"):
             action = "resume the top-level next cursor only if complete coverage is required"
+        elif coverage.get("stop_reason") == "static_fetch_incomplete" and static_index.get("stalled_reads"):
+            action = "after the timeout clears, retry the same read without a cursor to fill the gap"
         elif (data.get("scope") or {}).get("requested") == "visible":
             action = "if the task needs all rows, rerun this read_rows call with scope='traverse'"
         else:
@@ -1065,13 +1187,6 @@ class QueryOperationsMixin:
         complete = bool(coverage.get("complete")) or (isinstance(total, int) and rows_read >= total)
         scan_stop = str(coverage.get("stop_reason") or "")
         matched_rows = self._matched_count(page, merged, list(merged.rows), request) if filtered else rows_read
-        if filtered:
-            if isinstance(explicit_limit, int):
-                query_sufficient = complete or matched_rows >= required_rows
-            else:
-                query_sufficient = complete
-        else:
-            query_sufficient = required_rows > 0 and rows_read >= required_rows
         static_index = coverage.get("static_index") if isinstance(coverage.get("static_index"), dict) else {}
         resume = coverage.get("_static_resume") if isinstance(coverage.get("_static_resume"), dict) else {}
         attempted_pages = int(static_index.get("pages_attempted") or 0)
@@ -1089,6 +1204,14 @@ class QueryOperationsMixin:
                     scan_has_gaps = True
                     break
         clean_scanned_prefix = not scan_has_errors and not scan_has_gaps
+        # Enough surviving rows do not prove a ranked prefix when an earlier page is missing.
+        complete = complete and clean_scanned_prefix
+        if filtered:
+            query_sufficient = clean_scanned_prefix and (
+                complete or (isinstance(explicit_limit, int) and matched_rows >= required_rows)
+            )
+        else:
+            query_sufficient = clean_scanned_prefix and required_rows > 0 and rows_read >= required_rows
         best_first_definitive = bool(
             filtered and matched_rows and not complete and clean_scanned_prefix
             and (query_sufficient or scan_stop in {"time_budget", "page_bound", "matched_row_bound"})
@@ -1120,8 +1243,8 @@ class QueryOperationsMixin:
             )
             if best_first_definitive:
                 evidence += "; returned matches precede all unscanned matches in that order"
-            elif scan_has_errors or scan_has_gaps:
-                evidence += "; fetch errors or gaps mean this is not a definitive ranked prefix"
+        if not clean_scanned_prefix:
+            evidence += "; fetch errors or gaps mean this is not a definitive ranked prefix"
         coverage.update({
             "seen": rows_read,
             "total": total,
@@ -1140,6 +1263,13 @@ class QueryOperationsMixin:
         if best_first_definitive:
             coverage["best_first_definitive"] = True
             coverage["definitive_for"] = f"first {matched_rows} matched rows in {column} {direction} order"
+        elif query_sufficient and not complete and not filtered:
+            # The site's search relevance may have changed when the sort changed.
+            # No client-side predicate was applied to the ordered rows.
+            coverage["definitive_for"] = (
+                f"site results in {column} {direction} order only. "
+                "Check required attributes or apply where before ranking."
+            )
         merged_coverage = dict(merged.coverage)
         merged_coverage.update({key: value for key, value in coverage.items() if key in {"seen", "total", "complete", "state"}})
         merged = replace(merged, coverage=merged_coverage, sort=f"{column} {direction}")
@@ -1796,6 +1926,8 @@ class QueryOperationsMixin:
                 data[key] = value
         query_sufficient = bool(coverage.get("query_sufficient"))
         definitive = bool(coverage["complete"]) or query_sufficient
+        best_first_definitive = bool(coverage.get("best_first_definitive"))
+        winner_definitive = definitive or best_first_definitive
         filtered_rows = bool(request.where) and not (request.sort or request.measures or request.group_by)
         partial_reason = (
             "partial population coverage; matched rows are evidence only, not a complete population result"
@@ -1804,15 +1936,20 @@ class QueryOperationsMixin:
         )
         data["answerability"] = {
             "definitive": definitive,
-            "winner_definitive": definitive,
+            "winner_definitive": winner_definitive,
             "reason": "complete population coverage" if coverage["complete"] else (
                 "server-side native ordering makes the returned prefix definitive without scanning the population"
-                if query_sufficient else partial_reason
+                if query_sufficient else (
+                    "native ordering proves the first returned row, but the entire requested result is incomplete"
+                    if best_first_definitive else partial_reason
+                )
             ),
         }
         if not definitive:
             warnings = list(data.get("warnings") or [])
             notice = (
+                "partial coverage: native ordering proves the first returned row; the entire requested result is incomplete"
+                if best_first_definitive else
                 "partial coverage: matched rows are evidence only, not a complete population result"
                 if filtered_rows else
                 "partial coverage: the first row, min/max or argmax is not a definitive population winner"
@@ -1823,6 +1960,9 @@ class QueryOperationsMixin:
         data["scope"]["requested"] = request.scope
         data["scope"]["max_pages"] = request.max_pages
         data["scope"]["traverse_row_limit"] = DEFAULT_TRAVERSE_ROW_LIMIT
+        ranked_search = _ranked_search_evidence(data, page, merged, request)
+        if ranked_search is not None:
+            data["ranked_search"] = ranked_search
         data["population"] = population_info(merged, result, traversal)
         duplicate_rows = _duplicate_row_groups(result.rows)
         if duplicate_rows:
@@ -1914,6 +2054,8 @@ class QueryOperationsMixin:
                 f"{linked_unchecked} remaining linked rows{estimate}; "
                 "continue this cursor to check them; skipped or errored rows are not verified"
             )
+        elif coverage.get("best_first_definitive"):
+            action = match_note + "the first returned row is definitive; continue this cursor if the entire requested result is required"
         elif broad:
             action = (
                 f"the population is broad; {match_note}prefer a narrower visible category, filter or search first, "

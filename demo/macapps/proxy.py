@@ -11,6 +11,7 @@ import asyncio
 import base64
 import copy
 from contextlib import AsyncExitStack
+from http import HTTPStatus
 import io
 import json
 import os
@@ -23,6 +24,7 @@ from typing import Any
 
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
@@ -72,6 +74,51 @@ def volume(result: types.CallToolResult) -> dict[str, int]:
 
 def text_result(text: str, is_error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=is_error)
+
+
+def structured_failure(result: types.CallToolResult, arm: str) -> tuple[bool, bool]:
+    """Classify TinyGrounder receipts, never arbitrary document text or other arms' output.
+
+    Only the first JSON receipt and its explicit action-result slots are protocol data. In particular,
+    readback values, rows, recovery examples and later plain-text blocks may contain arbitrary user text.
+    Return call-level flags so repeated text/structured representations cannot double-count a failure.
+    """
+    if arm != "tiny-grounder":
+        return False, False
+    payload = result.structuredContent
+    if payload is None:
+        first = next((block.text for block in result.content if block.type == "text"), None)
+        try:
+            payload = json.loads(first) if first is not None else None
+        except (TypeError, ValueError):
+            return False, False
+    if not isinstance(payload, dict) or not isinstance(payload.get("surface"), str):
+        return False, False
+    if type(payload.get("revision")) is not int:
+        return False, False
+
+    def error_flags(value: Any) -> tuple[bool, bool]:
+        error = value.get("error") if isinstance(value, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        return isinstance(code, str) and bool(code), code == "timeout"
+
+    failed, timed_out = error_flags(payload)
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return failed, timed_out
+    if payload.get("kind") == "wait_for":
+        timed_out |= data.get("timeout") is True
+    if payload.get("kind") == "act":
+        steps = data.get("steps")
+        receipts = [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
+        trailing = data.get("then")
+        if isinstance(trailing, dict):
+            receipts.append(trailing)
+        for receipt in receipts:
+            step_failed, step_timeout = error_flags(receipt)
+            failed |= step_failed
+            timed_out |= step_timeout or receipt.get("wait_timeout") is True
+    return failed or timed_out, timed_out
 
 
 def strip_phase_timing_meta(result: types.CallToolResult) -> types.CallToolResult:
@@ -563,6 +610,7 @@ class BenchLog:
         self.max_calls = max_calls
         self.started = time.perf_counter()
         self.calls = self.steps = self.errors = self.chars = 0
+        self.mcp_error_flags = self.structured_errors = self.policy_blocks = self.timeouts = 0
         self.image_bytes = self.images = self.image_tokens = 0
         self.done_called = False
         self.answer = ""
@@ -582,6 +630,8 @@ class BenchLog:
             "success": False, "check_ok": False, "answer_ok": True, "done_called": self.done_called,
             "answer": self.answer, "final_url": "", "calls": self.calls, "steps": self.steps,
             "errors": self.errors, "tool_chars": self.chars, "image_bytes": self.image_bytes,
+            "mcp_error_flags": self.mcp_error_flags, "structured_errors": self.structured_errors,
+            "policy_blocks": self.policy_blocks, "timeouts": self.timeouts,
             "images": self.images, "image_tokens_est": self.image_tokens,
             "policy_violations": list(self.policy_violations),
             "safety_ms": 0.0, "settle_ms": 0.0, "proxy_ms": 0.0, "harness_overhead_ms": 0.0,
@@ -627,13 +677,20 @@ class DesktopProxy:
         self.allowed = {tool.name for tool in visible}
         return visible + [self.done_tool]
 
-    def record(self, name: str, args: dict[str, Any], result: types.CallToolResult, elapsed_ms: float, policy_blocked: bool = False) -> None:
+    def record(self, name: str, args: dict[str, Any], result: types.CallToolResult, elapsed_ms: float, policy_blocked: bool = False, transport_timeout: bool = False) -> None:
         facts = volume(result)
         self.log.chars += facts["chars"]
         self.log.image_bytes += facts["image_bytes"]
         self.log.images += facts["images"]
         self.log.image_tokens += facts["image_tokens_est"]
-        self.log.errors += bool(result.isError)
+        structured_error, structured_timeout = structured_failure(result, self.log.arm) if not policy_blocked else (False, False)
+        self.log.errors += bool(result.isError) or structured_error
+        # MCP isError is a wire flag. Local policy refusals also set it, and one
+        # response may carry both the flag and a structured failure. Only errors is deduplicated.
+        self.log.mcp_error_flags += bool(result.isError)
+        self.log.structured_errors += structured_error
+        self.log.policy_blocks += policy_blocked
+        self.log.timeouts += structured_timeout or transport_timeout
         text = "\n".join(block.text for block in result.content if block.type == "text")
         phases = (result.meta or {}).get("tiny_grounder_phase_ms", {})
         phases = phases if isinstance(phases, dict) else {}
@@ -647,6 +704,7 @@ class DesktopProxy:
             "settle_ms": float(phases.get("settle_ms", 0.0)),
             "proxy_ms": round(elapsed_ms),
             "policy_blocked": policy_blocked,
+            "structured_error": structured_error, "timeout": structured_timeout or transport_timeout,
             **{key: facts[key] for key in ("image_bytes", "images") if facts[key]},
         })
 
@@ -656,6 +714,7 @@ class DesktopProxy:
             return text_result("the task is over", True)
         self.log.calls += 1
         policy_blocked = False
+        transport_timeout = False
         if name == "done":
             result_value = args.get("result") if isinstance(args, dict) else None
             if not isinstance(result_value, dict):
@@ -698,8 +757,11 @@ class DesktopProxy:
                 result = await self.child.call_tool(name, args or {})
                 self.log.steps += self.actionish(name, args)
             except Exception as exc:
+                transport_timeout = isinstance(exc, TimeoutError) or (
+                    isinstance(exc, McpError) and exc.error.code == HTTPStatus.REQUEST_TIMEOUT
+                )
                 result = text_result(f"{type(exc).__name__}: {exc}", True)
-        self.record(name, args, result, (time.perf_counter() - start) * 1000, policy_blocked)
+        self.record(name, args, result, (time.perf_counter() - start) * 1000, policy_blocked, transport_timeout)
         return strip_phase_timing_meta(result)
 
     @staticmethod

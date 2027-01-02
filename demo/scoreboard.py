@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
+import os
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
@@ -14,6 +17,52 @@ LOGS_DIR = "logs"
 
 class ScoreboardError(ValueError):
     """The official scorer output cannot be joined exactly once to every attempt."""
+
+
+def atomic_write_text(path: str | Path, text: str) -> None:
+    """Publish a complete file with a same-directory atomic rename."""
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(text)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def validate_official_score(row: dict[str, Any]) -> None:
+    """A missing or invalid evaluator result is an infrastructure error, not a task failure."""
+    score = row.get("score")
+    status = row.get("status")
+    if (isinstance(score, bool) or not isinstance(score, (int, float))
+            or not math.isfinite(score) or not 0 <= score <= 1):
+        raise ScoreboardError(f"invalid official score for {row.get('run')}: {score!r}")
+    if not isinstance(status, str) or not status.strip() or status.startswith("eval_error"):
+        raise ScoreboardError(f"invalid official status for {row.get('run')}: {status!r}")
+
+
+def validate_expected_attempts(records: Iterable[dict[str, Any]], tasks: list[str], agents: list[str],
+                               arms: list[str], repeats: int = 1) -> None:
+    """Require every selected task/agent/arm/repeat, including cells absent from all artifacts.
+
+    Other attempts are allowed so a resumed or narrowed selection can share an output directory.
+    """
+    if not tasks or not agents or not arms or repeats < 1:
+        raise ScoreboardError("expected tasks, agents, arms and repeats must be nonempty")
+    counts: dict[tuple, int] = defaultdict(int)
+    for record in records:
+        key = (record.get("task_id", record.get("task")), record.get("agent"),
+               record.get("arm") or record.get("config"), record.get("repeat", 0))
+        counts[key] += 1
+    expected = {(task, agent, arm, repeat) for task in tasks for agent in agents for arm in arms
+                for repeat in range(repeats)}
+    missing = sorted(key for key in expected if not counts[key])
+    duplicates = sorted(key for key in expected if counts[key] > 1)
+    if missing or duplicates:
+        raise ScoreboardError(f"expected attempt coverage failed: missing={missing}; duplicate={duplicates}")
 
 
 def load_attempt_records(out: str | Path) -> list[dict[str, Any]]:
@@ -32,13 +81,15 @@ def read_scores(path: str | Path) -> dict[str, dict[str, Any]]:
     scores: dict[str, dict[str, Any]] = {}
     duplicates: list[str] = []
     score_path = Path(path)
-    for line_number, line in enumerate(score_path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(score_path.read_text(encoding="utf-8").split("\n"), 1):
         if not line.strip():
             continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ScoreboardError(f"{score_path}:{line_number}: malformed official score JSON: {exc}") from exc
+        if not isinstance(row, dict):
+            raise ScoreboardError(f"{score_path}:{line_number}: official score must be an object")
         run = str(row.get("run") or "")
         if not run:
             raise ScoreboardError(f"{score_path}:{line_number}: official score has no run id")
@@ -47,6 +98,8 @@ def read_scores(path: str | Path) -> dict[str, dict[str, Any]]:
         scores[run] = row
     if duplicates:
         raise ScoreboardError(f"duplicate official score(s): {sorted(set(duplicates))}")
+    for row in scores.values():
+        validate_official_score(row)
     return scores
 
 
@@ -68,6 +121,10 @@ def join_official_scores(records: Iterable[dict[str, Any]], scores: dict[str, di
     joined = []
     for record in records:
         score = scores[record["_run_id"]]
+        validate_official_score(score)
+        # Legacy score files predate launch IDs. New files must bind the exact launch.
+        if "launch_id" in score and score["launch_id"] != record.get("launch_id"):
+            raise ScoreboardError(f"official score is for a different launch of {record['_run_id']}")
         item = dict(record)
         item["harness_success"] = bool(record.get("success"))
         item["official_score"] = float(score.get("score", 0.0))

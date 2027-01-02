@@ -544,6 +544,56 @@ def test_app_pids_prefers_real_foreground_app(monkeypatch) -> None:
     assert remote.app_pids("Shortcuts") == [20017]
 
 
+def test_desktop_resume_preserves_orphan_launch_after_quota_refusal(tmp_path):
+    from demo.benchmark_attempts import resume_attempt
+
+    path = tmp_path / "run.json"
+    refused = dict(launch_id="run__first", input_tokens=0, output_tokens=0, tool_calls=0,
+                   invalid_reason="quota_exhausted", zero_usage_confirmed=True, cost_usd=0)
+    path.write_text(json.dumps(refused))
+    (tmp_path / "run__first.agent.jsonl").write_text("{}")
+    assert resume_attempt(path) is None
+    assert resume_attempt(path) is None
+    trace = tmp_path / "run__second.server.jsonl"
+    trace.write_text('{"type":"call"}')
+    with pytest.raises(RuntimeError, match="run__second"):
+        resume_attempt(path)
+    assert trace.read_text() == '{"type":"call"}'
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("error", ["no running app named 'CoreServicesUIAgent'", "pid 1 has no accessible window"])
+def test_absent_launch_dialog_allows_setup(monkeypatch, error):
+    def missing(app):
+        assert app == "CoreServicesUIAgent"
+        raise RuntimeError(error)
+
+    monkeypatch.setattr(remote, "axdump", missing)
+    remote.check_launch_alert()
+
+
+def test_preparation_refuses_system_dialog_without_dismissing_it(monkeypatch, capsys):
+    monkeypatch.setattr(remote, "task_spec", lambda tid: {"available": True})
+    monkeypatch.setattr(remote, "prepare", lambda task: None)
+    monkeypatch.setattr(remote, "verify_clean", lambda task: (True, "accessible"))
+    monkeypatch.setattr(remote, "axdump", lambda app: {"elements": [{"role": "button", "text": "OK"}]})
+    monkeypatch.setattr(remote, "osascript", lambda *a, **kw: pytest.fail("unexpected interaction"))
+    assert remote.main(["prepare", "fixture"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and "System launch dialog visible" in result["message"]
+
+
+def test_cold_app_wait_only_extends_initial_apple_event(monkeypatch):
+    calls = []
+    monkeypatch.setattr(remote, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: calls.append(kwargs["timeout"]))
+    monkeypatch.setattr(remote.time, "sleep", lambda seconds: None)
+    remote.calendar_ensure("fixture")
+    for app in ("Calendar", "TextEdit", "Calculator", "Finder"):
+        remote.open_app(app)
+    assert calls == [40, 40, 4, 40, 4, 40, 4, 4, 4]
+
+
 def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
     calls = []
 
@@ -558,6 +608,52 @@ def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
     monkeypatch.setattr(remote.time, "sleep", lambda _seconds: None)
     assert remote.ui_ready({"app": "System Settings"}) == (True, "accessible")
     assert calls == ["System Settings"] * 3
+
+
+@pytest.mark.parametrize(("app", "ready_at", "expected"), [
+    ("System Settings", 25, True),
+    ("System Settings", 120, False),
+    ("TextEdit", 25, False),
+])
+def test_prelaunch_window_wait_is_bounded(monkeypatch, app, ready_at, expected) -> None:
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def dump(name):
+        if elapsed < ready_at:
+            raise RuntimeError("no accessible window")
+        return {"elements": []}
+
+    monkeypatch.setattr(remote.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(remote.time, "sleep", advance)
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: None)
+    monkeypatch.setattr(remote, "axdump", dump)
+    ok, message = remote.ui_ready({"app": app})
+    assert ok is expected
+    assert elapsed <= (40 if app == "System Settings" else 3)
+    if not ok:
+        assert "no accessible window" in message
+
+
+def test_settings_does_not_schedule_a_probe_after_deadline(monkeypatch):
+    probes = []
+    elapsed = 0.0
+
+    def dump(app):
+        nonlocal elapsed
+        probes.append(elapsed)
+        elapsed += 10
+        raise RuntimeError("no accessible window")
+
+    monkeypatch.setattr(remote.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(remote.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: None)
+    monkeypatch.setattr(remote, "axdump", dump)
+    assert not remote.ui_ready({"app": "System Settings"})[0]
+    assert probes == [0, 10, 20, 30]
 
 
 def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None:
@@ -836,6 +932,14 @@ def test_note_delete_also_purges_only_named_recently_deleted_note(monkeypatch) -
     assert 'tell folder "Notes"' in scripts[0]
     assert 'folder "Recently Deleted"' in scripts[1]
     assert "Brass sparrows count the tide." in scripts[1]
+
+
+def test_notes_setup_allows_cold_launch_only_on_initial_cleanup(monkeypatch):
+    timeouts = []
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: timeouts.append(kwargs["timeout"]))
+    remote.note_delete("seed")
+    remote.notes_delete_containing("seed")
+    assert timeouts == [40, 15, 40]
 
 
 def test_note_folder_delete_also_purges_recently_deleted_folder(monkeypatch) -> None:
@@ -1129,15 +1233,20 @@ def test_quota_exhausted_detection() -> None:
     assert not quota_exhausted({"agent_error": "some other crash", "input_tokens": 0, "output_tokens": 0}, 2, "")
 
 
-def test_quota_original_suffix_preserves_provenance(tmp_path) -> None:
-    target = tmp_path / "run.json"
-    target.write_text("{}")
-    original = target.with_suffix(".json.quota-original")
-    assert original.name == "run.json.quota-original"
-    target.rename(original)
-    assert original.exists() and not target.exists()
-    # results glob must not pick provenance files back up
-    assert [p.name for p in tmp_path.glob("*.json")] == []
+@pytest.mark.parametrize("evidence", [
+    {"input_tokens": 5000, "tool_calls": 3}, {"output_tokens": 1}, {"cost_usd": 0.0001},
+    {"tool_calls": 1}, {"input_tokens": None}, {"launch_id": ""}, {"zero_usage_confirmed": False}, {"cost_usd": None},
+])
+def test_legacy_quota_flag_cannot_discard_work_or_unknown_usage(tmp_path, evidence):
+    from demo.benchmark_attempts import resume_attempt
+
+    path = tmp_path / "run.json"
+    record = dict(launch_id="attempt", input_tokens=0, output_tokens=0, tool_calls=0,
+                  valid=False, success=False, invalid_reason="quota_exhausted", zero_usage_confirmed=True, cost_usd=0)
+    record.update(evidence)
+    path.write_text(json.dumps(record))
+    assert resume_attempt(path) == dict(record, resumed=True)
+    assert json.loads(path.read_text()) == record
 
 
 def test_macosworld_suite_loads_as_held_out_shell_grade_tasks() -> None:
@@ -1198,3 +1307,38 @@ def test_baseline_restore_never_runs_outside_the_vm_copy(monkeypatch) -> None:
     assert _REAL_RESTORE_MW_BASELINE() == []
     with pytest.raises(RuntimeError):
         remote.mw_cleanup()
+
+
+def test_authentication_resume_requires_proven_zero_usage(tmp_path):
+    from demo.benchmark_attempts import authentication_failed, mark_auth_stop, resume_attempt
+
+    message = "Failed to authenticate: this login reached its time limit and cannot be renewed."
+    assert authentication_failed({"agent_error": message})
+    assert not authentication_failed({"answer": message})
+    for usage in (0, 5, None):
+        path = tmp_path / f"attempt-{usage}.json"
+        record = dict(launch_id=f"launch-{usage}", agent_error=message, input_tokens=usage,
+                      output_tokens=0, tool_calls=0, cost_usd=0, zero_usage_confirmed=True, valid=True)
+        mark_auth_stop(record)
+        assert record["auth_stop"] and not record["success"]
+        path.write_text(json.dumps(record))
+        resumed = resume_attempt(path)
+        if usage == 0:
+            assert resumed is None and not path.exists()
+            assert len(list(tmp_path.glob(path.name + ".quota-*"))) == 1
+        else:
+            assert resumed == dict(record, resumed=True) and path.exists()
+
+
+def test_authentication_stops_macapps_matrix(tmp_path, monkeypatch):
+    from demo.macapps import bench
+
+    calls = []
+    def execute(*args):
+        calls.append(args)
+        return {"auth_stop": True, "valid": False, "success": False, "invalid_reason": "authentication_failed"}
+    monkeypatch.setattr(bench, "execute", execute)
+    args = ["--out", str(tmp_path), "--vm-key", "fake", "--vm-known-hosts", "fake",
+            "--vm-host", "fake", "--no-deploy", "--tools", "tiny-grounder", "--tasks", "1", "2"]
+    assert bench.main(args) == 2
+    assert len(calls) == 1

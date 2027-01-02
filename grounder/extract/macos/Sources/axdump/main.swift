@@ -673,6 +673,15 @@ let walkerNodeAttributeNames = [
 ]
 
 func checkedJSON(_ attrs: AXAttributes, axRole: String) -> JSONValue? {
+    // AXSelected can mean the item is highlighted. Only interpret an explicit
+    // checkmark or an explicitly empty mark, never a missing or custom glyph.
+    if axRole.hasPrefix("AXMenuItem") {
+        switch attrs.string("AXMenuItemMarkChar") {
+        case "✓": return .bool(true)
+        case "": return .bool(false)
+        default: return nil
+        }
+    }
     guard ["AXCheckBox", "AXRadioButton"].contains(axRole),
           let raw = attrs.intValue(kAXValueAttribute),
           let state = checkedState(raw) else { return nil }
@@ -807,6 +816,7 @@ struct Walker {
     /// element has been appended, later siblings/descendants cannot change its identity or resolution.
     var stopAfterElement: Int? = nil
     var windowElement: AXUIElement? = nil
+    var partialTree = false
 
     var done: Bool {
         elements.count >= opts.maxElements || Date() > deadline || stopAfterElement.map { elements.count > $0 } == true
@@ -816,9 +826,14 @@ struct Walker {
     /// paid for at most once per element per walk and secure roles never expose it.
     mutating func valueMergedAttrs(_ el: AXUIElement, base: AXAttributes, secure: Bool) -> AXAttributes {
         if secure || base.value(kAXValueAttribute) != nil { return base }
-        guard let raw = attribute(el, kAXValueAttribute) else { return base }
         var merged = base.values
-        merged[kAXValueAttribute] = raw
+        if base.string(kAXRoleAttribute)?.hasPrefix("AXMenuItem") == true {
+            let menu = attributes(el, names: [kAXValueAttribute, "AXMenuItemMarkChar"])
+            merged.merge(menu) { _, value in value }
+        } else {
+            guard let raw = attribute(el, kAXValueAttribute) else { return base }
+            merged[kAXValueAttribute] = raw
+        }
         let out = AXAttributes(values: merged)
         attrCache[AXKey(element: el)] = out
         return out
@@ -862,8 +877,11 @@ struct Walker {
 
     mutating func visit(_ el: AXUIElement, parentRole: String?, groupTitle: String, siblings: [LabelledFrame], depth: Int,
                         inCollection: Bool = false, insideCard: Bool = false, radioGroup: String = "", activeRegion: Bool = false) {
-        if done || depth > opts.maxDepth { return }
         let key = AXKey(element: el)
+        if done || depth > opts.maxDepth {
+            if opts.action == nil && !visited.contains(key) { partialTree = true }
+            return
+        }
         guard visited.insert(key).inserted else { return }
         let attrs = attrsFor(el)
         let axRole = attrs.string(kAXRoleAttribute) ?? ""
@@ -871,10 +889,10 @@ struct Walker {
         let secureRole = isSecureTextRole(axRole, subrole: axSubrole)
         let inActiveRegion = activeRegion || focusRegion == key || ["AXSheet", "AXDialog", "AXMenu", "AXPopover", "AXPanel", "AXFloatingWindow"].contains(axRole)
         if isVolatileStatusChrome(axRole: axRole, identifier: attrs.string("AXIdentifier")) { return }
-        // Static text and editable fields never gain a role or kept-status from their action list,
-        // so the action-names read is provably unused for them.
-        let skipsActionRead = axRole == "AXStaticText"
-            || ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"].contains(axRole)
+        // A role already retained and mapped without actions cannot change its
+        // classification with them. Custom controls and actionable groups still need the probe.
+        let skipsActionRead = isKept(axRole: axRole, actions: [])
+            && mapRole(axRole, parentRole: parentRole, actions: []) != nil
         let acts = skipsActionRead ? [] : actions(el)
         var card = false
         var collectionRow = false
@@ -944,9 +962,9 @@ struct Walker {
                 activeRegion: inActiveRegion ? true : nil,
                 chrome: isWindowChrome(axRole: axRole, subrole: axSubrole) ? true : nil,
                 collectionRow: inCollection ? true : nil,
-                submenu: isMenuItem(el) && attrs.children().contains(where: { child in
+                submenu: axRole.hasPrefix("AXMenuItem") && attrs.children().contains(where: { child in
                     let childRole = string(child, kAXRoleAttribute) ?? ""
-                    return childRole == "AXMenu" || isMenuItem(child)
+                    return childRole == "AXMenu" || childRole.hasPrefix("AXMenuItem")
                 }) ? true : nil))
             elementIDs[key] = id
             if opts.action == nil, let snapshotWindow = windowElement ?? (depth == 0 ? el : nil) {
@@ -960,7 +978,10 @@ struct Walker {
             }
             // Preorder ordinals are fixed at append time: once the referenced element is recorded there
             // is nothing left to learn from its descendants or later siblings for an action dispatch.
-            if done { return }
+            if done {
+                if opts.action == nil { partialTree = true }
+                return
+            }
         }
         if collectionRoles.contains(axRole), collectionContainers.count < 200 {
             collectionContainers.append((element: el, role: axRole))
@@ -971,10 +992,16 @@ struct Walker {
         var kids = attrs.children()
         if collectionRoles.contains(axRole) {
             let explicitRows = axElements(el, "AXRows")
-            for row in explicitRows where !kids.contains(where: { CFEqual($0, row) }) {
-                kids.append(row)
+            // Keep the child order, adding only rows the provider omitted. AXKey
+            // uses the same CFEqual identity without rescanning all previous siblings.
+            if !explicitRows.isEmpty {
+                var known = Set(kids.map { AXKey(element: $0) })
+                for row in explicitRows where known.insert(AXKey(element: row)).inserted {
+                    kids.append(row)
+                }
             }
             if explicitRows.count > opts.maxRows {
+                if opts.action == nil { partialTree = true }
                 let rowKeys = Set(explicitRows.map { AXKey(element: $0) })
                 let keptRows = Set(explicitRows.prefix(max(1, opts.maxRows)).map { AXKey(element: $0) })
                 kids = kids.filter { child in
@@ -3551,16 +3578,33 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     var collections: [DumpCollection] = []
     var seenContainers = Set<AXKey>()
     for container in walker.collectionContainers {
-        if Date() > walker.deadline { break }
-        guard seenContainers.insert(AXKey(element: container.element)).inserted else { continue }
+        if Date() > walker.deadline { walker.partialTree = true; break }
+        let key = AXKey(element: container.element)
+        guard seenContainers.insert(key).inserted else { continue }
         if let collection = extractor.extract(container.element as AnyObject, axRole: container.role, index: collections.count) {
             collections.append(collection)
+        } else if appName == "Finder", !walker.partialTree, Date() <= walker.deadline,
+                  ["AXTable", "AXOutline", "AXList", "AXGrid"].contains(container.role),
+                  let attrs = walker.attrCache[key] {
+            // The generic extractor omits empty collections. Never infer an empty
+            // destination from a missing list, an unsupported attribute or a timeout.
+            let label = attrs.string(kAXTitleAttribute) ?? attrs.string(kAXDescriptionAttribute) ?? ""
+            let identifier = attrs.string("AXIdentifier") ?? ""
+            guard !label.lowercased().contains("sidebar"), !identifier.lowercased().contains("sidebar") else { continue }
+            let listing = AXAttributes(container.element, names: ["AXRows", "AXVisibleRows", "AXRowCount"])
+            guard listing.intValue("AXRowCount") == 0,
+                  let rows = listing.value("AXRows") as? [AXUIElement], rows.isEmpty,
+                  listing.axElements("AXVisibleRows").isEmpty else { continue }
+            collections.append(DumpCollection(
+                id: "mac-\(collections.count + 1)", kind: "list", label: label,
+                columns: [DumpColumn(id: "items", label: "Items")], rows: [],
+                coverage: ["seen": .number(0), "total": .number(0), "complete": .bool(true)]))
         }
     }
     let size = [Int(windowFrame[2]), Int(windowFrame[3])]
     let dump = Dump(viewport: size, docSize: size, title: title, app: appName, document: documentLocation(window),
                     documentEdited: windowDocumentEdited(window), origin: [windowFrame[0], windowFrame[1]],
-                    elements: walker.elements, collections: collections)
+                    elements: walker.elements, collections: collections, partialTree: walker.partialTree ? true : nil)
     var output = RequestOutput(data: try encoder.encode(dump))
     output.cacheWalk = cache.store(
         pid: pid, requestedWindowTitle: opts.windowTitle, windowTitle: title,

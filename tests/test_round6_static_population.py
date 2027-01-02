@@ -924,3 +924,243 @@ def test_unsorted_limit_static_read_tops_up_after_short_and_duplicate_pages():
     assert coverage["seen"] == 48
     assert coverage["stop_reason"] == "row_bound"
     core.close()
+
+
+def test_static_deadline_exhausted_before_probe_fetches_nothing(monkeypatch):
+    import grounder_tool.server.static_population as population
+
+    monkeypatch.setattr(population.time, "monotonic", lambda: 10.0)
+    page = sized_page_fixture(total=60)
+    adapter = PagedSizeAdapter(60)
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, time_budget_seconds=0,
+    )
+    assert adapter.requests == []
+    assert result[2]["stop_reason"] == "time_budget"
+    assert result[2]["static_index"]["next_url_index"] == 0
+    assert result[2]["static_index"]["error_count"] == 0
+
+
+def test_static_larger_page_probe_spends_same_deadline_as_pagination(monkeypatch):
+    import grounder_tool.server.static_population as population
+
+    now = [10.0]
+    monkeypatch.setattr(population.time, "monotonic", lambda: now[0])
+
+    class SlowProbe(PagedSizeAdapter):
+        def fetch_static_collections(self, surface, urls, *, deadline, **kwargs):
+            assert deadline == 11.0
+            result = super().fetch_static_collections(surface, urls, **kwargs)
+            now[0] = deadline
+            return result
+
+    page = sized_page_fixture(total=60)
+    adapter = SlowProbe(60, honor_limit=False)
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, time_budget_seconds=1,
+    )
+    assert adapter.requests == ["https://shop.test/cat?limit=50"]
+    assert result[2]["stop_reason"] == "time_budget"
+    assert result[2]["static_index"]["next_url_index"] == 0
+
+
+def test_static_partial_batch_resumes_at_first_unfinished_page_in_order(monkeypatch):
+    import grounder_tool.server.static_population as population
+
+    monkeypatch.setattr(population.time, "monotonic", lambda: 10.0)
+    page = static_page_fixture(total=5)
+
+    class PartialAdapter(StaticScriptedAdapter):
+        partial = True
+
+        def fetch_static_collections(self, surface, urls, *, deadline, **kwargs):
+            assert deadline == 11.0
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            if self.partial:
+                self.partial = False
+                results[1] = {"url": urls[1], "ok": False, "deadline_exceeded": True}
+            return results
+
+    adapter = PartialAdapter(page)
+    first = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, time_budget_seconds=1,
+    )
+    assert [item.key for item in first[1].rows] == ["p1-0", "p2-0"]
+    assert first[2]["stop_reason"] == "time_budget"
+    assert first[2]["static_index"]["next_url_index"] == 1
+    assert first[2]["static_index"]["error_count"] == 0
+    cursor = {"rows": [item.to_dict() for item in first[1].rows], "static_index": first[2]["_static_resume"]}
+    resumed = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cursor_state=cursor, time_budget_seconds=1,
+    )
+    assert adapter.fetch_calls[-1][0] == "https://shop.test/cat?p=3"
+    assert [item.key for item in resumed[1].rows] == [f"p{index}-0" for index in range(1, 6)]
+    assert resumed[2]["complete"] is True
+
+
+def test_static_adapter_short_prefix_can_resume_without_skipping_pages():
+    page = static_page_fixture(total=5)
+
+    class PrefixAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, *, concurrency, max_rows, deadline):
+            return super().fetch_static_collections(surface, urls[:1])
+
+    adapter = PrefixAdapter(page)
+    cache = StaticPopulationCache()
+    result = None
+    for _ in range(4):
+        result = static_catalog_population(
+            adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+            row_limit=100, cache=cache,
+        )
+    assert [item.key for item in result[1].rows] == [f"p{index}-0" for index in range(1, 6)]
+    assert result[2]["complete"] is True
+    assert result[2]["static_index"]["error_count"] == 0
+
+
+def test_static_gap_retries_only_missing_page_and_restores_pending_cursor_pages():
+    page = static_page_fixture(total=5)
+
+    class GapAdapter(StaticScriptedAdapter):
+        attempts = 0
+
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            self.attempts += 1
+            if self.attempts < 3:
+                results[0] = {"url": urls[0], "ok": False, "deadline_exceeded": True}
+            return results
+
+    adapter = GapAdapter(page)
+    cursor = None
+    for attempt in range(3):
+        result = static_catalog_population(
+            adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+            row_limit=100, cursor_state=cursor,
+        )
+        if attempt < 2:
+            assert [item.key for item in result[1].rows] == ["p1-0"]
+            assert result[2]["complete"] is False
+            assert result[2]["static_index"]["pending_pages"] == 3
+        cursor = {"rows": [item.to_dict() for item in result[1].rows], "static_index": result[2]["_static_resume"]}
+    assert adapter.fetch_calls[1:] == [["https://shop.test/cat?p=2"]] * 2
+    assert [item.key for item in result[1].rows] == [f"p{index}-0" for index in range(1, 6)]
+    assert result[2]["complete"] is True
+
+
+def test_static_repeated_gap_stops_after_bounded_reads_without_skipping_or_refetching():
+    page = static_page_fixture(total=5)
+
+    class StalledAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            results[0] = {"url": urls[0], "ok": False, "timeout": True}
+            return results
+
+    adapter = StalledAdapter(page)
+    cache = StaticPopulationCache()
+    cursor = None
+    for _ in range(5):
+        result = static_catalog_population(
+            adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+            row_limit=100, cache=cache, cursor_state=cursor,
+        )
+        assert [item.key for item in result[1].rows] == ["p1-0"]
+        assert result[2]["complete"] is False
+        cursor = {"rows": [item.to_dict() for item in result[1].rows], "static_index": result[2]["_static_resume"]}
+    assert adapter.fetch_calls[1:] == [["https://shop.test/cat?p=2"]] * 2
+    assert result[2]["stop_reason"] == "static_fetch_incomplete"
+    assert result[2]["static_index"]["next_url_index"] == 0
+    assert "3 reads without advancing past page 2" in result[2]["end_evidence"]
+
+
+def test_static_pending_pages_respect_resume_page_bound():
+    page = static_page_fixture(total=5)
+
+    class GapAdapter(StaticScriptedAdapter):
+        first = True
+
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            if self.first:
+                self.first = False
+                results[0] = {"url": urls[0], "ok": False, "deadline_exceeded": True}
+            return results
+
+    adapter = GapAdapter(page)
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0], row_limit=100,
+    )
+    cursor = {"rows": [item.to_dict() for item in result[1].rows], "static_index": result[2]["_static_resume"]}
+    resumed = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cursor_state=cursor, max_pages=1,
+    )
+    assert [item.key for item in resumed[1].rows] == ["p1-0", "p2-0"]
+    assert resumed[2]["stop_reason"] == "page_bound"
+    assert len(resumed[2]["_static_resume"]["pending_pages"]) == 3
+
+
+def test_static_pending_pages_respect_row_bound_and_can_resume_after_it():
+    page = static_page_fixture(total=5)
+
+    class GapAdapter(StaticScriptedAdapter):
+        first = True
+
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            if self.first:
+                self.first = False
+                results[0] = {"url": urls[0], "ok": False, "deadline_exceeded": True}
+            return results
+
+    adapter = GapAdapter(page)
+    cursor = None
+    for bound in (100, 2, 100):
+        result = static_catalog_population(
+            adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+            row_limit=bound, cursor_state=cursor,
+        )
+        if bound == 2:
+            assert [item.key for item in result[1].rows] == ["p1-0", "p2-0"]
+            assert result[2]["stop_reason"] == "row_bound"
+            assert len(result[2]["_static_resume"]["pending_pages"]) == 3
+        cursor = {"rows": [item.to_dict() for item in result[1].rows], "static_index": result[2]["_static_resume"]}
+    assert len(adapter.fetch_calls) == 2
+    assert result[2]["complete"] is True
+    assert [item.key for item in result[1].rows] == [f"p{index}-0" for index in range(1, 6)]
+
+def test_fresh_static_read_can_recover_after_stalled_continuation_without_refetching_completed_pages():
+    page = static_page_fixture(total=5)
+
+    class RecoveringAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            results = super().fetch_static_collections(surface, urls, **kwargs)
+            if len(self.fetch_calls) <= 3:
+                results[0] = {"url": urls[0], "ok": False, "timeout": True}
+            return results
+
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = RecoveringAdapter(page)
+    core = GrounderCore(adapter)
+    try:
+        args = {"collection": "Products", "columns": ["title"], "scope": "traverse"}
+        result = core.read_rows(**args)
+        for _ in range(2):
+            assert result["data"]["coverage"]["stop_reason"] == "time_budget"
+            result = core.read_rows(**result["data"]["coverage_guidance"]["next_call"]["arguments"])
+        assert result["data"]["coverage"]["stop_reason"] == "static_fetch_incomplete"
+        assert not result.get("next")
+        assert "without a cursor" in result["data"]["continuation_action"]
+        assert len(adapter.fetch_calls) == 3
+        fresh = core.read_rows(**args)
+        assert fresh["data"]["coverage"]["complete"] is True
+        assert fresh["data"]["rows"] == [[f"Product {i}-0"] for i in range(1, 6)]
+        assert adapter.fetch_calls[1:] == [["https://shop.test/cat?p=2"]] * 3
+    finally:
+        core.close()

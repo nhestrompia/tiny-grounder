@@ -278,6 +278,10 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
     }
     optional_keys = ("interpreted_as", "form", "selected", "missing", "clipboard", "surface_switch", "ends_with_newline", "line_count", "trailing_newline")
     keep_uia_fields = uia if uia is not None else desktop
+    if keep_uia_fields and "transferred" in data:
+        for key in ("transferred", "unverified", "destination"):
+            if key in data:
+                out[key] = data[key]
     if not desktop or keep_uia_fields:
         optional_keys += ("resolution",)
         # These action-loop diagnostics belong to the UIA receipt contract. macOS keeps the
@@ -286,11 +290,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
     for key in optional_keys:
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
-    if data.get("text") is not None:
-        # read_text exists to return exactly this; dropping it in compaction left agents blind and
-        # pushed them back onto screenshot-and-clipboard gymnastics.
-        out["text"] = data["text"]
-    if data.get("verified") is not None:
+    if data.get("verified") is not None and not (keep_uia_fields and "transferred" in data):
         out["verified"] = data["verified"]
         if data.get("context"):
             out["evidence"] = data["context"]
@@ -346,10 +346,131 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
         if post.get("canonical"):
             out["canonical"] = post["canonical"]
     out = _drop_empty(out)
+    if keep_uia_fields and "transferred" in data:
+        out["transferred"] = data["transferred"]
+    if data.get("text") is not None:
+        # An empty document is a successful read with an exact result.
+        out["text"] = data["text"]
     return out
 
 
-DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do not snapshot/screenshot/OCR just to confirm; batch dependent steps"
+DESKTOP_ACT_HINT = "readback.value confirms the displayed value only. Batch dependent steps and avoid redundant confirmation reads."
+
+
+def _compact_ax_action_guidance(out: dict[str, Any], adapter: str) -> dict[str, Any]:
+    """Project exact AX control/guidance overlaps while keeping per-ref state intact."""
+    if adapter != "ax":
+        return _drop_empty(out)
+    out = dict(out)
+    readback = out.get("readback")
+    if (
+        not isinstance(readback, dict) or not _present(readback.get("value"))
+        or out.get("status") not in {"settled", "completed"}
+        or out.get("final_extraction_error") or out.get("diff_complete") is False
+    ):
+        out.pop("hint", None)
+
+    seen: dict[str, dict[str, Any]] = {}
+    rename_examples: set[str] = set()
+
+    descriptions = [out.get("focus")]
+    for key in ("selected", "form"):
+        if isinstance(out.get(key), list):
+            descriptions.extend(out[key])
+    additions = [item for item in (out.get("state_changes") if isinstance(out.get("state_changes"), list) else [])
+                 if isinstance(item, dict) and item.get("type") == "element_added"]
+
+    def same(value: Any, other: Any) -> bool:
+        # Python considers False == 0, including inside example payloads. State and
+        # actionable instructions require exact JSON types as well as equal values.
+        if type(value) is not type(other):
+            return False
+        if isinstance(value, dict):
+            return value.keys() == other.keys() and all(same(item, other[key]) for key, item in value.items())
+        if isinstance(value, list):
+            return len(value) == len(other) and all(same(a, b) for a, b in zip(value, other))
+        return value == other
+
+    def matching(control: dict[str, Any], candidates: list[Any]) -> list[dict[str, Any]]:
+        return [item for item in candidates if isinstance(item, dict) and control.get("ref")
+                and all(key in control and key in item and same(control[key], item[key])
+                        for key in ("ref", "role", "label"))]
+
+    if isinstance(out.get("handles"), dict):
+        handles = dict(out["handles"])
+        controls = handles.get("controls")
+        if isinstance(controls, list):
+            # A handle adds no next-step information when one current description
+            # already carries every field. Never combine partial/conflicting views
+            # to prove coverage, or remove focus/selection/transition membership.
+            handles["controls"] = [control for control in controls if not (
+                isinstance(control, dict) and any(
+                    all(key in item and same(value, item[key]) for key, value in control.items())
+                    for item in matching(control, descriptions + additions)
+                )
+            )]
+        out["handles"] = _drop_empty(handles)
+
+    def compact(control: Any) -> Any:
+        if not isinstance(control, dict) or not control.get("ref"):
+            return control
+        item = dict(control)
+        previous = seen.setdefault(str(item["ref"]), {})
+        # Only guidance is shared: focus/selection membership, labels, values, booleans,
+        # context and exceptional instructions remain at their original locations.
+        for key in ("operations", "example", "finish_example", "input_hint", "shortcut_hint"):
+            if key not in item:
+                continue
+            value = item[key]
+            if key in previous and same(previous[key], value):
+                item.pop(key)
+            else:
+                previous[key] = value
+        example = item.get("example")
+        operations = control.get("operations")
+        if (
+            isinstance(example, dict) and example == {
+                "op": "type", "ref": item["ref"], "text": "<new item name>",
+                "replace": True, "submit": True,
+            }
+            and isinstance(operations, list) and "type" in operations
+            and not any(control.get(key) for key in ("editing", "input_hint", "shortcut_hint", "finish_example"))
+        ):
+            # This exact generic rename template can teach identical row controls once.
+            # Each ref still advertises its own operations; editor and submenu examples
+            # encode different behavior and never enter this template pool.
+            signature = json.dumps([item.get("role"), operations], sort_keys=True)
+            if signature in rename_examples:
+                item.pop("example")
+            else:
+                rename_examples.add(signature)
+        return item
+
+    if isinstance(out.get("focus"), dict):
+        out["focus"] = compact(out["focus"])
+    for key in ("selected", "form"):
+        if isinstance(out.get(key), list):
+            out[key] = [compact(item) for item in out[key]]
+    if isinstance(out.get("handles"), dict):
+        handles = dict(out["handles"])
+        for key in ("controls", "navigation"):
+            if isinstance(handles.get(key), list):
+                handles[key] = [compact(item) for item in handles[key]]
+        out["handles"] = handles
+    if isinstance(out.get("state_changes"), list):
+        controls = (out.get("handles") or {}).get("controls") or []
+        candidates = [*descriptions, *controls]
+        changes = []
+        for change in out["state_changes"]:
+            item = dict(change) if isinstance(change, dict) else change
+            if isinstance(item, dict) and item.get("type") == "element_added":
+                for key in ("operations", "example", "finish_example", "input_hint", "shortcut_hint"):
+                    if key in item and any(key in control and same(item[key], control[key])
+                                           for control in matching(item, candidates)):
+                        item.pop(key)
+            changes.append(item)
+        out["state_changes"] = changes
+    return _drop_empty(out)
 
 
 def _clip_state_text(value: Any, limit: int = 80) -> Any:
@@ -367,7 +488,9 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
     }
     if include_value and element.value not in (None, ""):
         item["value"] = receipt_value_text(element.value, 100)
-    if element.focused and element.role in {"textbox", "searchbox", "combobox"}:
+    if element.readonly:
+        item["readonly"] = True
+    if element.focused and element.enabled and not element.readonly and element.role in {"textbox", "searchbox", "combobox"}:
         if element.value in (None, ""):
             item["empty"] = True
             item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<text>", "replace": True}
@@ -385,7 +508,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
         # Native list/tree labels often become inline editors when type is directed at the selected row;
         # the adapter implements that rename gesture even when AX reports the label as static/other.
-        if element.text and "type" not in operations:
+        if element.text and element.enabled and not element.readonly and "type" not in operations:
             operations.insert(0, "type")
         operations.append("context_menu")
     if operations:
@@ -410,6 +533,8 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     item.pop("example", None)
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
+        if element.readonly:
+            item["readonly"] = True
         if element.role == "menuitem":
             edit_ops = ["select_option"] if element.submenu else ["click"]
             if element.submenu:
@@ -418,7 +543,7 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
         else:
             edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
         if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
-            if element.text and "type" not in edit_ops:
+            if element.text and element.enabled and not element.readonly and "type" not in edit_ops:
                 edit_ops.insert(0, "type")
             edit_ops.append("context_menu")
         if edit_ops:
@@ -591,6 +716,35 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
                 "role": entry.get("role"),
                 "label": receipt_label(str(entry.get("label") or ""), 72),
             })
+            if (
+                state.adapter == "ax" and kind == "element_added" and fresh_ref
+                and element is not None and state.page is page
+                and element.role == entry.get("role")
+                and element.text == entry.get("label", "")
+                and ("context" not in entry or element.context == entry["context"])
+                and element.role in {"textbox", "searchbox", "combobox", "spinbutton", "button",
+                                     "checkbox", "radio", "switch", "tab", "menuitem", "slider"}
+            ):
+                # The post-state control preview may omit a newly opened editor/menu. Its diff
+                # ref is already current: carry the same capabilities/state as a handle so the
+                # next action needs no find. Keep this data-only, without another hint/template.
+                control = _desktop_control_with_state(state, item)
+                for key in ("operations", "value", "checked", "selected", "expanded", "readonly", "parent"):
+                    if key in control:
+                        item[key] = control[key]
+                if element.context:
+                    item["parent"] = receipt_label(element.context, 72)
+                if not element.enabled or not element.in_viewport or element.readonly:
+                    item.pop("operations", None)
+                    if not element.enabled:
+                        item["enabled"] = False
+                    if not element.in_viewport:
+                        item["in_viewport"] = False
+                elif (
+                    element.role in {"textbox", "searchbox", "combobox", "spinbutton"}
+                    and element.value == ""
+                ):
+                    item["empty"] = True
         elif kind in {"dialog_changed", "alert_added", "page_replaced", "page_title_changed", "page_url_changed"}:
             item = {key: entry.get(key) for key in ("type", "before", "after", "text", "title", "url") if entry.get(key) not in (None, "", {}, [])}
         else:
@@ -598,7 +752,10 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
         if item:
             # Nested native editors often emit the same value/text transition through both their container
             # and child field. They are one visible change; keep the first, most structural report only.
-            identity = {key: value for key, value in item.items() if key != "ref"}
+            # Distinct added AX controls can have identical labels and state (e.g. form
+            # fields). Each current ref remains independently actionable, even then.
+            keep_ref = state.adapter == "ax" and kind == "element_added" and item.get("ref")
+            identity = item if keep_ref else {key: value for key, value in item.items() if key != "ref"}
             fingerprint = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str)
             if fingerprint in seen_without_refs:
                 continue
@@ -816,7 +973,7 @@ def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Elem
     for element in page.elements:
         if element is focused or not element.collection_row or element.role not in {"textbox", "searchbox", "combobox"}:
             continue
-        if element.value not in (None, "") or not element.enabled:
+        if element.value not in (None, "") or not element.enabled or element.readonly:
             continue
         label = re.sub(r"^add\s+", "", element.text.strip(), flags=re.IGNORECASE) or "detail"
         if not _goal_mentions_detail(label, goal):
@@ -837,16 +994,30 @@ def desktop_row_property_batch(state: SurfaceState, page: Page, goal: str = "") 
     ]
     if not candidates:
         return None
+    if state.adapter == "ax":
+        if len(candidates) != 1 or not candidates[0].enabled:
+            return None
+        if any(item.role == "menuitem" and item.in_viewport for item in page.elements):
+            return None
     element = next((item for item in candidates if item.expanded is True), candidates[-1])
     return {
         "actions": [{"op": "context_menu", "ref": ref_for_element(state, element)}],
-        "reason": "the goal mentions a row property; use the row context menu, then select_option on the matching submenu",
+        "reason": ("Use select_option if the property appears." if state.adapter == "ax" else
+                   "the goal mentions a row property; use the row context menu, then select_option on the matching submenu"),
     }
+
+
+def _focused_inline_editor(page: Page) -> Element | None:
+    return next((
+        element for element in page.elements
+        if element.focused and element.collection_row and element.enabled and not element.readonly
+        and element.role in {"textbox", "searchbox"}
+    ), None)
 
 
 def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "") -> dict[str, Any] | None:
     """Copyable multi-field example when a native row creation leaves a blank inline editor focused."""
-    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    focused = _focused_inline_editor(page)
     if focused is None or focused.value not in (None, ""):
         return None
     actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
@@ -874,7 +1045,7 @@ def desktop_created_row_batch(state: SurfaceState, page: Page, record_diff: dict
         return None
     candidates = [
         element for element in page.elements
-        if element.selected is True and element.collection_row and element.text and element.role != "menuitem"
+        if element.selected is True and element.collection_row and element.text and element.role != "menuitem" and element.enabled and not element.readonly
     ]
     if not candidates:
         return None
@@ -980,7 +1151,7 @@ def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[s
     if desktop_datetime_editor_open(page):
         return {"actions": [{"op": "key", "chord": "Escape"}], "reason": "requested submit updated a date/time editor that is still open; press Escape to commit it"}
     focused = next((element for element in page.elements if element.focused and element.role in {"textbox", "searchbox", "combobox", "spinbutton"}), None)
-    if focused is None or focused.collection_row or focused.value in (None, ""):
+    if focused is None or focused.readonly or not focused.enabled or focused.collection_row or focused.value in (None, ""):
         return None
     if focused.tag == "AXTextArea" or (len(focused.abs_box) == 4 and focused.abs_box[2] >= 300 and focused.abs_box[3] >= 80):
         return None
@@ -1048,7 +1219,7 @@ def desktop_inline_commit_chord(element: Element, page: Page | None = None) -> s
 
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
     """Committing the focused row editor is the safest next step once it contains text."""
-    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    focused = _focused_inline_editor(page)
     if focused is not None and focused.value not in (None, ""):
         return {"actions": [{"op": "key", "chord": desktop_inline_commit_chord(focused, page)}]}
     return None
@@ -1171,7 +1342,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if inline_batch is None and data.get("creation_command") is True:
         inline_batch = desktop_created_row_batch(state, page, data.get("record_diff"))
     detail_actions = []
-    focused_editor = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    focused_editor = _focused_inline_editor(page)
     if inline_batch is None and focused_editor is not None:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:
@@ -1216,7 +1387,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
             out["collections"] = compacted[:4]
         out["next_call"] = file_panel_batch
         out["hint"] = DESKTOP_ACT_HINT
-        return _drop_empty(out)
+        return _compact_ax_action_guidance(out, state.adapter)
     if detail_actions and inline_batch and inline_batch.get("actions") and all(
         isinstance(action, dict) and action.get("op") == "key" and str(action.get("chord", "")).upper() in {"ENTER", "CMD+ENTER"}
         for action in inline_batch["actions"]
@@ -1247,7 +1418,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         if detail_actions:
             out["optional_detail_steps"] = {"actions": detail_actions, "before_final_enter": True}
     out["hint"] = DESKTOP_ACT_HINT
-    return _drop_empty(out)
+    return _compact_ax_action_guidance(out, state.adapter)
 
 
 def _slim_recovery_control(item: Any) -> dict[str, Any]:
@@ -1279,11 +1450,11 @@ def compact_desktop_error(error: dict[str, Any], *, uia: bool = False) -> dict[s
         "outcome": recovery.get("outcome"),
         "repeated_failure": recovery.get("repeated_failure"),
         "failure_count": recovery.get("failure_count"),
+        "next_call": recovery.get("next_call"),
     })
     if uia:
         slim_recovery.update(_drop_empty({
             "replacement_surface": recovery.get("replacement_surface"),
-            "next_call": recovery.get("next_call"),
         }))
         surfaces = recovery.get("surfaces")
         if isinstance(surfaces, list) and surfaces:
@@ -1318,7 +1489,7 @@ def _compact_desktop_batch_step(step: dict[str, Any], *, uia: bool = False) -> d
     readback = compact_desktop_readback(step.get("readback"))
     if readback:
         out["readback"] = readback
-    for key in ("opened", "paste_effect", "file_op"):
+    for key in ("opened", "paste_effect", "file_op", "wait_timeout", "wait_matched"):
         if step.get(key):
             out[key] = step[key]
     error = step.get("error")
@@ -1368,7 +1539,19 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
                     or desktop_calendar_event_editor_commit_batch(page, goal)
                     or desktop_inline_commit_batch(page)
                     or desktop_datetime_editor_commit_batch(state, page, changes) or desktop_uncommitted_submit_batch(data, page))
+    if (
+        inline_batch is None and state.adapter == "ax" and data.get("status") == "completed"
+        and data.get("stopped_at") is None and data.get("diff_complete") is not False
+        and not data.get("final_extraction_error") and compact_steps
+        and all(step.get("status") == "settled" and not step.get("error")
+                and not step.get("opened") and not step.get("surface_closed") for step in compact_steps)
+        and compact_steps[-1].get("action") != "context_menu"
+    ):
+        # A selected row exposes the same property menu after a batch as after a single
+        # action. Offer that existing route only after a known successful batch; pending
+        # editor commits above and partial/unknown outcomes must keep their own guidance.
+        inline_batch = desktop_row_property_batch(state, page, goal)
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
-    return _drop_empty(out)
+    return _compact_ax_action_guidance(out, state.adapter)

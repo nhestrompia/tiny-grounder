@@ -163,3 +163,46 @@ def test_mixed_advertised_surface_stays_under_the_combined_mode_budget() -> None
             ensure_ascii=False, separators=(",", ":"),
         )
         assert len(payload.encode()) < 8_400
+
+
+def test_desktop_batch_read_ops_are_valid_in_the_advertised_schema():
+    from jsonschema import validate
+
+    reads = {"snapshot", "find", "screenshot", "ocr"}
+    for adapters in ([DesktopDummy("ax", AX_CAPABILITIES)], [DesktopDummy("uia", UIA_CAPABILITIES)],
+                     [WebDummy(), DesktopDummy("ax", AX_CAPABILITIES)]):
+        _, tools = advertised(adapters)
+        schema = tools["act"].inputSchema
+        assert reads.isdisjoint(action_ops(tools))
+        batch = schema["properties"]["actions"]["items"]["properties"]
+        assert {"surface", "query", "budget", "max_side"} <= batch.keys()
+        for op in reads:
+            validate({"actions": [{"op": op, **({"text": "OK"} if op == "find" else {})}]}, schema)
+    _, web = advertised([WebDummy()])
+    assert reads.isdisjoint(web["act"].inputSchema["properties"]["actions"]["items"]["properties"]["op"]["enum"])
+
+
+def test_open_rows_guidance_requires_the_web_run_tool():
+    for adapters, profile, expected in (([WebDummy()], "full", True), ([WebDummy()], "small", False),
+                                        ([DesktopDummy("ax", AX_CAPABILITIES)], "full", False)):
+        core = GrounderCore(adapters)
+        server, pool = build_mcp(core, profile=profile)
+        try:
+            assert ("openRows(" in server._mcp_server.instructions) is expected
+            assert ("run" in {tool.name for tool in asyncio.run(server.list_tools())}) is expected
+        finally:
+            pool.shutdown()
+            core.close()
+
+
+def test_desktop_wait_conditions_are_advertised_on_batch_steps():
+    from jsonschema import validate
+
+    for desktop in (DesktopDummy("ax", AX_CAPABILITIES), DesktopDummy("uia", UIA_CAPABILITIES)):
+        for adapters in ([desktop], [WebDummy(), desktop]):
+            _, tools = advertised(adapters)
+            schema = tools["act"].inputSchema
+            batch = schema["properties"]["actions"]["items"]["properties"]
+            assert {"text", "gone", "ms", "timeout_ms"} <= batch.keys()
+            validate({"actions": [{"op": "wait", "text": "Loading", "gone": True, "timeout_ms": 500},
+                                  {"op": "wait", "ms": 100}]}, schema)

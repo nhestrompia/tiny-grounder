@@ -81,8 +81,12 @@ def _row_controls(page: Page, row: Row) -> list[Element]:
     return controls
 
 
-def _score_control(target: str, element: Element, collection_hint: str = "") -> float:
+def _score_control(target: str, element: Element, collection_hint: str = "") -> float | None:
     label = control_words(element.text)
+    # An empty label is a substring of every verb. Exclude it from both
+    # inferred clicks and the copyable suggestions in a failed lookup.
+    if not label:
+        return None
     context = canonical_label(f"{element.context} {element.group}")
     if not target:
         return 50.0
@@ -105,7 +109,8 @@ def _score_control(target: str, element: Element, collection_hint: str = "") -> 
 
 def _best_control(target: str, controls: list[Element], collection_hint: str = "") -> tuple[Element | None, list[tuple[float, Element]]]:
     ranked = sorted(
-        ((_score_control(target, element, collection_hint), element) for element in controls),
+        ((score, element) for element in controls
+         if (score := _score_control(target, element, collection_hint)) is not None),
         key=lambda item: item[0],
         reverse=True,
     )
@@ -130,7 +135,10 @@ def _control_error(code: str, detail: str, state: SurfaceState, ranked: list[tup
         "available_controls": controls,
         "corrected_call": controls[0]["act_call"] if controls else None,
         "dispatched": False,
-        "action": "copy one control act_call with the intended row/control",
+        "action": (
+            "copy one control act_call with the intended row/control" if controls
+            else "check the operation or use a current snapshot ref for the intended control"
+        ),
     })
 
 
@@ -175,12 +183,12 @@ def _bare_row_key_target(page: Page, key: str) -> tuple[Collection, Row]:
 # Ops that name sibling tools rather than actions. Agents write {"op": "find"} / {"op": "snapshot"}
 # inside act batches constantly; treating the tool name as a control label manufactures a pointless
 # ambiguity sweep plus a page-sized recovery dump, when the answer is one sentence.
-TOOL_NAME_OPS = {"open", "snapshot", "find", "read_rows", "done", "surfaces", "navigate", "observe", "query", "wait_for", "ocr", "run"}
+TOOL_NAME_OPS = {"open", "snapshot", "find", "read_rows", "done", "surfaces", "navigate", "observe", "query", "wait_for", "screenshot", "ocr", "run"}
 
 
 def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: SurfaceState) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Rewrite one row/verb-shaped request to a canonical click at a live control ref."""
-    op_name = str(action.get("op") or action.get("type") or "").casefold()
+    op_name = str(action.get("op") or action.get("type") or "").strip().casefold()
     if op_name in TOOL_NAME_OPS:
         detail = (
             "read steps (snapshot/find) are allowed only as the last step of a batch"
@@ -221,7 +229,8 @@ def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: Surface
         scope_detail = "the current page"
     best, ranked = _best_control(target, controls, collection_name)
     op = str(action.get("op") or action.get("type") or "click").casefold()
-    if best is None and row is not None and op in {"", "click", "select", "context_menu", "double_click"}:
+    named_control = bool(suffix) or any(action.get(key) not in (None, "") for key in CONTROL_LABEL_KEYS)
+    if best is None and row is not None and not named_control and op in {"", "click", "select", "context_menu", "double_click"}:
         # Clicking a row means the row itself, not a control inside it: file rows, service entries and
         # their kin carry no inner buttons. Fall back to the row's own backing element — the same
         # target _row_backed_ref treats as a row click for multi-select chaining.

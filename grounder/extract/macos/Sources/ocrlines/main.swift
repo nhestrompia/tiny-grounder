@@ -4,6 +4,7 @@
 //
 // Prints JSON {"width": W, "height": H, "lines": [{"text": "...", "box": [x, y, w, h]}]} with boxes in image
 // pixels, origin top-left. Used to redact personal text from collector screenshots; nothing leaves the machine.
+import AXCore
 import Foundation
 import Vision
 import ImageIO
@@ -20,21 +21,31 @@ guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { fail("cannot read \(args[1])", code: 2) }
 let width = Double(image.width), height = Double(image.height)
 
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-request.usesLanguageCorrection = false
-do {
+func recognize(_ level: VNRequestTextRecognitionLevel) throws -> Data? {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = level
+    request.usesLanguageCorrection = false
     try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    var lines: [[String: Any]] = []
+    for observation in request.results ?? [] {
+        guard let candidate = observation.topCandidates(1).first else { continue }
+        let b = observation.boundingBox  // normalised, origin bottom-left
+        lines.append(["text": candidate.string,
+                      "box": [b.minX * width, (1 - b.maxY) * height, b.width * width, b.height * height]])
+    }
+    var out: [String: Any] = ["width": Int(width), "height": Int(height), "lines": lines]
+    if level == .fast {
+        guard !lines.isEmpty else { return nil }
+        out["recognition"] = "fast"
+    }
+    return try JSONSerialization.data(withJSONObject: out)
+}
+
+do {
+    let data = try InteractiveOCR.recognize(imagePath: args[1],
+                                            accurate: { try recognize(.accurate)! },
+                                            fallback: { try recognize(.fast) })
+    FileHandle.standardOutput.write(data)
 } catch {
     fail("recognition failed: \(error)", code: 3)
 }
-var lines: [[String: Any]] = []
-for observation in request.results ?? [] {
-    guard let candidate = observation.topCandidates(1).first else { continue }
-    let b = observation.boundingBox  // normalised, origin bottom-left
-    lines.append(["text": candidate.string,
-                  "box": [b.minX * width, (1 - b.maxY) * height, b.width * width, b.height * height]])
-}
-let out: [String: Any] = ["width": Int(width), "height": Int(height), "lines": lines]
-let data = try! JSONSerialization.data(withJSONObject: out, options: [])
-FileHandle.standardOutput.write(data)

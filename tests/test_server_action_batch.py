@@ -194,7 +194,7 @@ def test_uia_batch_click_then_find_returns_find_data():
         out = core.act([{"op": "click", "ref": ref}, {"op": "find", "query": "Name"}])
         assert "error" not in out, out
         assert out["data"]["then"]["kind"] == "find"
-        assert out["data"]["then"]["data"]["results"]
+        assert out["data"]["then"]["data"]["matches"]
     finally:
         core.close()
 

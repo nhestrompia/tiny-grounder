@@ -456,3 +456,24 @@ def test_mixed_schema_exposes_platform_only_on_ambiguous_tools():
     assert "platform" not in tools["run"].inputSchema["properties"]
     assert "platform" not in tools["done"].inputSchema["properties"]
     assert tools["context"].inputSchema["properties"]["default_platform"]["enum"] == ["web", "desktop"]
+
+
+def test_read_resolution_uses_one_inventory_per_adapter_and_refreshes_next_call(monkeypatch):
+    core, web, desktop, _ = mixed_core()
+    try:
+        open_both(core)
+        counts = {"web": 0, "ax": 0}
+        for adapter in (web, desktop):
+            def counted(original=adapter.list_surfaces, name=adapter.name):
+                counts[name] += 1
+                return original()
+
+            monkeypatch.setattr(adapter, "list_surfaces", counted)
+
+        assert core.find_text("Web field", platform="web")["surface"] == "web-1"
+        assert counts == {"web": 1, "ax": 1}
+        web.active = False
+        assert core.find_text("File")["surface"] == "ax-finder"
+        assert counts == {"web": 2, "ax": 2}
+    finally:
+        core.close()

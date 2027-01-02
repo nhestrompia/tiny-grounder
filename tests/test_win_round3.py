@@ -450,3 +450,57 @@ def test_done_reads_a_document_modified_status_indicator():
         assert clean.done({"completed": True})["data"]["acknowledged"] is True
     finally:
         clean.close()
+
+
+def test_checked_done_keeps_desktop_blockers_over_mcp():
+    import asyncio
+    import json
+
+    from grounder.records import Element
+    from grounder_tool.server.mcp_app import build_mcp
+
+    core = _done_core("● heading.docx - Writer", [
+        Element(1, "button", "Save", node_id="save", source="uia"),
+        Element(2, "button", "Discard", node_id="discard", source="uia"),
+    ])
+    core._last_unapplied_mutations = ["edit did not reach the document"]
+    mcp, pool = build_mcp(core)
+
+    def finish():
+        response = asyncio.run(mcp.call_tool("done", {"result": {"completed": True}, "check": True}))
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)["data"]
+
+    try:
+        first = finish()
+        assert first["acknowledged"] is False
+        assert core.done_result is None
+        assert first["check"]["desktop"] is True
+        assert [issue["kind"] for issue in first["check"]["issues"]] == [
+            "dirty_document", "modal_open", "mutation_not_applied",
+        ]
+        second = finish()
+        assert second["acknowledged"] is True
+        assert second["check"]["enforced"] is False
+        assert second["check"]["issues"] == first["check"]["issues"]
+    finally:
+        pool.shutdown()
+        core.close()
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_done_preserves_duplicate_and_desktop_issues_together(check):
+    core = _done_core("*Draft")
+    try:
+        core._evidence_index.add_envelope("read_rows", {
+            "coverage": {"seen": 2, "total": 2, "complete": True},
+            "rows": [["Alpha"], ["Alpha"]],
+            "duplicate_rows": [[0, 1]],
+        })
+        result = core.done({"answered": ["Alpha", "Alpha"]}, check=check)["data"]
+        assert result["acknowledged"] is False
+        assert {issue["kind"] for issue in result["check"]["issues"]} == {
+            "dirty_document", "duplicate_answer_items",
+        }
+    finally:
+        core.close()

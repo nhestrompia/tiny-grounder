@@ -95,6 +95,8 @@ arguments.
 
 ## Benchmarks
 
+See [Reproducing the README benchmarks](docs/readme-benchmarks.md) for the frozen task lists, scoring rules and comparison command.
+
 ### Web
 
 WebArena-Verified tasks with Claude Haiku 5.5.
@@ -241,13 +243,23 @@ Run one typed action with `action` or pass 1 to 16 actions with `actions` on one
 
 A batch returns per-step receipts in `steps` plus one final `record_diff`; it stops at the first failure or target change, does not roll back completed steps, and requires a fresh ref from a new snapshot before continuing. Every entry still goes through the individual action safety checks.
 
+On macOS and Windows, the last step can request one `snapshot`, `find`, `screenshot` or `ocr` read. For example, to open a file dialog and inspect it in one call on Windows, use
+
+```json
+{"actions": [{"op": "key", "chord": "CTRL+O"}, {"op": "snapshot", "budget": 1200}]}
+```
+
+Inspect `data.then` for the read result. A stopped batch skips the read. If the read alone fails, keep the completed action receipts and retry just the read. A screenshot arrives as a separate MCP image block.
+
+On Windows, `read_text` without a ref searches for the main editor. If the search hits its 600-node or three-second budget, pass an explicit editor ref. The time limit is checked between provider calls, so a blocked call can take longer.
+
 Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `select`, `expand`, `key`, `back`, `scroll`, `hover` and, on desktop surfaces, scoped `menu` dispatch. Potentially destructive or account-changing actions are refused by default; see [SECURITY.md](https://github.com/nhestrompia/tiny-grounder/blob/main/SECURITY.md).
 
 ### `screenshot` / `ocr`
 
-`screenshot` captures the active web viewport or exactly one registered desktop window — or the element behind a ref — and returns MCP image content compressed as JPEG or PNG. The longest delivered side is 1280 pixels by default; `max_side` changes it. Web screenshots are visual reads only: web actions use DOM refs from snapshot/find. On desktop, `click_at` coordinates use unscaled screen points, not resized image pixels.
+`screenshot` captures the active web viewport, one registered desktop window or the element behind a ref. It returns a JPEG or PNG image. The MCP default for `max_side` is 1024 pixels. Web actions use DOM refs from snapshot or find. On desktop, `click_at` uses unscaled screen points.
 
-`ocr` reads text lines from a captured macOS window with the bundled Vision helper (not available on UIA). OCR boxes and centers use the same screen-point coordinates as `click_at`. On desktop surfaces, a full-window screenshot or full-window OCR read at the current revision is the coordinate token for policy-gated `click_at`; cropped reads never authorize coordinates.
+`ocr` reads visible text in a desktop window using Vision on macOS or native OCR on Windows. OCR boxes and centers use the same screen-point coordinates as `click_at`. Only a full-window screenshot or OCR read at the current revision can authorize a policy-gated `click_at`.
 
 ### `read_rows`
 
@@ -263,7 +275,7 @@ It also accepts one read-only SQL `SELECT`. Collection handles (for example `C1`
 {"collection": "Orders", "sql": "SELECT strftime('%m', date) AS month, SUM(total) AS total FROM orders GROUP BY month", "scope": "traverse"}
 ```
 
-Static multi-page populations are fetched same-origin with byte, time, concurrency and row caps. Incomplete results include a continuation cursor.
+Static multi-page reads fetch same-origin pages with byte, time, concurrency and row caps. When coverage is partial, resume with the returned cursor and the same query. Completed pages beyond a gap are retained and merged in order. If three consecutive fetch attempts make no progress, coverage stays incomplete. Narrow the query or restart the read before relying on counts or rankings.
 
 ### `run`
 

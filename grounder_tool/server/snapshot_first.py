@@ -40,6 +40,8 @@ from grounder_tool.server.refs import (
     compress_ref,
     expand_ref,
     fingerprint_page,
+    identity_candidates,
+    make_ref,
     normalize_uia_refs,
     parse_ref,
     validate_ref,
@@ -61,6 +63,7 @@ from grounder_tool.server.uia_serialization import compact_uia_act_receipt, comp
 # Compact default projection for Windows UIA; see SnapshotOperationsMixin.snapshot. The budget is a
 # cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
 DEFAULT_UIA_SNAPSHOT_BUDGET = 600
+_OBSERVATIONS = frozenset({"wait", "snapshot", "find", "screenshot", "ocr"})
 # How long a web read_rows that found no matching collection re-reads the page for rows still loading.
 LATE_COLLECTION_WAIT_SECONDS = 2.0
 DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
@@ -173,6 +176,40 @@ def _target_without_reload(target: Any) -> Any:
 
 
 
+def _qualify_ax_find_calls(state: SurfaceState, page: Page, data: dict[str, Any]) -> None:
+    """Keep disabled controls inspectable without inviting a ten-second click wait."""
+    disabled = {
+        make_ref(state.id, state.revision, e.node_id): e
+        for e in page.elements if e.node_id and e.enabled is False
+    }
+    blocked = None
+    for match in data["matches"]:
+        element = disabled.get(match.get("ref"))
+        if element is None:
+            continue
+        match["enabled"] = False
+        call = match.get("call") or {}
+        if call.get("tool") == "act":
+            match.pop("call")
+            if data.get("next_call") == call:
+                data.pop("next_call")
+                blocked = element
+
+    # A weaker text match or a button in a different dialog is not a substitute.
+    if blocked is None or blocked.role != "button" or blocked.text.casefold() != data["query"].casefold():
+        return
+    alternatives = [
+        e for e in identity_candidates(page, blocked)
+        if e.enabled and e.in_viewport and e.active_region == blocked.active_region
+    ]
+    if len(alternatives) == 1:
+        ref = make_ref(state.id, state.revision, alternatives[0].node_id)
+        for match in data["matches"]:
+            if match.get("ref") == ref and match.get("type") == "control" and "call" in match:
+                data["next_call"] = match["call"]
+                break
+
+
 def _any_full_match(matches: list[dict[str, Any]], text: str) -> bool:
     """Whether some find match carries the whole query text (its label, path or cells)."""
     wanted = canonical_label(text)
@@ -207,6 +244,7 @@ class SnapshotOperationsMixin:
         attach_frontmost: bool = False,
         platform: str | None = None,
         use_default_platform: bool = True,
+        remember_selection: bool = True,
     ) -> SurfaceState:
         explicit_platform = self._validate_platform(platform)
         if explicit_platform is None and self._desktop_only():
@@ -236,16 +274,25 @@ class SnapshotOperationsMixin:
             return None
 
         def remember(state: SurfaceState) -> SurfaceState:
-            self._last_resolved_surface_id = state.id
+            # A preflight lookup must never supply a pin for an upcoming mutation.
+            if remember_selection:
+                self._last_resolved_surface_id = state.id
             return state
+
+        def resolve_listed(sid: str) -> SurfaceState:
+            # _sync_surfaces just registered every listed surface. Reuse that
+            # inventory for this read only. Writes and aliases need fresh validation.
+            if read_only and sid in self._last_live_surface_ids and sid in self.states:
+                return self.states[sid]
+            return self._state(sid)
 
         def choose_platform_surface(platform_name: str, *, attach_missing_desktop: bool = True) -> SurfaceState:
             candidates = matching(platform_name)
             active_candidates = [item for item in candidates if item.get("active")]
             if len(active_candidates) == 1:
-                return remember(self._state(str(active_candidates[0]["id"])))
+                return remember(resolve_listed(str(active_candidates[0]["id"])))
             if len(candidates) == 1:
-                return remember(self._state(str(candidates[0]["id"])))
+                return remember(resolve_listed(str(candidates[0]["id"])))
             if not candidates and platform_name == "desktop" and attach_missing_desktop:
                 attached = attach_desktop_frontmost()
                 if attached is not None:
@@ -274,7 +321,7 @@ class SnapshotOperationsMixin:
             if read_only and not active_candidates:
                 for item in candidates:
                     if isinstance(self.adapters.get(str(item.get("adapter") or "")), DesktopAdapter):
-                        return self._state(str(item["id"]))
+                        return resolve_listed(str(item["id"]))
             # Mutations never guess z-order — except when the foreground query missed every enumerated
             # surface (a transient overlay stole foreground, or the cross-session query read zero). Then the
             # UIA surface the agent has been acting in is what it means; the pin expires with the surface.
@@ -283,7 +330,7 @@ class SnapshotOperationsMixin:
                 pinned_item = next((item for item in candidates if str(item.get("id")) == pinned), None)
                 if pinned_item is not None and str(pinned_item.get("adapter") or "") == "uia":
                     try:
-                        return self._state(pinned)
+                        return resolve_listed(pinned)
                     except AdapterError as exc:
                         if exc.code not in {"unavailable", "surface_closed", "unknown_surface"}:
                             raise
@@ -297,13 +344,13 @@ class SnapshotOperationsMixin:
             if urlparse(value).scheme:
                 matches = [item for item in surfaces if item.get("url") and _same_url(str(item["url"]), value)]
                 if len(matches) == 1:
-                    state = self._state(str(matches[0]["id"]))
+                    state = resolve_listed(str(matches[0]["id"]))
                     self._validate_state_platform(state, explicit_platform)
                     return remember(state)
                 if len(matches) > 1:
                     raise ServerError("ambiguous_surface", f"URL {value!r} matches multiple surfaces", {"surfaces": matches})
                 raise ServerError("unknown_surface", f"no open surface is at URL {value!r}", {"surfaces": self._surface_choices()})
-            state = self._state(value)
+            state = resolve_listed(value)
             self._validate_state_platform(state, explicit_platform)
             return remember(state)
 
@@ -312,12 +359,12 @@ class SnapshotOperationsMixin:
 
         active = [item for item in surfaces if item.get("active")]
         if len(active) == 1:
-            return remember(self._state(str(active[0]["id"])))
+            return remember(resolve_listed(str(active[0]["id"])))
 
         if self._multi_platform():
             recent = self._recent_surface
             if recent and any(item.get("id") == recent for item in listed_surfaces):
-                return self._state(recent)
+                return resolve_listed(recent)
             preferred = self.default_platform if use_default_platform else None
             if preferred is not None:
                 try:
@@ -327,7 +374,7 @@ class SnapshotOperationsMixin:
                         raise
 
         if len(surfaces) == 1:
-            return remember(self._state(str(surfaces[0]["id"])))
+            return remember(resolve_listed(str(surfaces[0]["id"])))
 
         fallback = desktop_fallback(surfaces, active)
         if fallback is not None:
@@ -368,90 +415,95 @@ class SnapshotOperationsMixin:
             # An explicit macOS snapshot is the agent asking for the current tree: always walk it, since
             # asynchronous AX changes (pane loads, sheets, progress) never bump the dispatch counter.
             page = self._extract(state, allow_cache=state.adapter != "ax")
-            adapter = self._adapter(state)
-            # UIA windows pack many actionable controls into one screen. AX keeps its pre-r67 desktop
-            # default; web keeps the shared default. Callers that supply a budget (including 500) win.
-            effective_budget = budget
-            if effective_budget is None:
-                if state.adapter == "uia":
-                    effective_budget = DEFAULT_UIA_SNAPSHOT_BUDGET
-                elif state.adapter == "ax":
-                    effective_budget = DEFAULT_AX_SNAPSHOT_BUDGET
-                elif isinstance(adapter, DesktopAdapter):
-                    effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
-                else:
-                    effective_budget = DEFAULT_SNAPSHOT_BUDGET
-            data = snapshot_data(
-                state, page, text=text, root=root, budget=effective_budget, view_service=self.views,
-                capabilities=adapter.capabilities, redact=self.safety.redact,
-                ranking_text=self.session_context.goal if isinstance(adapter, DesktopAdapter) else "",
-            )
-            if str(getattr(state, "adapter", "") or "") == "uia":
-                # Location observability: titles show leaf names only, so the displayed folder/key
-                # path is otherwise invisible — and file dialogs are one-step navigable once the
-                # current folder is known. Shell-hosted surfaces carry it from the Shell.Application
-                # enumeration; regedit/explorer address bars expose it as an edit control's value.
-                try:
-                    surface_info = getattr(adapter, "_surfaces", {}).get(state.id) or {}
-                    folder = str(surface_info.get("path") or "")
-                    if folder:
-                        data["current_folder"] = folder
-                except Exception:
-                    pass
-                if "current_folder" not in data and "location" not in data:
-                    try:
-                        for element in page.elements:
-                            if element.role not in {"edit", "combobox"} or not element.value:
-                                continue
-                            value = str(element.value)
-                            if value.startswith(("Computer\\", "HKEY_")) or (len(value) > 3 and value[1] == ":" and "\\" in value):
-                                data["location"] = value[:200]
-                                break
-                    except Exception:
-                        pass
-                if "next_call" not in data:
-                    panel_call = windows_file_dialog_next_call(state, page, self.session_context.goal)
-                    if panel_call is not None:
-                        data["next_call"] = panel_call
-            if data.get("collections"):
-                hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
-                if hint is not None:
-                    data["link_hint"] = hint
-            if adapter.capabilities.get("open_window"):
-                surfaces = self._sync_surfaces()
-                if len(surfaces) > 1:
-                    windows = []
-                    seen = set()
-                    uia_snapshot = str(getattr(state, "adapter", "") or "") == "uia"
-                    shell_noise = {"Program Manager", "Windows Input Experience"}
-                    for info in surfaces:
-                        sid = str(info.get("id") or "")
-                        surface_adapter = self.adapters.get(str(info.get("adapter") or ""))
-                        replacement_for = getattr(surface_adapter, "replacement_for", None)
-                        canonical = str(replacement_for(sid) or sid) if replacement_for is not None else sid
-                        if canonical in seen or not str(info.get("title") or "").strip():
-                            continue
-                        # Shell pseudo-windows are never an act target and appear in every enumeration.
-                        if uia_snapshot and str(info.get("title") or "").strip() in shell_noise and canonical != str(getattr(state, "id", "")):
-                            continue
-                        seen.add(canonical)
-                        windows.append({
-                            "surface": canonical,
-                            "title": str(info.get("title") or ""),
-                            **({"active": True} if info.get("active") else {}),
-                            **({"path": str(info["path"])} if info.get("path") else {}),
-                        })
-                    if len(windows) > 1:
-                        data["windows"] = sorted(windows[:12], key=lambda item: (not item.get("active"), str(item.get("title") or "").casefold()))
-                        if len(windows) > 12:
-                            data["windows_omitted"] = len(windows) - 12
-            return self._envelope(state.id, state.revision, "snapshot", data)
+            return self._snapshot_from_page(state, page, text=text, root=root, budget=budget)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
         arguments = {"surface": surface, "text": text, "root": root, "budget": budget}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(probe, impl, tool="snapshot", arguments=arguments)
+        return self._call_read(probe, impl, tool="snapshot", arguments=arguments)
+
+
+    def _snapshot_from_page(self, state: SurfaceState, page: Any, *, text: str | None = None, root: str | None = None, budget: int | None = None) -> dict[str, Any]:
+        """Render an already committed page; callers must establish its freshness."""
+        adapter = self._adapter(state)
+        # UIA windows pack many actionable controls into one screen. AX keeps its pre-r67 desktop
+        # default; web keeps the shared default. Callers that supply a budget (including 500) win.
+        effective_budget = budget
+        if effective_budget is None:
+            if state.adapter == "uia":
+                effective_budget = DEFAULT_UIA_SNAPSHOT_BUDGET
+            elif state.adapter == "ax":
+                effective_budget = DEFAULT_AX_SNAPSHOT_BUDGET
+            elif isinstance(adapter, DesktopAdapter):
+                effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
+            else:
+                effective_budget = DEFAULT_SNAPSHOT_BUDGET
+        data = snapshot_data(
+            state, page, text=text, root=root, budget=effective_budget, view_service=self.views,
+            capabilities=adapter.capabilities, redact=self.safety.redact,
+            ranking_text=self.session_context.goal if isinstance(adapter, DesktopAdapter) else "",
+        )
+        if str(getattr(state, "adapter", "") or "") == "uia":
+            # Location observability: titles show leaf names only, so the displayed folder/key
+            # path is otherwise invisible — and file dialogs are one-step navigable once the
+            # current folder is known. Shell-hosted surfaces carry it from the Shell.Application
+            # enumeration; regedit/explorer address bars expose it as an edit control's value.
+            try:
+                surface_info = getattr(adapter, "_surfaces", {}).get(state.id) or {}
+                folder = str(surface_info.get("path") or "")
+                if folder:
+                    data["current_folder"] = folder
+            except Exception:
+                pass
+            if "current_folder" not in data and "location" not in data:
+                try:
+                    for element in page.elements:
+                        if element.role not in {"edit", "combobox"} or not element.value:
+                            continue
+                        value = str(element.value)
+                        if value.startswith(("Computer\\", "HKEY_")) or (len(value) > 3 and value[1] == ":" and "\\" in value):
+                            data["location"] = value[:200]
+                            break
+                except Exception:
+                    pass
+            if "next_call" not in data:
+                panel_call = windows_file_dialog_next_call(state, page, self.session_context.goal)
+                if panel_call is not None:
+                    data["next_call"] = panel_call
+        if data.get("collections"):
+            hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+            if hint is not None:
+                data["link_hint"] = hint
+        if adapter.capabilities.get("open_window"):
+            surfaces = self._sync_surfaces()
+            if len(surfaces) > 1:
+                windows = []
+                seen = set()
+                uia_snapshot = str(getattr(state, "adapter", "") or "") == "uia"
+                shell_noise = {"Program Manager", "Windows Input Experience"}
+                for info in surfaces:
+                    sid = str(info.get("id") or "")
+                    surface_adapter = self.adapters.get(str(info.get("adapter") or ""))
+                    replacement_for = getattr(surface_adapter, "replacement_for", None)
+                    canonical = str(replacement_for(sid) or sid) if replacement_for is not None else sid
+                    if canonical in seen or not str(info.get("title") or "").strip():
+                        continue
+                    # Shell pseudo-windows are never an act target and appear in every enumeration.
+                    if uia_snapshot and str(info.get("title") or "").strip() in shell_noise and canonical != str(getattr(state, "id", "")):
+                        continue
+                    seen.add(canonical)
+                    windows.append({
+                        "surface": canonical,
+                        "title": str(info.get("title") or ""),
+                        **({"active": True} if info.get("active") else {}),
+                        **({"path": str(info["path"])} if info.get("path") else {}),
+                    })
+                if len(windows) > 1:
+                    data["windows"] = sorted(windows[:12], key=lambda item: (not item.get("active"), str(item.get("title") or "").casefold()))
+                    if len(windows) > 12:
+                        data["windows_omitted"] = len(windows) - 12
+        return self._envelope(state.id, state.revision, "snapshot", data)
 
 
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
@@ -495,23 +547,26 @@ class SnapshotOperationsMixin:
                     return latest
             return latest
         pre_open_fingerprint = state.fingerprint
-        latest = self._extract(state)
-        last_fingerprint = fingerprint_page(latest)
+        # AX may finish loading a window or change the frontmost document without a
+        # dispatched mutation. Comparing a cached page to itself cannot prove stability.
+        sample_started = time.monotonic() if state.adapter == "ax" else None
+        latest = self._extract(state, allow_cache=state.adapter != "ax")
+        last_fingerprint = state.fingerprint
         if pre_open_fingerprint and last_fingerprint == pre_open_fingerprint:
             # Re-opening a surface this server already observed, and activation changed nothing: the
             # content is definitionally settled, so the re-read loop below would only spend 0.25s+ and
             # one more full extraction confirming it. Focus switches between already-running desktop
             # apps take this path; cold launches have no prior fingerprint and settle normally.
             return latest
-        started = time.monotonic()
+        started = sample_started if sample_started is not None else time.monotonic()
 
         def stable() -> Any | None:
             nonlocal latest, last_fingerprint
             elapsed = time.monotonic() - started
             if elapsed < 0.25:
                 return None
-            latest = self._extract(state)
-            fingerprint = fingerprint_page(latest)
+            latest = self._extract(state, allow_cache=state.adapter != "ax")
+            fingerprint = state.fingerprint
             # The content floor is one element, not five: tiny utility windows (a bare sticky note
             # is close/zoom/collapse plus one text area) never reach five, so their opens always
             # burned the full cap even though the tree was stable from the start. Fingerprint
@@ -526,10 +581,11 @@ class SnapshotOperationsMixin:
         """Take one short stability sample for scripted explicit URL opens without a three-second receipt wait."""
         if getattr(self._adapter(state), "settled_after_open", False):
             return self._extract(state)
-        first = self._extract(state)
-        time.sleep(0.1)
-        latest = self._extract(state)
-        return latest if fingerprint_page(latest) == fingerprint_page(first) else latest
+        sample_started = time.monotonic() if state.adapter == "ax" else None
+        self._extract(state, allow_cache=state.adapter != "ax")
+        elapsed = time.monotonic() - sample_started if sample_started is not None else 0.0
+        time.sleep(max(0.0, 0.1 - elapsed))
+        return self._extract(state, allow_cache=state.adapter != "ax")
 
     # ---- open ------------------------------------------------------------------------
 
@@ -1061,7 +1117,18 @@ class SnapshotOperationsMixin:
                 seen.add(canonical)
                 matches.append((canonical, bool(info.get("active"))))
         if len(matches) == 1:
-            return {"surface": matches[0][0]}
+            sid = matches[0][0]
+            # An app-level AX surface often has the app's own name as its title even
+            # after its last window closes. Focus alone cannot reopen that window.
+            # Preserve window-specific targets and never choose between processes.
+            named_apps = [
+                info for info in desktop_surfaces
+                if info.get("adapter") == "ax" and not info.get("window_title")
+                and " ".join(str(info.get("app") or "").casefold().split()) == wanted
+            ]
+            if len(named_apps) == 1 and named_apps[0]["id"] == sid and not named_apps[0].get("pid"):
+                return {"app": named_apps[0]["app"]}
+            return {"surface": sid}
         if len(matches) > 1:
             active = [sid for sid, is_active in matches if is_active]
             return {"surface": active[0] if len(active) == 1 else sorted(sid for sid, _active in matches)[0]}
@@ -1248,6 +1315,8 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, limit)
+            if state.adapter == "ax" and data.get("matches"):
+                _qualify_ax_find_calls(state, page, data)
             if isinstance(self._adapter(state), DesktopAdapter):
                 panel_batch = file_panel_next_call(page, self.session_context.goal)
                 if panel_batch is not None and (data.get("next_call") or {}).get("tool") == "read_rows":
@@ -1284,7 +1353,7 @@ class SnapshotOperationsMixin:
         arguments = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(probe, impl, tool="find", arguments=arguments)
+        return self._call_read(probe, impl, tool="find", arguments=arguments)
 
     # ---- inferred-ref act --------------------------------------------------------------
 
@@ -1322,7 +1391,6 @@ class SnapshotOperationsMixin:
                 revision = action.get("revision", state.revision)
                 if isinstance(revision, bool) or not isinstance(revision, int):
                     raise ServerError("invalid_argument", "action.revision must be an integer when supplied")
-                self._last_ref_surface = surface_id
                 clean["ref"] = ref_text
                 return clean, surface_id, revision
             if COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
@@ -1338,7 +1406,6 @@ class SnapshotOperationsMixin:
                 raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
             if action.get("revision") not in (None, revision):
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
-            self._last_ref_surface = surface_id
             clean["ref"] = ref_text
             return clean, surface_id, revision
 
@@ -1483,7 +1550,7 @@ class SnapshotOperationsMixin:
         if getattr(self, "_ref_less_snapshot_given", False):
             return error
         try:
-            state = self._resolve_surface(None, read_only=True, platform=platform)
+            state = self._resolve_surface(None, read_only=True, platform=platform, remember_selection=False)
         except ServerError:
             return error
         if isinstance(self._adapter(state), DesktopAdapter) or state.page is not None:
@@ -1536,26 +1603,46 @@ class SnapshotOperationsMixin:
     def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         from grounder_tool.server.core import expand_wait_step
 
-        action = [expand_wait_step(item) for item in action] if isinstance(action, list) else expand_wait_step(action)
+        # Resolve observation aliases before a verb can be interpreted as a
+        # control label. Both single and batched reads must bypass click inference.
+        def prepare_step(item):
+            item = expand_wait_step(item)
+            if isinstance(item, dict):
+                op = str(item.get("op") or item.get("type") or "").strip().casefold()
+                if op in _OBSERVATIONS and item.get("op") != op:
+                    return {**item, "op": op}
+            return item
+
+        action = [prepare_step(item) for item in action] if isinstance(action, list) else prepare_step(action)
 
         def impl():
             validated_platform = self._validate_platform(platform)
             if isinstance(action, list):
                 return self._act_batch(action, detail=detail, platform=validated_platform)
             if isinstance(action, dict):
-                if str(action.get("op") or action.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr", "wait"}:
+                op = str(action.get("op") or "")
+                if op in _OBSERVATIONS:
                     try:
-                        target = self._resolve_surface(action.get("surface"), read_only=True, attach_frontmost=True)
+                        target = self._resolve_surface(
+                            self._batch_surface_hint(action), read_only=True, attach_frontmost=True,
+                            platform=validated_platform, remember_selection=False,
+                        )
                     except ServerError:
-                        if any(getattr(adapter, "name", "") == "uia" for adapter in self.adapters.values()):
+                        if self.desktop_expected or op == "wait":
                             raise
                         target = None
-                    if target is not None and target.adapter == "uia":
-                        return self._act_batch([action], detail=detail)
+                    if target is not None and target.adapter in {"ax", "uia"}:
+                        if target.adapter == "ax" and op in {"snapshot", "find"}:
+                            # Keep standalone options and the sibling tool receipt, even
+                            # when a mixed session defaults to a different platform.
+                            return self._sibling_tool_action({**action, "surface": target.id})
+                        return self._act_batch([action], detail=detail, platform=validated_platform)
+                    if op == "wait":
+                        raise ServerError("invalid_argument", "use a wait step in an actions list on the web")
                 if str(action.get("op") or "").casefold() == "expand" and not action.get("ref"):
                     label = str(action.get("name") or action.get("label") or action.get("text") or "").strip()
                     if label:
-                        target = self._resolve_surface(action.get("surface"), read_only=True)
+                        target = self._resolve_surface(action.get("surface"), read_only=True, remember_selection=False)
                         raise ServerError(
                             "invalid_argument", "expand requires a current element ref",
                             {"next_call": {
@@ -1566,8 +1653,12 @@ class SnapshotOperationsMixin:
                 sibling = self._sibling_tool_action(action)
                 if sibling is not None:
                     return sibling
-            effective_action, action_notes = self._effective_action(action, platform=validated_platform)
-            clean, surface_id, revision = self._action_target(effective_action, platform=validated_platform)
+            if isinstance(action, dict) and "exact_label" in action:
+                effective_action, action_notes = action, []
+                clean, surface_id, revision = self._route_label_click(action, validated_platform)
+            else:
+                effective_action, action_notes = self._effective_action(action, platform=validated_platform)
+                clean, surface_id, revision = self._action_target(effective_action, platform=validated_platform)
             state = self.states.get(surface_id)
             if detail == "full" and state is not None and state.adapter == "uia":
                 clean["_include_uia_diagnostics"] = True
@@ -1609,7 +1700,8 @@ class SnapshotOperationsMixin:
         arguments = {"action": action, "detail": detail}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call("", impl, tool="act", arguments=arguments)
+        call = self._call_read if self._is_text_read(action) else self._call
+        return call("", impl, tool="act", arguments=arguments)
 
     def _explicit_sql_plan(self, page: Any, state: SurfaceState, collection: str, columns: Any, where: Any, group_by: Any, measures: Any, sort: Any, scope: Any, sql: str) -> tuple[str, dict[str, Any], str]:
         try:
@@ -1710,17 +1802,31 @@ class SnapshotOperationsMixin:
             normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
         return out, normalized
 
-    def _merge_read_rows_notes(self, out: dict[str, Any], normalized: dict[str, Any]) -> None:
-        combined = [*out["data"].get("interpreted_as", []), *normalized.get("interpreted_as", [])]
+    def _merge_read_rows_notes(self, out: dict[str, Any], normalized: dict[str, Any], *, compact: bool) -> None:
+        data = out["data"]
+        combined = [*data.get("interpreted_as", []), *normalized.get("interpreted_as", [])]
+        # An exact "-price" sort is already explicit in a native ranking. Keep
+        # aliases, changed semantics and all full-detail diagnostics.
+        native = (data.get("coverage") or {}).get("native_sort")
+        sort_echo = None
+        if compact and data.get("ranked_search") and isinstance(native, dict):
+            field, direction = native.get("field"), native.get("direction")
+            if field and direction in {"asc", "desc"}:
+                sort_echo = ("-" if direction == "desc" else "") + field
         deduped = []
         seen = set()
         for note in combined:
+            if (sort_echo and note.get("field") == "sort" and note.get("given") == sort_echo
+                    and note.get("interpreted_as") == [{"column": field, "direction": direction}]):
+                continue
             key = json.dumps(note, sort_keys=True, default=str)
             if key not in seen:
                 seen.add(key)
                 deduped.append(note)
         if deduped:
-            out["data"]["interpreted_as"] = deduped
+            data["interpreted_as"] = deduped
+        elif combined:
+            data.pop("interpreted_as", None)
 
     def read_rows(
         self,
@@ -1816,7 +1922,7 @@ class SnapshotOperationsMixin:
                 out["normalized_plan"] = normalized
             else:
                 out["kind"] = "read_rows"
-                self._merge_read_rows_notes(out, normalized)
+                self._merge_read_rows_notes(out, normalized, compact=detail_value == "compact")
                 if state.adapter == "uia" and isinstance(out.get("data"), dict):
                     out["data"] = compact_uia_read_rows(out["data"])
             if state.adapter == "uia":
@@ -1824,4 +1930,4 @@ class SnapshotOperationsMixin:
             return out
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
-        return self._call(probe, impl, tool="read_rows", arguments=arguments)
+        return self._call_read(probe, impl, tool="read_rows", arguments=arguments)

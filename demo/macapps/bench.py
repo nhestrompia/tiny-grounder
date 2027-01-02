@@ -14,7 +14,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
 import time
@@ -22,6 +21,7 @@ import shlex
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
+from demo.benchmark_attempts import QUOTA_ERROR, authentication_failed, mark_auth_stop, mark_quota_stop, resume_attempt
 from demo.macapps.model import TASKS_FILE, interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
@@ -90,20 +90,13 @@ def write_results_jsonl(out: Path) -> None:
     (out / RESULTS_FILE).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
-QUOTA_ERROR = re.compile(r"weekly limit|usage limit|rate.?limit|hit your|out of extra usage|quota", re.IGNORECASE)
-
-
 def quota_exhausted(parsed: dict[str, Any], tool_call_count: int, stderr: str) -> bool:
-    """True when the agent never really ran because the account/rate quota was exhausted.
-
-    Bookkeeping-only detection, uniform across arms: an explicit usage/weekly/rate-limit message in the agent
-    error or stderr, or a run that consumed zero API tokens and made zero tool calls."""
+    """Stop the schedule on quota errors, including those after a billable turn."""
     if QUOTA_ERROR.search(str(parsed.get("agent_error") or "")):
         return True
     if QUOTA_ERROR.search(stderr or ""):
         return True
-    tokens = int(parsed.get("input_tokens") or 0) + int(parsed.get("output_tokens") or 0)
-    return tokens == 0 and tool_call_count == 0
+    return parsed.get("input_tokens") == 0 and parsed.get("output_tokens") == 0 and tool_call_count == 0
 
 
 def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, out: Path) -> dict[str, Any]:
@@ -124,16 +117,10 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     logs = out / LOGS_DIR
     logs.mkdir(parents=True, exist_ok=True)
-    if run_record_path(out, rid).exists():
-        existing = json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
-        if existing.get("invalid_reason") != "quota_exhausted":
-            return existing
-        # Quota-invalid attempts never ran; re-execute them, preserving the original record for provenance.
-        original = run_record_path(out, rid).with_suffix(".json.quota-original")
-        if not original.exists():
-            run_record_path(out, rid).rename(original)
-        else:
-            run_record_path(out, rid).unlink()
+    path = run_record_path(out, rid)
+    previous = resume_attempt(path)
+    if previous is not None:
+        return previous
 
     if not gui_session_ready(vm):
         raise RuntimeError("the benchmark VM user has no active GUI session; log the VM user in before running or resuming the benchmark")
@@ -196,6 +183,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "answer": answer, "final_url": "", "wall_seconds": round(wall, 1),
         "tool_calls": summary.get("calls", len(calls)), "steps": summary.get("steps", 0),
         "tool_errors": summary.get("errors", 0), "tool_chars": tool_chars,
+        **{key: summary.get(key, 0) for key in ("mcp_error_flags", "structured_errors", "policy_blocks", "timeouts")},
         "image_bytes": summary.get("image_bytes", 0), "images": summary.get("images", 0),
         **tokens,
         "timed_out": timed_out, "returncode": code, "agent_tools": tools_used, FOREIGN_NOTE: foreign_tools,
@@ -203,11 +191,11 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "cold_start_failure": ready_at is None, "server_log": server_log.name, "agent_log": f"{launch_id}.agent.jsonl",
         **parsed,
     }
-    if quota_exhausted(parsed, int(record.get("tool_calls") or 0), stderr):
-        record["valid"] = False
-        record["invalid_reason"] = "quota_exhausted"
-        record["success"] = False
-    run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    if authentication_failed(record):
+        mark_auth_stop(record)
+    elif quota_exhausted(parsed, int(record.get("tool_calls") or 0), stderr):
+        mark_quota_stop(record)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
 
@@ -287,7 +275,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}")
-        if record.get("invalid_reason") == "quota_exhausted":
+        if record.get("auth_stop") and not record.get("resumed"):
+            print("aborting matrix: agent authentication failed; restore login before resuming", flush=True)
+            write_results_jsonl(out)
+            return 2
+        if record.get("quota_stop") and not record.get("resumed"):
             print(f"aborting matrix after attempt {index}/{len(schedule)}: quota_exhausted; "
                   "rerun later to resume the remaining cells")
             write_results_jsonl(out)

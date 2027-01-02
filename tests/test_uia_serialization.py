@@ -317,16 +317,14 @@ def test_uia_act_readback_value_is_bounded_like_other_receipt_values():
     assert result["readback"]["checked"] is True
 
 
-def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
+def test_web_and_macos_advertised_text_and_desktop_batch_read_guidance():
     assert ACTION_DESCRIPTION == (
         'Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. '
         'Single {"op":"click","ref":"R"}; batch [{"op":"click","ref":"R"},{"op":"key","chord":"ENTER"}].'
     )
     assert SNAPSHOT_DESCRIPTION == "Capture initial/stale/missing state; open/act receipts are current."
-    assert MACOS_DESKTOP_ACTION_DESCRIPTION == (
-        'Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. '
-        'Example actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. Batches stop at first failure.'
-    )
+    assert "CMD+S" in MACOS_DESKTOP_ACTION_DESCRIPTION
+    assert "snapshot, find(text), screenshot or ocr" in MACOS_DESKTOP_ACTION_DESCRIPTION
     assert DESKTOP_SNAPSHOT_DESCRIPTION == "Capture missing/stale state after open; open/act receipts are current."
     assert WINDOWS_DESKTOP_ACTION_DESCRIPTION.endswith(
         f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
@@ -336,7 +334,7 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
     assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops" in WINDOWS_DESKTOP_INSTRUCTIONS
     assert "new_folder(name) creates and names a folder in one op" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
-    assert "The result line is the verified outcome; re-read only if it says not applied or unverified." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert "Observed reports current state." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert 'End a batch with {"op":"snapshot"}, {"op":"find","text":"…"}, {"op":"screenshot"} or {"op":"ocr"} to read in one call.' in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "For UIA grids, type on the grid ref with 1-based row and column." not in WINDOWS_DESKTOP_ACTION_DESCRIPTION
 

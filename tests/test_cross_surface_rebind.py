@@ -1,6 +1,4 @@
 """Round 23: cross-surface ref survival — the four safety cases."""
-import sys
-sys.path.insert(0, '/Users/nhestrompia/Projects/tiny-grounder-round8')
 
 from grounder.records import Element, Page
 from grounder_tool.server.core import GrounderCore

@@ -19,8 +19,9 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn
 
 from grounder.extract.uia import (
     dump_focused_window,
@@ -34,6 +35,7 @@ from grounder.extract.uia import (
     shallow_uia_element,
     uia_element_node_id,
 )
+from grounder.extract.explorer_identity import NameInventory, RowIndex, identities, normalize, row_signature
 from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.desktop import (
@@ -906,7 +908,9 @@ def _input_click_control(control: Any, window: Any = None, additive: bool = Fals
         center = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
         if window is not None and not _control_lives_in_popup(control) and not _point_in_owned_popup(window, center):
             try:
-                activate_uia_window(window)
+                handle = _window_handle(window)
+                if not handle or foreground_window_handle() != handle or window_from_point_ancestor(center) != handle:
+                    activate_uia_window(window)
             except Exception:
                 pass
         if button != "left" or clicks != 1:
@@ -2441,6 +2445,20 @@ def _send_unicode_text(text: str) -> None:
         time.sleep(0.02)
 
 
+def _focus_control_for_input(window: Any, control: Any) -> None:
+    """Avoid SetFocus only when this exact live element already owns foreground input."""
+    try:
+        handle = _window_handle(window)
+        if handle and foreground_window_handle() == handle:
+            focused = control.element_info.element.CurrentHasKeyboardFocus
+            if focused is True or (type(focused) is int and focused in (1, -1)):
+                return
+    except Exception:
+        pass
+    # Missing/stale state is not evidence. Preserve the caller's existing exception policy.
+    control.set_focus()
+
+
 def _type_text_with_input(window: Any, control: Any | None, text: str, replace: bool, submit: bool) -> dict[str, Any]:
     """Type through the keyboard so applications observe real edit input rather than a UIA value write.
 
@@ -2452,7 +2470,7 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     try:
         if control is not None:
             try:
-                control.set_focus()
+                _focus_control_for_input(window, control)
             except Exception:
                 pass
         handle = _window_handle(window)
@@ -2755,30 +2773,102 @@ def _read_clipboard_text(limit: int = 4000) -> str:
         return ""
 
 
+DOCUMENT_SEARCH_NODES = 600
+DOCUMENT_SEARCH_SECONDS = 3.0
+DOCUMENT_SEARCH_SKIP = frozenset({
+    "List", "ListItem", "DataGrid", "DataItem", "Table", "Tree", "TreeItem", "Menu", "MenuBar",
+    "MenuItem", "ToolBar", "Header", "HeaderItem", "TitleBar", "ScrollBar", "StatusBar",
+})
+
+
 def _surface_document_control(window: Any) -> Any | None:
     """The main text-bearing control of a surface — what a user means by 'the document'.
 
     Refless read_text targets the largest Edit/Document descendant exposing a text pattern; surfaces
     without one (Explorer, dialogs) legitimately report no target rather than guessing at panes.
+    Navigate incrementally: even children() can materialize thousands of Event Viewer rows before
+    returning. These budgets bound work between provider calls, not an individual hung COM call.
+    Never return a partial search winner when a budget expires; a larger editor may remain unseen.
     """
+    deadline = time.monotonic() + DOCUMENT_SEARCH_SECONDS
+    visited = 0
+
+    def check_budget(*, navigating: bool = False) -> None:
+        reason = "time" if time.monotonic() >= deadline else (
+            "nodes" if navigating and visited >= DOCUMENT_SEARCH_NODES else None
+        )
+        if reason is not None:
+            raise AdapterError(
+                "timeout", "the readable text control search exhausted its budget; pass an explicit ref",
+                recovery={"document_search": {
+                    "budget_exhausted": reason, "nodes": visited,
+                    "node_limit": DOCUMENT_SEARCH_NODES, "seconds_limit": DOCUMENT_SEARCH_SECONDS,
+                }},
+            )
+
+    try:
+        from pywinauto import uia_defines
+
+        iuia = uia_defines.IUIA()
+        walker = iuia.iuia.ControlViewWalker
+        root = window.element_info.element
+    except Exception as exc:
+        raise AdapterError("unavailable", "the readable text control search is unavailable; pass an explicit ref") from exc
+
+    def incomplete(exc: Exception) -> NoReturn:
+        check_budget()
+        raise AdapterError(
+            "unavailable", "the readable text control search was interrupted; pass an explicit ref",
+        ) from exc
+
     best = None
     best_area = 0
-    for control_type in ("Document", "Edit"):
+    best_type = ""
+    queue = deque([root])
+    while queue:
+        check_budget(navigating=True)
+        parent = queue.popleft()
         try:
-            wrappers = window.descendants(control_type=control_type)
-        except Exception:
-            continue
-        for wrapper in wrappers:
+            child = walker.GetFirstChildElement(parent)
+        except Exception as exc:
+            incomplete(exc)
+        check_budget()
+        while child:
+            check_budget(navigating=True)
+            visited += 1
             try:
-                if _text_pattern_document_range(wrapper) is None:
-                    continue
-                rect = wrapper.rectangle()
-                area = max(0, int(rect.width())) * max(0, int(rect.height()))
-                if area > best_area:
+                control_type = iuia.known_control_type_ids.get(int(child.CurrentControlType), "")
+            except Exception as exc:
+                incomplete(exc)
+            check_budget()
+            if control_type in ("Document", "Edit"):
+                try:
+                    wrapper = _uia_wrapper_for_element(child)
+                    check_budget()
+                    document = _text_pattern_document_range(wrapper)
+                    check_budget()
+                    rect = wrapper.rectangle() if document is not None else None
+                    check_budget()
+                    area = max(0, int(rect.width())) * max(0, int(rect.height())) if rect is not None else 0
+                except AdapterError:
+                    raise
+                except Exception as exc:
+                    incomplete(exc)
+                check_budget()
+                if area > best_area or (area > 0 and area == best_area and control_type == "Document" and best_type == "Edit"):
                     best = wrapper
                     best_area = area
-            except Exception:
-                continue
+                    best_type = control_type
+            # Editors can contain another Document/Edit. Only prune row/command containers.
+            if control_type not in DOCUMENT_SEARCH_SKIP:
+                queue.append(child)
+            check_budget(navigating=True)
+            try:
+                child = walker.GetNextSiblingElement(child)
+            except Exception as exc:
+                incomplete(exc)
+            check_budget()
+    check_budget()
     return best
 
 
@@ -3916,7 +4006,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             _send_key_sequence(window, keys, vk_packet=False)
             return {"method": "SendInput", "modal_input": {"surface": f"uia-{modal[0]}", "title": modal[1][:100]}}
         if control is not None:
-            control.set_focus()
+            _focus_control_for_input(window, control)
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
             try:
@@ -4034,33 +4124,38 @@ def augment_explorer_shell_item_names(root: dict[str, Any], items: list[tuple[st
     """Attach filesystem-real names to Explorer rows whose shell display names hide extensions."""
     if not items:
         return 0
-    by_index = list(items)
+    # UIA automation ids are not filesystem enumeration indices. Only
+    # associate labels that identify a single entry in the complete listing.
+    # Live input revalidates one shallow row against a fresh listing. Keep
+    # all potential collisions, without building an index of the whole folder.
+    # A full tree may contain other labels and still needs the entire index.
+    single = normalize(root.get("name")) if not root.get("children") else ""
+    prefix = single + "."
     by_display: dict[str, list[tuple[str, str, str]]] = {}
     for item in items:
-        by_display.setdefault(" ".join(item[0].casefold().split()), []).append(item)
+        full = normalize(item[1])
+        label = normalize(item[0])
+        if single and single != label and single != full and not full.startswith(prefix):
+            continue
+        for display in {label, full, ntpath.splitext(full)[0]} - {""}:
+            by_display.setdefault(display, []).append(item)
     changed = 0
 
     def visit(node: dict[str, Any]) -> None:
         nonlocal changed
         ctype = str(node.get("control_type", "")).casefold()
-        if ctype in {"listitem", "dataitem", "treeitem"}:
-            display_name = " ".join(str(node.get("name") or "").casefold().split())
-            item = None
-            try:
-                index = int(str(node.get("automation_id") or ""))
-            except (TypeError, ValueError):
-                index = -1
-            if 0 <= index < len(by_index) and " ".join(by_index[index][0].casefold().split()) == display_name:
-                item = by_index[index]
-            else:
-                matches = by_display.get(display_name) or []
-                if len(matches) == 1:
-                    item = matches[0]
+        if ctype in {"listitem", "dataitem"}:
+            display = normalize(node.get("name"))
+            matches = by_display.get(display, [])
+            item = matches[0] if len(matches) == 1 else None
+            if item is not None and identities(node) - {normalize(item[1])}:
+                item = None
             if item is not None:
                 semantic = item[1]
+                if semantic and item[2]:
+                    node["shell_path"] = item[2]
                 if semantic and semantic != str(node.get("name") or ""):
                     node["semantic_name"] = semantic
-                    node["shell_path"] = item[2]
                     for child in node.get("children") or []:
                         if not isinstance(child, dict):
                             continue
@@ -4076,30 +4171,31 @@ def augment_explorer_shell_item_names(root: dict[str, Any], items: list[tuple[st
     return changed
 
 
-def shell_folder_paths_by_hwnd() -> dict[int, str]:
-    """Map every shell-hosted window (Explorer and common file dialogs) to its displayed folder path.
+def _unique_shell_views() -> dict[int, Any]:
+    """Only a complete enumeration with a single Shell view can bind an HWND to a folder.
 
-    One COM enumeration serves all windows; virtual locations are absent from the map. Agents cannot
-    otherwise learn absolute paths from a GUI desktop — titles show leaf names only — and file
-    dialogs are navigable in one step when the target path is known.
+    Explorer tabs can share an HWND. Never let enumeration order decide which
+    tab supplies names, paths, selection or transfer evidence.
     """
-    out: dict[int, str] = {}
     try:
         import pythoncom
         import win32com.client
 
         pythoncom.CoInitialize()
         shell = win32com.client.Dispatch("Shell.Application")
-        for shell_window in shell.Windows():
-            try:
-                path = str(shell_window.Document.Folder.Self.Path or "")
-                if path and os.path.isdir(path):
-                    out[int(shell_window.HWND)] = path
-            except Exception:
-                continue
+        views: dict[int, Any] = {}
+        for view in shell.Windows():
+            handle = int(view.HWND)
+            views[handle] = view if handle not in views else None
+        return {handle: view for handle, view in views.items() if handle and view is not None}
     except Exception:
-        pass
-    return out
+        return {}
+
+
+def shell_folder_paths_by_hwnd() -> dict[int, str]:
+    """Report only uniquely bound on-disk folders, never virtual locations."""
+    return {handle: path for handle, view in _unique_shell_views().items()
+            if (path := _shell_window_filesystem_path(view))}
 
 
 def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
@@ -4114,39 +4210,24 @@ def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
             return []
     except Exception:
         return []
+    shell_window = _unique_shell_views().get(handle)
+    if shell_window is None:
+        return []
     try:
-        import pythoncom
-        import win32com.client
-
-        pythoncom.CoInitialize()
-        shell = win32com.client.Dispatch("Shell.Application")
-        for shell_window in shell.Windows():
-            try:
-                if int(shell_window.HWND) != handle:
-                    continue
-                fs_path = _shell_window_filesystem_path(shell_window)
-                if fs_path is not None:
-                    # The same filesystem fast path as the details rows: display names for ordinary
-                    # folders are the filesystem names (extension-hiding is applied by the caller's
-                    # stem matching), so enumerating per-item COM objects is pure waste here.
-                    try:
-                        entries = sorted(os.listdir(fs_path), key=str.casefold)
-                    except OSError:
-                        entries = []
-                    return [(name, name, ntpath.join(fs_path, name)) for name in entries]
-                out = []
-                for item in shell_window.Document.Folder.Items():
-                    display = str(item.Name or "")
-                    path = str(item.Path or "")
-                    semantic = ntpath.basename(path) or display
-                    if display:
-                        out.append((display, semantic, path))
-                return out
-            except Exception:
-                continue
+        fs_path = _shell_window_filesystem_path(shell_window)
+        if fs_path is not None:
+            # Filesystem names are authoritative. They need no per-item COM calls.
+            return [(name, name, ntpath.join(fs_path, name)) for name in os.listdir(fs_path)]
+        out = []
+        for item in shell_window.Document.Folder.Items():
+            display = str(item.Name or "")
+            path = str(item.Path or "")
+            semantic = ntpath.basename(path) or display
+            if display:
+                out.append((display, semantic, path))
+        return out
     except Exception:
-        pass
-    return []
+        return []
 
 
 def _node_row_names(node: dict[str, Any], limit: int = 12) -> list[str]:
@@ -4201,8 +4282,6 @@ def _filesystem_rows_for_folder(path: str) -> list[list[str]] | None:
 
 def _shell_window_filesystem_path(shell_window: Any) -> str | None:
     """The on-disk directory a shell window displays, or None for virtual shell locations."""
-    import os
-
     try:
         path = str(shell_window.Document.Folder.Self.Path or "")
     except Exception:
@@ -4210,6 +4289,78 @@ def _shell_window_filesystem_path(shell_window: Any) -> str | None:
     if path and os.path.isdir(path):
         return path
     return None
+
+
+def _explorer_local_transfer_path(path: str) -> bool:
+    """Only fixed local drives qualify for synchronous transfer evidence reads."""
+    drive, tail = ntpath.splitdrive(path)
+    if not re.fullmatch(r"[A-Za-z]:", drive) or not tail.startswith("\\"):
+        return False
+    try:
+        import ctypes
+
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 3  # DRIVE_FIXED
+    except Exception:
+        return False
+
+
+def _explorer_transfer_presence(paths: list[str]) -> dict[str, bool] | None:
+    """Fresh exact-path evidence; unknown/remote/reparse paths never mean absence.
+
+    Check ancestors without following reparse points before touching their children,
+    so a local junction cannot turn a cheap local poll into a network request.
+    """
+    import stat
+
+    if not all(_explorer_local_transfer_path(path) for path in paths):
+        return None
+    present: dict[str, bool] = {}
+    checked: dict[str, Any] = {}
+    try:
+        for path in paths:
+            drive, tail = ntpath.splitdrive(path)
+            parts = tail.strip("\\").split("\\")
+            current = drive + "\\"
+            for i, part in enumerate(parts):
+                current = ntpath.join(current, part)
+                key = normalize(current)
+                if key not in checked:
+                    try:
+                        checked[key] = os.lstat(current)
+                    except FileNotFoundError:
+                        checked[key] = None
+                info = checked[key]
+                if info is None:
+                    present[normalize(path)] = False
+                    break
+                if getattr(info, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(info.st_mode):
+                    return None
+                if i < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+                    return None
+            else:
+                present[normalize(path)] = True
+        return present
+    except (OSError, ValueError):
+        return None
+
+
+def _explorer_transfer_view(handle: int, *, selection: bool = False) -> tuple[str, list[str]] | None:
+    """Read live folder/selection evidence from the single Shell view owning this HWND."""
+    view = _unique_shell_views().get(handle)
+    if view is None:
+        return None
+    try:
+        # Reject UNC, mapped network drives and virtual folders before isdir.
+        raw_folder = str(view.Document.Folder.Self.Path or "")
+        evidence = _explorer_transfer_presence([raw_folder])
+        if evidence is None or not evidence.get(normalize(raw_folder)):
+            return None
+        if not os.path.isdir(raw_folder):
+            return None
+        paths = [str(item.Path) for item in view.Document.SelectedItems()] if selection else []
+        return raw_folder, paths
+    except Exception:
+        return None
 
 
 def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = None) -> dict[str, Any] | None:
@@ -4221,57 +4372,46 @@ def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = No
     filesystem (microseconds); only virtual shell locations pay the per-item COM channel. Returns
     None off Windows or for non-Explorer windows so callers fall back to UIA traversal.
     """
-    try:
-        import pythoncom
-        import win32com.client
-    except Exception:
+    shell_window = _unique_shell_views().get(root_hwnd)
+    if shell_window is None:
         return None
     try:
-        pythoncom.CoInitialize()
-        shell = win32com.client.Dispatch("Shell.Application")
-        for shell_window in shell.Windows():
-            try:
-                if int(shell_window.HWND) != int(root_hwnd):
-                    continue
-                folder = shell_window.Document.Folder
-                if folder is None:
-                    return None
-                rows: list[list[str]] | None = None
-                fs_path = _shell_window_filesystem_path(shell_window)
-                if fs_path is not None:
-                    rows = _filesystem_rows_for_folder(fs_path)
-                if rows is None:
-                    rows = []
-                    for item in folder.Items():
-                        name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
-                        try:
-                            size = item.ExtendedProperty("System.Size")
-                            size_text = "" if size is None else str(int(size))
-                        except Exception:
-                            size_text = ""
-                        try:
-                            modified = item.ExtendedProperty("System.DateModified")
-                            modified_text = "" if modified is None else str(modified)
-                        except Exception:
-                            modified_text = ""
-                        rows.append([name, size_text, modified_text])
-                if realized_names and rows:
-                    shell_names = {row[0].casefold() for row in rows}
-                    # Explorer display names hide extensions for known types while rows carry
-                    # filesystem-real names, so compare on either the full name or its stem.
-                    shell_stems = {name.rsplit(".", 1)[0] for name in shell_names}
-                    overlap = any(
-                        realized in shell_names or realized.rsplit(".", 1)[0] in shell_stems
-                        for realized in realized_names
-                    )
-                    if not overlap:
-                        return None
-                return {"columns": ["Name", "Size", "Modified"], "rows": rows, "count": len(rows)}
-            except Exception:
-                continue
+        folder = shell_window.Document.Folder
+        if folder is None:
+            return None
+        rows: list[list[str]] | None = None
+        fs_path = _shell_window_filesystem_path(shell_window)
+        if fs_path is not None:
+            rows = _filesystem_rows_for_folder(fs_path)
+        if rows is None:
+            rows = []
+            for item in folder.Items():
+                name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
+                try:
+                    size = item.ExtendedProperty("System.Size")
+                    size_text = "" if size is None else str(int(size))
+                except Exception:
+                    size_text = ""
+                try:
+                    modified = item.ExtendedProperty("System.DateModified")
+                    modified_text = "" if modified is None else str(modified)
+                except Exception:
+                    modified_text = ""
+                rows.append([name, size_text, modified_text])
+        if realized_names and rows:
+            shell_names = {row[0].casefold() for row in rows}
+            # Explorer display names hide extensions for known types while rows carry
+            # filesystem-real names, so compare on either the full name or its stem.
+            shell_stems = {name.rsplit(".", 1)[0] for name in shell_names}
+            overlap = any(
+                realized in shell_names or realized.rsplit(".", 1)[0] in shell_stems
+                for realized in realized_names
+            )
+            if not overlap:
+                return None
+        return {"columns": ["Name", "Size", "Modified"], "rows": rows, "count": len(rows)}
     except Exception:
         return None
-    return None
 
 
 def validate_live_node(node: dict[str, Any], element: Element) -> None:
@@ -4304,6 +4444,8 @@ def locate_uia_control(
     window: Any,
     node_id: str,
     cached_elements: dict[str, tuple[Any, dict[str, Any]]] | None = None,
+    *,
+    inherit_shell_identity: bool = True,
 ) -> LocatedControl:
     """Resolve one deterministic extracted node id to a live pywinauto UIAWrapper."""
     if cached_elements is not None:
@@ -4312,9 +4454,10 @@ def locate_uia_control(
             element, captured_node = cached
             try:
                 fresh_node = populate_win32_visible_text(shallow_current_uia_element(element))
-                for key in ("semantic_name", "shell_path"):
-                    if captured_node.get(key):
-                        fresh_node[key] = captured_node[key]
+                if inherit_shell_identity and captured_node.get("name") == fresh_node.get("name"):
+                    for key in ("semantic_name", "shell_path"):
+                        if captured_node.get(key):
+                            fresh_node.setdefault(key, captured_node[key])
                 return LocatedControl(_uia_wrapper_for_element(element), fresh_node)
             except Exception as exc:
                 raise AdapterError("stale_ref", f"UIA node {node_id} no longer refers to a live control") from exc
@@ -4343,6 +4486,26 @@ def locate_uia_control(
     if found is None:
         raise AdapterError("stale_ref", f"node {node_id!r} is absent from the live UIA tree")
     return found
+
+
+def _live_explorer_row(window: Any, node_id: str, cached: dict, requested: str) -> LocatedControl:
+    """Check the live provider label without inheriting the last walk's shell identity."""
+    located = locate_uia_control(window, node_id, cached_elements=cached, inherit_shell_identity=False)
+    node = located.node
+    captured = cached[node_id][1]
+    if (str(node.get("control_type") or "").lower() not in {"listitem", "dataitem"}
+            or not node.get("name") or node["name"] != captured.get("name")
+            or node.get("enabled") is False or node.get("offscreen")):
+        raise AdapterError("stale_ref", "Explorer row changed or left the viewport before input")
+    if not identities(node):
+        # A recycled row can still have the same display stem. Re-prove it
+        # against the current listing, including the folder when captured.
+        augment_explorer_shell_item_names(node, explorer_shell_items(window))
+    old_path = captured.get("shell_path")
+    if (identities(node) != {normalize(requested)}
+            or (old_path and normalize(old_path) != normalize(node.get("shell_path")))):
+        raise AdapterError("stale_ref", "Explorer file identity could not be confirmed before input")
+    return located
 
 
 def _normalized_window_title(value: Any) -> str:
@@ -5333,21 +5496,15 @@ class UIAutomationAdapter(DesktopAdapter):
         out = []
         seen = set()
         infos = self._scan_surface_infos()
-        try:
-            import win32gui
-        except Exception:
-            win32gui = None
+        # One foreground sample keeps the inventory coherent across a focus
+        # change. A missing HWND must never match an absent frame pairing.
+        foreground = foreground_window_handle() if infos else None
         for surface_info in infos:
             handle = int(surface_info["handle"])
-            try:
-                foreground = int(win32gui.GetForegroundWindow()) if win32gui is not None else 0
-                active = bool(foreground == handle)
-                if active and int(surface_info.get("paired_core_handle") or 0):
-                    active = False
-                elif int(surface_info.get("paired_frame_handle") or 0) == foreground:
-                    active = True
-            except Exception:
-                active = False
+            active = bool(foreground) and (
+                (foreground == handle and not surface_info.get("paired_core_handle"))
+                or foreground == surface_info.get("paired_frame_handle")
+            )
             process = str(surface_info.get("pid") or "")
             sid = self._surface_id_for_handle(handle)
             seen.add(sid)
@@ -5514,6 +5671,9 @@ class UIAutomationAdapter(DesktopAdapter):
     def snapshot(self, surface: str) -> Page:
         canonical = surface
         extraction_notes: list[str] = []
+        partial_tree = False
+        unbound_popup = False
+        registry: list[dict[str, Any]] = []
         if surface in {"uia-active", "uia-focused"}:
             page = dump_focused_window()
         else:
@@ -5521,6 +5681,7 @@ class UIAutomationAdapter(DesktopAdapter):
             canonical = self.canonical_surface(surface)
 
             def walk() -> tuple[Any, dict[str, Any], Any]:
+                nonlocal partial_tree, unbound_popup
                 handle = _window_handle(window)
                 fat_lists = _fat_listview_hwnds(handle or 0)
                 if fat_lists:
@@ -5533,6 +5694,7 @@ class UIAutomationAdapter(DesktopAdapter):
                         fat_list_hwnds=fat_lists,
                     )
                     rows_note = "legacy list view rows are read directly and complete in the rows data"
+                    partial_tree = partial_tree or any(meta.get(key) for key in ("capped_lists", "deadline_exceeded", "truncated"))
                     if meta.get("capped_lists"):
                         extraction_notes.append(
                             f"large list view exposes only the first rows as clickable refs; {rows_note}"
@@ -5555,9 +5717,12 @@ class UIAutomationAdapter(DesktopAdapter):
 
                     grafted_popups = graft_open_popup_menus(node, by_path)
                     if grafted_popups:
+                        # Top-level popup discovery does not certify the menu's owner.
+                        unbound_popup = True
                         extraction_notes.append("an open menu is exposed as clickable refs at the end of the tree")
                 except Exception:
-                    pass
+                    partial_tree = True
+                partial_tree = partial_tree or bool(node.get("_grounder_partial_tree"))
                 populate_win32_visible_text_tree(node)
                 augment_explorer_shell_item_names(node, explorer_shell_items(window))
                 return node, by_path, {"window": node, "title": window.window_text()}
@@ -5578,13 +5743,13 @@ class UIAutomationAdapter(DesktopAdapter):
                 except Exception:
                     extraction["error"] = True
 
-            registry: list[dict[str, Any]] = []
             worker = _threading.Thread(target=run_walk, daemon=True)
             worker.start()
             worker.join(timeout=25.0)
             if "result" in extraction:
                 rawnode, elements_by_path, raw = extraction["result"]
             else:
+                partial_tree = True
                 extraction_notes.append("extraction timed out and was cut off; the control tree is unavailable for this surface")
                 handle = _window_handle(window)
                 empty_node = {
@@ -5641,6 +5806,10 @@ class UIAutomationAdapter(DesktopAdapter):
         for element in page.elements:
             if not element.node_id:
                 element.node_id = f"uia{element.id}"
+        if unbound_popup:
+            page._grounder_unbound_popup = True
+        if partial_tree:
+            page._grounder_partial_tree = True
         notes = list(extraction_notes)
         # Sparse-tree disclosure: a surface exposing almost no actionable structure is not going to
         # grow one by re-snapshotting. Saying so once keeps agents from re-snapshotting hopefully
@@ -5896,12 +6065,12 @@ class UIAutomationAdapter(DesktopAdapter):
             if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
                 raise AdapterError("invalid_argument", f"{op} requires names: a non-empty list of file names")
             if op == "select_files":
-                result = self._select_files_by_name(window, canonical, [str(n).strip() for n in names])
+                result = self._select_files_by_name(window, canonical, names)
             else:
-                destination = str(action.get("destination") or "").strip()
-                if not destination:
+                destination = str(action.get("destination") or "")
+                if not destination.strip():
                     raise AdapterError("invalid_argument", f"{op} requires destination: the target subfolder name")
-                result = self._transfer_files_to_folder(window, canonical, [str(n).strip() for n in names], destination, move=(op == "move_files"))
+                result = self._transfer_files_to_folder(window, canonical, names, destination, move=(op == "move_files"))
             before_page0 = self._last_pages.get(canonical)
             before0 = {"title": before_page0.title if before_page0 else window.window_text(), "url": before_page0.url if before_page0 else ""}
             receipt0 = {"before": before0, "after": dict(before0), "dispatched_at": time.time(), **result}
@@ -5982,10 +6151,10 @@ class UIAutomationAdapter(DesktopAdapter):
     def _select_files_by_name(self, window: Any, canonical: str, names: list[str]) -> dict[str, Any]:
         """Ctrl+click Explorer rows whose names match `names`, in one deterministic pass.
 
-        Matching uses the same filesystem-real names the extraction shows (semantic names fill in
-        hidden extensions), plus a stem fallback for rows the shell augmentation did not reach.
-        Explorer virtualizes rows, so names outside the viewport report as missing instead of
-        failing the whole batch — the caller scrolls and re-issues for the remainder.
+        Authoritative semantic/path identities override display labels. Hidden-extension fallback
+        requires a fresh shell inventory proving that the displayed stem is unique.
+        Bounded paging handles virtualized rows; absent or ambiguous identities report as missing.
+        A fresh, unique authoritative match for every request avoids the initial top scan.
         """
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
@@ -5995,28 +6164,12 @@ class UIAutomationAdapter(DesktopAdapter):
                 pass
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
-        cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-        rows: list[tuple[str, dict[str, Any]]] = []
-        for node_id, pair in cached.items():
-            try:
-                _, node = pair
-            except Exception:
-                continue
-            ctype = str(node.get("control_type", "")).casefold()
-            if ctype in {"listitem", "dataitem"}:
-                rows.append((node_id, node))
-
-        def norm(text: Any) -> str:
-            return " ".join(str(text or "").casefold().split())
-
-        def matches(node: dict[str, Any], query: str) -> bool:
-            q = norm(query)
-            qstem = norm(query.rsplit(".", 1)[0]) if "." in query else ""
-            for key in ("name", "semantic_name", "visible_text"):
-                candidate = norm(node.get(key))
-                if candidate and (candidate == q or (qstem and candidate == qstem)):
-                    return True
-            return False
+        if len(set(map(normalize, names))) != len(names):
+            raise AdapterError("invalid_argument", "file names must be distinct")
+        self.snapshot(canonical)
+        rows, cached = self._explorer_cached_rows(canonical)
+        viewport = RowIndex([node for _, node in rows])
+        exact_visible = all(viewport.match(name) is not None for name in names)
 
         selected: list[str] = []
         missing: list[str] = []
@@ -6037,8 +6190,8 @@ class UIAutomationAdapter(DesktopAdapter):
 
                 ctypes.windll.user32.keybd_event(0xA2, 0, 0, 0)  # VK_LCONTROL down
                 ctrl_state["held"] = True
-            except Exception:
-                pass
+            except Exception as exc:
+                raise AdapterError("action_failed", "could not hold Ctrl for additive selection") from exc
 
         def ctrl_release() -> None:
             if not ctrl_state["held"]:
@@ -6051,25 +6204,33 @@ class UIAutomationAdapter(DesktopAdapter):
                 pass
             ctrl_state["held"] = False
 
-        def click_row(node_id: str, cached_elements: Any) -> None:
+        def click_row(node_id: str, cached_elements: Any, requested: str) -> None:
             nonlocal clicked_any
-            located = locate_uia_control(window, node_id, cached_elements=cached_elements)
+            located = _live_explorer_row(window, node_id, cached_elements, requested)
             control = located.control
             # SelectionItemPattern is the deterministic primitive: Select/AddToSelection are direct
             # UIA calls — no mouse coordinates, no modifier keys, no foreground dependence, and no
             # click-on-already-selected-row semantics (which silently collapse or drag the group).
-            pattern_used = False
             try:
                 iface = control.iface_selection_item
-                if not clicked_any:
-                    iface.Select()
-                else:
-                    iface.AddToSelection()
-                time.sleep(0.1)
-                pattern_used = bool(iface.CurrentIsSelected)
             except Exception:
-                pattern_used = False
-            if not pattern_used:
+                iface = None
+            if iface is not None:
+                try:
+                    if clicked_any:
+                        iface.AddToSelection()
+                    else:
+                        iface.Select()
+                    if not iface.CurrentIsSelected:
+                        time.sleep(0.1)
+                        if not iface.CurrentIsSelected:
+                            raise AdapterError("action_failed", "Explorer selection was not confirmed")
+                except AdapterError:
+                    raise
+                except Exception as exc:
+                    # An uncertain dispatch must not toggle the same row with a physical click.
+                    raise AdapterError("action_failed", "Explorer selection outcome is unknown") from exc
+            else:
                 if clicked_any:
                     ctrl_hold()
                 clicked = _input_click_control(control, window)
@@ -6085,61 +6246,60 @@ class UIAutomationAdapter(DesktopAdapter):
         # the same scan a user performs — until the row set stops changing (the bottom) or the
         # page budget runs out. Selection survives scrolling, so already-clicked rows stay put.
         # Normalize to the top first: scans begun mid-list would miss everything above.
-        self._scroll_list_to_top(window, canonical)
-        for page_num in range(9):
-            rows = []
-            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            for node_id, pair in cached.items():
+        try:
+            if not exact_visible:
+                self._scroll_list_to_top(window, canonical)
+            previous_signature = None
+            for page_num in range(9):
+                rows, cached = self._explorer_cached_rows(canonical)
+                viewport = RowIndex([node for _, node in rows])
+                inventory = None
+                if any(viewport.match(name) is None for name in pending):
+                    inventory = NameInventory([item[1] for item in explorer_shell_items(window)])
+                still_missing: list[str] = []
+                for name in pending:
+                    index = viewport.match(name, inventory)
+                    hit = rows[index] if index is not None else None
+                    if hit is None:
+                        still_missing.append(name)
+                        continue
+                    click_row(hit[0], cached, name)
+                    selected.append(name)
+                pending = still_missing
+                if not pending:
+                    break
+                signature = row_signature(rows)
+                if page_num == 8 or signature == previous_signature:
+                    break
+                previous_signature = signature
                 try:
-                    _, node = pair
+                    # Keyboard paging depends on list focus, which composite callers cannot guarantee;
+                    # the scroll op drives the scroll pattern or wheel input directly at the control.
+                    anchor = None
+                    if rows:
+                        try:
+                            anchor = locate_uia_control(window, rows[0][0], cached_elements=cached).control
+                        except Exception:
+                            anchor = None
+                    _perform_uia_scroll(window, anchor, {"op": "scroll", "direction": "down", "pages": 1})
                 except Exception:
-                    continue
-                ctype = str(node.get("control_type", "")).casefold()
-                if ctype in {"listitem", "dataitem"}:
-                    rows.append((node_id, node))
-            still_missing: list[str] = []
-            for name in pending:
-                hit = next(((nid, node) for nid, node in rows if matches(node, name)), None)
-                if hit is None:
-                    still_missing.append(name)
-                    continue
-                click_row(hit[0], cached)
-                selected.append(name)
-            pending = still_missing
-            if not pending:
-                break
-            if page_num == 8:
-                break
-            row_key_before = sorted(nid for nid, _ in rows)
-            try:
-                # Keyboard paging depends on list focus, which composite callers cannot guarantee;
-                # the scroll op drives the scroll pattern or wheel input directly at the control.
-                anchor = None
-                if rows:
-                    try:
-                        anchor = locate_uia_control(window, rows[0][0], cached_elements=cached).control
-                    except Exception:
-                        anchor = None
-                _perform_uia_scroll(window, anchor, {"op": "scroll", "direction": "down", "pages": 1})
-            except Exception:
-                break
-            time.sleep(0.45)
-            try:
-                self.snapshot(canonical)
-            except Exception:
-                break
-            cached_after = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            row_key_after = sorted(
-                nid for nid, pair in cached_after.items()
-                if isinstance(pair, (list, tuple)) and len(pair) == 2
-                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem"}
-            )
-            if row_key_after == row_key_before:
-                # The list did not move: this is the bottom, so the remaining names are not here.
-                break
-        ctrl_release()
+                    break
+                time.sleep(0.45)
+                try:
+                    self.snapshot(canonical)
+                except Exception:
+                    break
+        finally:
+            ctrl_release()
         missing = pending
         return {"method": "ctrl+click by name", "selected": selected, "missing": missing, "structure_mutating": False}
+
+    def _explorer_cached_rows(self, canonical: str) -> tuple[list[tuple[str, dict[str, Any]]], Any]:
+        cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+        rows = [(nid, pair[1]) for nid, pair in cached.items()
+                if isinstance(pair, (list, tuple)) and len(pair) == 2 and isinstance(pair[1], dict)
+                and str(pair[1].get("control_type", "")).casefold() in {"listitem", "dataitem"}]
+        return rows, cached
 
     def _scroll_list_to_top(self, window: Any, canonical: str) -> None:
         """Normalize a virtualized Explorer listing to its first page.
@@ -6148,17 +6308,13 @@ class UIAutomationAdapter(DesktopAdapter):
         begun mid-list never sees rows above the current viewport. Scrolling up until the row
         set stops changing costs at most a few hundred milliseconds per extra page."""
         for _ in range(8):
-            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            rows_before = sorted(
-                nid for nid, pair in cached.items()
-                if isinstance(pair, (list, tuple)) and len(pair) == 2
-                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem"}
-            )
+            rows, cached = self._explorer_cached_rows(canonical)
+            rows_before = row_signature(rows)
             try:
                 anchor = None
-                if rows_before:
+                if rows:
                     try:
-                        anchor = locate_uia_control(window, rows_before[0], cached_elements=cached).control
+                        anchor = locate_uia_control(window, rows[0][0], cached_elements=cached).control
                     except Exception:
                         anchor = None
                 _perform_uia_scroll(window, anchor, {"op": "scroll", "direction": "up", "pages": 2})
@@ -6169,46 +6325,32 @@ class UIAutomationAdapter(DesktopAdapter):
                 self.snapshot(canonical)
             except Exception:
                 break
-            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            rows_after = sorted(
-                nid for nid, pair in cached.items()
-                if isinstance(pair, (list, tuple)) and len(pair) == 2
-                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem"}
-            )
+            rows, _ = self._explorer_cached_rows(canonical)
+            rows_after = row_signature(rows)
             if rows_after == rows_before:
                 break
 
     def _find_row_with_paging(self, window: Any, canonical: str, query: str) -> tuple[str, Any] | None:
         """Scan Explorer rows for one exact name match, paging down for virtualized rows."""
-        def norm(text: Any) -> str:
-            return " ".join(str(text or "").casefold().split())
-
-        q = norm(query)
-        qstem = norm(query.rsplit(".", 1)[0]) if "." in query else ""
-
-        def scan() -> tuple[list[tuple[str, dict[str, Any]]], Any]:
-            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            found: list[tuple[str, dict[str, Any]]] = []
-            for node_id, pair in cached.items():
-                try:
-                    _, node = pair
-                except Exception:
-                    continue
-                if str(node.get("control_type", "")).casefold() in {"listitem", "dataitem"}:
-                    found.append((node_id, node))
-            return found, cached
-
+        self.snapshot(canonical)
+        rows, cached = self._explorer_cached_rows(canonical)
+        index = RowIndex([node for _, node in rows]).match(query)
+        if index is not None:
+            return rows[index][0], cached
         self._scroll_list_to_top(window, canonical)
+        previous_signature = None
         for page_num in range(9):
-            rows, cached = scan()
-            for node_id, node in rows:
-                for key in ("name", "semantic_name", "visible_text"):
-                    candidate = norm(node.get(key))
-                    if candidate and (candidate == q or (qstem and candidate == qstem)):
-                        return node_id, cached
-            if page_num == 8:
+            rows, cached = self._explorer_cached_rows(canonical)
+            viewport = RowIndex([node for _, node in rows])
+            index = viewport.match(query)
+            if index is None:
+                index = viewport.match(query, NameInventory([item[1] for item in explorer_shell_items(window)]))
+            if index is not None:
+                return rows[index][0], cached
+            signature = row_signature(rows)
+            if page_num == 8 or signature == previous_signature:
                 break
-            before_keys = sorted(nid for nid, _ in rows)
+            previous_signature = signature
             try:
                 anchor = None
                 if rows:
@@ -6224,9 +6366,6 @@ class UIAutomationAdapter(DesktopAdapter):
                 self.snapshot(canonical)
             except Exception:
                 break
-            rows_after, _ = scan()
-            if sorted(nid for nid, _ in rows_after) == before_keys:
-                break
         return None
 
     def _transfer_files_to_folder(self, window: Any, canonical: str, names: list[str], destination: str, move: bool) -> dict[str, Any]:
@@ -6235,88 +6374,119 @@ class UIAutomationAdapter(DesktopAdapter):
         Replaces the 30-50 call select-cut-navigate-paste-verify dance that dominates Explorer
         multi-file task cost. Anything not verifiable is reported in the receipt rather than
         silently dropped: files absent from the source folder abort before the clipboard is
-        touched; paste verification reads the destination listing after pasting."""
-        def norm(text: Any) -> str:
-            return " ".join(str(text or "").casefold().split())
-
+        touched. Verification requires an absent-to-present destination path transition,
+        plus source disappearance for moves, using bounded fresh local filesystem reads."""
+        if any(not name or ntpath.basename(name) != name or ":" in name or name.endswith((".", " "))
+               for name in [*names, destination]):
+            raise AdapterError("invalid_argument", "Explorer transfers require file and subfolder names")
         sel = self._select_files_by_name(window, canonical, names)
         if sel["missing"]:
             raise AdapterError(
                 "action_failed",
-                "these files are not in the current folder view: " + ", ".join(sel["missing"]),
+                "could not uniquely locate these files in the current folder view: " + ", ".join(sel["missing"]),
             )
         if not sel["selected"]:
             raise AdapterError("action_failed", "none of the named files could be selected")
         handle = _window_handle(window)
-        if handle is None or foreground_window_handle() != handle:
-            try:
-                activate_uia_window(window)
-            except Exception:
-                pass
-        _send_key_sequence(window, "^x" if move else "^c")
+
+        def send(keys: str) -> None:
+            if handle is None or foreground_window_handle() != handle:
+                raise AdapterError("unavailable", "Explorer lost foreground focus; keyboard input was refused")
+            _send_key_sequence(window, keys)
+
+        source = _explorer_transfer_view(handle, selection=True) if handle is not None else None
+        if not source or sorted(map(normalize, source[1])) != sorted(
+            normalize(ntpath.join(source[0], name)) for name in names
+        ):
+            raise AdapterError("action_failed", "Explorer did not confirm the exact selected files before copy or cut")
+        target = ntpath.join(source[0], destination)
+        target_path = normalize(target)
+        source_paths = [ntpath.join(source[0], name) for name in names]
+        destination_paths = [ntpath.join(target, name) for name in names]
+        evidence_paths = source_paths + destination_paths
+        baseline = _explorer_transfer_presence(evidence_paths)
+        if baseline is None:
+            raise AdapterError("action_failed", "local transfer arrival evidence is unavailable; clipboard input was refused")
+        if any(baseline[normalize(path)] for path in destination_paths):
+            raise AdapterError("action_failed", "destination already contains a requested name; clipboard input was refused")
+        if not all(baseline[normalize(path)] for path in source_paths):
+            raise AdapterError("stale_ref", "source files disappeared before copy or cut")
+        if not os.path.isdir(target):
+            raise AdapterError("invalid_argument", "the Explorer destination must be an existing subfolder")
+        send("^x" if move else "^c")
         time.sleep(0.3)
         found = self._find_row_with_paging(window, canonical, destination)
         if found is None:
             raise AdapterError(
                 "action_failed",
-                f"the destination folder '{destination}' is not in the current folder view; the files are cut to the clipboard but not moved",
+                f"could not uniquely locate destination folder '{destination}' after clipboard preparation; paste was not attempted",
             )
         node_id, cached = found
-        located = locate_uia_control(window, node_id, cached_elements=cached)
+        located = _live_explorer_row(window, node_id, cached, destination)
+        if normalize(located.node.get("shell_path")) != target_path or not os.path.isdir(target):
+            raise AdapterError("stale_ref", "Explorer destination no longer belongs to the source folder")
         clicked = _input_click_control(located.control, window)
         if clicked is None:
             raise AdapterError("action_failed", "could not click the destination folder row")
-        time.sleep(0.25)
-        _send_key_sequence(window, "{ENTER}")
-        # Navigation into the folder repopulates the listing; wait for the row set to change.
-        deadline = time.monotonic() + 4.0
-        while time.monotonic() < deadline:
-            time.sleep(0.4)
-            try:
-                page = self.snapshot(canonical)
-            except Exception:
-                continue
-            titles = page.title or ""
-            if norm(destination) in norm(titles):
+        # A click can miss, retain the old selection, or open the folder
+        # itself in single-click mode. Only press Enter on the exact folder.
+        for attempt in range(2):
+            view = _explorer_transfer_view(handle, selection=True)
+            if not view or not os.path.isdir(target):
+                raise AdapterError("stale_ref", "Explorer destination folder could not be confirmed after click")
+            if normalize(view[0]) == target_path:
                 break
-        else:
-            raise AdapterError("action_failed", f"the window did not navigate into '{destination}'")
-        time.sleep(0.3)
-        _send_key_sequence(window, "^v")
-        # Paste of small files is fast but not synchronous; poll the destination listing for the
-        # names so the receipt reports verification rather than hope.
+            if normalize(view[0]) != normalize(source[0]):
+                raise AdapterError("stale_ref", "Explorer changed folders after the destination click")
+            if len(view[1]) == 1 and normalize(view[1][0]) == target_path:
+                send("{ENTER}")
+                break
+            if attempt:
+                raise AdapterError("action_failed", "Explorer did not confirm the destination selection; Enter was refused")
+            time.sleep(0.25)
+        # A parent title containing the destination name does not prove navigation.
+        # Poll the bound folder instead of walking the entire UIA tree on each try.
+        def at_destination() -> bool:
+            view = _explorer_transfer_view(handle)
+            return view is not None and normalize(view[0]) == target_path
+
+        deadline = time.monotonic() + 4.0
+        for attempt in range(41):
+            if at_destination():
+                break
+            if attempt == 40 or time.monotonic() >= deadline:
+                raise AdapterError("action_failed", "could not confirm the destination folder; paste was refused")
+            time.sleep(0.1)
+        # Recheck absence immediately before paste as well as before clipboard preparation.
+        before_paste = _explorer_transfer_presence(evidence_paths)
+        if (before_paste is None or not all(before_paste[normalize(path)] for path in source_paths)
+                or any(before_paste[normalize(path)] for path in destination_paths) or not at_destination()):
+            raise AdapterError("action_failed", "destination arrival baseline changed; paste was refused")
+        send("^v")
+        # Check immediately: small local transfers often finish before the first read.
+        # Neither cached rows nor a pre-existing name proves a new arrival.
         verified: list[str] = []
         deadline = time.monotonic() + 6.0
-        while time.monotonic() < deadline:
-            time.sleep(0.5)
-            try:
-                self.snapshot(canonical)
-            except Exception:
-                continue
-            present: set[str] = set()
-            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            for pair in cached.values():
-                try:
-                    _, node = pair
-                except Exception:
-                    continue
-                if str(node.get("control_type", "")).casefold() not in {"listitem", "dataitem"}:
-                    continue
-                for key in ("name", "semantic_name", "visible_text"):
-                    candidate = norm(node.get(key))
-                    if candidate:
-                        present.add(candidate)
-            def present_in_listing(name: str) -> bool:
-                n = norm(name)
-                stem = n.rsplit(".", 1)[0] if "." in n else ""
-                return n in present or (stem and stem in present)
-            verified = [name for name in names if present_in_listing(name)]
-            if len(verified) == len(names):
+        for attempt in range(13):
+            if not at_destination():
+                verified = []
                 break
+            evidence = _explorer_transfer_presence(evidence_paths)
+            if evidence is None:
+                verified = []
+                break
+            if not at_destination():
+                verified = []
+                break
+            verified = [name for name, old, new in zip(names, source_paths, destination_paths)
+                        if evidence[normalize(new)] and (not move or not evidence[normalize(old)])]
+            if len(verified) == len(names) or attempt == 12 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
         unverified = [name for name in names if name not in verified]
         out = {
             "method": "select, " + ("cut" if move else "copy") + ", navigate, paste",
-            "transferred": sel["selected"],
+            "transferred": verified,
             "destination": destination,
             "verified": verified,
             "structure_mutating": True,

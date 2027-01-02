@@ -169,18 +169,20 @@ public struct Dump: Codable {
     public var origin: [Double]
     public var elements: [DumpElement]
     public var collections: [DumpCollection]
+    public var partialTree: Bool?
 
     enum CodingKeys: String, CodingKey {
         case viewport, title, app, document, origin, elements, collections
         case documentEdited = "document_edited"
         case docSize = "doc_size"
+        case partialTree = "_grounder_partial_tree"
     }
 
     public init(viewport: [Int], docSize: [Int], title: String, app: String, document: String? = nil,
                 documentEdited: Bool? = nil, origin: [Double],
-                elements: [DumpElement], collections: [DumpCollection] = []) {
+                elements: [DumpElement], collections: [DumpCollection] = [], partialTree: Bool? = nil) {
         self.viewport = viewport; self.docSize = docSize; self.title = title; self.app = app
         self.document = document; self.documentEdited = documentEdited; self.origin = origin
-        self.elements = elements; self.collections = collections
+        self.elements = elements; self.collections = collections; self.partialTree = partialTree
     }
 }

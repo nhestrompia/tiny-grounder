@@ -26,6 +26,8 @@ from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, nest_bare_answer_example, lenient_answer_value, normalise_done, validate_answer_schema
 from grounder_tool.server.snapshot import _uia_grid_context, collection_row_previews, compact_post_state, desktop_post_state
+from grounder_tool.server.desktop_batch_reads import BatchSnapshot, DesktopBatchReadsMixin
+from grounder_tool.server.desktop_label import exact_click_ref, validate_label_click
 from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_ocr
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
@@ -48,6 +50,7 @@ from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
 from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.refs import (
+    AXDisabledTimeout,
     COMPACT_REF_RE,
     REF_RE,
     SurfaceState,
@@ -60,6 +63,7 @@ from grounder_tool.server.refs import (
     ref_for_element,
     commit_page,
     fingerprint_page,
+    identity_candidates,
     stale_recovery,
     validate_ref,
 )
@@ -72,7 +76,7 @@ from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
 from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image, validate_mcp_max_side
-from grounder_tool.server.waitops import normalise_predicate, wait_match
+from grounder_tool.server.waitops import normalise_predicate, run_batch_wait, wait_match
 from grounder_tool.server.waits import wait_until
 
 
@@ -86,6 +90,7 @@ AX_NAVIGATION_SETTLE_SECONDS = 1.0
 # Bounded wait for a disabled sheet/dialog button (progress sheets) before reporting `disabled`.
 AX_DISABLED_WAIT_SECONDS = 10.0
 AX_DISABLED_POLL_SECONDS = 0.4
+AX_DISABLED_RETRY_EXPIRY_SECONDS = 2.0
 BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select", "select_option"}
 LOGGER = logging.getLogger(__name__)
 ACT_PHASE_TIMING: ContextVar[dict[str, float] | None] = ContextVar("tiny_grounder_act_phase_timing", default=None)
@@ -118,7 +123,9 @@ def expand_wait_step(raw: Any) -> Any:
     rest = {key: item for key, item in raw.items() if key != "wait"}
     cap_ms = int(WAIT_STEP_MAX_SECONDS * 1000)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return {**rest, "op": "wait", "ms": int(round(min(max(float(value), 0.0), WAIT_STEP_MAX_SECONDS) * 1000))}
+        if value < 0 or (isinstance(value, float) and not math.isfinite(value)):
+            return {**rest, "op": "wait", "ms": value}
+        return {**rest, "op": "wait", "ms": round(min(value, WAIT_STEP_MAX_SECONDS) * 1000)}
     if isinstance(value, str) and value.strip():
         text = value.strip()
         try:
@@ -127,10 +134,10 @@ def expand_wait_step(raw: Any) -> Any:
             seconds = None
         if seconds is not None:
             return {**rest, "op": "wait", "ms": int(round(min(seconds, WAIT_STEP_MAX_SECONDS) * 1000))}
-        timeout = rest.get("timeout_ms")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-            timeout = cap_ms
-        return {**rest, "op": "wait", "text": text, "timeout_ms": min(int(timeout), cap_ms)}
+        timeout = rest.get("timeout_ms", cap_ms)
+        if type(timeout) in (int, float) and (isinstance(timeout, int) or math.isfinite(timeout)):
+            timeout = min(timeout, cap_ms)
+        return {**rest, "op": "wait", "text": text, "timeout_ms": timeout}
     return raw
 
 
@@ -154,7 +161,7 @@ def uia_text_marks_unsaved(text: Any) -> bool:
     return "document has been modified" in value or "unsaved changes" in value
 
 
-class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
+class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin, DesktopBatchReadsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
 
     def __init__(
@@ -481,6 +488,30 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         })
         return ServerError(error.code, error.detail, recovery)
 
+    @staticmethod
+    def _is_text_read(action: Any) -> bool:
+        if not isinstance(action, dict):
+            return False
+        op = action.get("op") or action.get("type")
+        return str(op).strip().casefold() == "read_text" or (not op and "read_text" in action)
+
+    def _call_read(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
+        """A failed observation cannot authorize a later unqualified keypress.
+
+        A read can fail after selecting a window. On failure, restore the
+        previous target only if its state survived, including certified migration.
+        """
+        previous = self.states.get(getattr(self, "_last_resolved_surface_id", None))
+        previous_ref = self.states.get(getattr(self, "_last_ref_surface", None))
+        result = self._call(surface, fn, tool=tool, arguments=arguments)
+        if isinstance(result, dict) and "error" in result:
+            def surviving_id(state):
+                return state.id if state is not None and self.states.get(state.id) is state else None
+
+            self._last_resolved_surface_id = surviving_id(previous)
+            self._last_ref_surface = surviving_id(previous_ref)
+        return result
+
     def _call(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
         try:
             return fn()
@@ -714,6 +745,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # Dispatches (including scroll pager steps) increment mutations and force re-extraction.
             return state.page
         extract_started = time.perf_counter()
+        state.ax_disabled_timeout = None
         page = adapter.extract(state.id)
         if isinstance(adapter, DesktopAdapter):
             state.extraction_ms_worst = max(state.extraction_ms_worst, (time.perf_counter() - extract_started) * 1000.0)
@@ -726,6 +758,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             commit_page(state, page)
             state.extracted_at_mutation = state.mutations
             state.extracted_at = time.monotonic()
+            if state.adapter == "ax":
+                state.ax_walk_generation = getattr(adapter, "walk_generation", 0)
             self._detail_navigation.observe_collection(page)
             remember_collection_aliases(state, page)
             navigation_generation = getattr(adapter, "navigation_generation", None)
@@ -888,7 +922,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                                 break
             return self._envelope(state.id, state.revision, "find", data)
 
-        return self._call(surface or "", impl)
+        return self._call_read(surface or "", impl)
 
     # ---- visual reads -----------------------------------------------------------------
 
@@ -912,6 +946,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 else:
                     resolved = self._resolve_surface(surface, read_only=True)
                     ref_text = expand_ref(ref_text, resolved.id)
+                ref_surface, ref_revision, node = parse_ref(ref_text)
             else:
                 ref_surface, ref_revision, node = parse_ref(ref_text)
         else:
@@ -1012,7 +1047,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         arguments = {"surface": surface, "ref": ref, "inline": inline}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(str(surface or ""), impl, tool="screenshot", arguments=arguments)
+        return self._call_read(str(surface or ""), impl, tool="screenshot", arguments=arguments)
 
     def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280, platform: str | None = None):
         """Capture and compress one visual read for MCP ImageContent.
@@ -1090,7 +1125,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         arguments = {"surface": surface, "ref": ref, "max_side": max_side}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(
+        return self._call_read(
             str(surface or ""), impl, tool="screenshot",
             arguments=arguments,
         )
@@ -1116,7 +1151,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         arguments = {"surface": surface, "ref": ref}
         if platform is not None:
             arguments["platform"] = platform
-        return self._call(str(surface or ""), impl, tool="ocr", arguments=arguments)
+        return self._call_read(str(surface or ""), impl, tool="ocr", arguments=arguments)
 
     # ---- actions ----------------------------------------------------------------------
 
@@ -1309,6 +1344,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         spec: dict[str, Any],
         *,
         strict_refs: bool = False,
+        recent_timeout: AXDisabledTimeout | None = None,
     ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
         node = None
         resolution = None
@@ -1339,7 +1375,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
             except ServerError as exc:
                 waited = (
-                    self._ax_wait_until_enabled(state, adapter, spec, strict_refs)
+                    self._ax_wait_until_enabled(state, adapter, spec, strict_refs, recent_timeout)
                     if state.adapter == "ax" and exc.code == "disabled" else None
                 )
                 if waited is not None:
@@ -1387,38 +1423,57 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise exc
         return target_element, resolution, node
 
-    def _ax_wait_until_enabled(self, state: SurfaceState, adapter: SurfaceAdapter, spec: dict[str, Any], strict_refs: bool):
-        """Bounded wait for a disabled button inside a sheet or dialog to become enabled, or None.
-
-        Progress sheets (Disk Utility "Creating image… Done") keep their confirm button disabled until the
-        work finishes; failing at once made agents poll with click/screenshot/find loops. Only an explicit
-        click on a button in the active region (a sheet, dialog or popover) waits; anything else fails at once.
-        """
+    def _ax_wait_until_enabled(
+        self, state: SurfaceState, adapter: SurfaceAdapter, spec: dict[str, Any],
+        strict_refs: bool, recent_timeout: AXDisabledTimeout | None = None,
+    ):
+        """Wait for a disabled dialog button without changing the target during polling."""
         if spec.get("op") != "click" or state.page is None:
             return None
-        try:
-            _surface, _revision, node = parse_ref(str(spec["ref"]), state)
-        except ServerError:
+        ref = expand_ref(str(spec["ref"]), state.id)
+        _, _, node = parse_ref(ref, state)
+        original = state.refs.get(ref) or state.ref_history.get(ref)
+        if original is None or original.role != "button" or not original.active_region:
             return None
-        element = next((item for item in state.page.elements if item.node_id == node), None)
-        if element is None or element.role != "button" or not element.active_region:
-            return None
+
+        def check_target() -> None:
+            matches = identity_candidates(state.page, original)
+            if (len(matches) != 1 or matches[0].node_id != node or not matches[0].active_region
+                    or sum(item.node_id == node for item in state.page.elements) != 1):
+                raise ServerError("stale_ref", "the dialog target changed or is ambiguous",
+                                  {"action": "inspect the current dialog with a fresh snapshot", "dispatched": False})
+
+        check_target()
+        guidance = {"action": "Check the dialog prerequisites, wait explicitly for progress or report the block.",
+                    "dispatched": False}
+        if (recent_timeout is not None and recent_timeout.revision == state.revision
+                and recent_timeout.fingerprint == state.fingerprint and recent_timeout.mutations == state.mutations
+                and time.monotonic() < recent_timeout.expires_at):
+            raise ServerError("disabled", "the target remains disabled after the recent wait", guidance)
+
+        # A progress dialog can legitimately enable Done after several seconds.
+        revision = state.revision
         deadline = time.monotonic() + AX_DISABLED_WAIT_SECONDS
-        while time.monotonic() < deadline:
-            time.sleep(AX_DISABLED_POLL_SECONDS)
+        while (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(remaining, AX_DISABLED_POLL_SECONDS))
             try:
                 commit_page(state, adapter.extract(state.id))
             except AdapterError:
                 return None
+            check_target()
             try:
                 return validate_ref(
-                    state, adapter, str(spec["ref"]),
-                    lambda stale: self._stale_recovery(state, stale), strict=False,
+                    state, adapter, ref, lambda stale: self._stale_recovery(state, stale), strict=strict_refs,
                 )
             except ServerError as exc:
                 if exc.code != "disabled":
-                    return None
-        return None
+                    raise
+        if state.revision == revision:
+            state.ax_disabled_timeout = AXDisabledTimeout(
+                dict(spec), strict_refs, revision, state.fingerprint, state.mutations,
+                time.monotonic() + AX_DISABLED_RETRY_EXPIRY_SECONDS,
+            )
+        raise ServerError("disabled", "the target is still disabled after waiting", guidance)
 
     def _uia_ref_label(self, state: SurfaceState, ref: Any) -> str:
         if not isinstance(ref, str) or not ref:
@@ -1533,7 +1588,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 }
                 detail = "desktop click_at requires a current screenshot coordinate frame"
             else:
-                recovery = {"action": "capture a full-window screenshot and click within that revision"}
+                recovery = {
+                    "action": "capture a full-window screenshot before the next coordinate action",
+                    "next_call": {"tool": "screenshot", "arguments": {"surface": state.id}},
+                }
                 detail = "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates"
             raise ServerError(
                 "invalid_argument",
@@ -1627,9 +1685,34 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         use_cache: bool = True,
         in_batch: bool = False,
     ):
+        routed_state = self.states.get(surface)
         state = self._state(surface)
         adapter = self._adapter(state)
+        # A label is a predicate on the current tree. Resolve once immediately
+        # before dispatch and pass the resulting ref through normal native checks.
+        label_page = None
+        label_ref = None
+        if "exact_label" in action:
+            if (not isinstance(adapter, DesktopAdapter) or state.adapter not in {"ax", "uia"}
+                    or state is not routed_state):
+                raise ServerError("wrong_surface", "exact_label requires a stable desktop window")
+            label_page = self._extract(state, allow_cache=False)
+            if state.id != surface or self.states.get(surface) is not state:
+                raise ServerError("wrong_surface", "the window changed during label lookup")
+            label_ref = exact_click_ref(state, label_page, action["exact_label"])
+            action = {"op": "click", "ref": label_ref}
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
+        # Consume this once, even if the next action or its live extraction fails.
+        recent_timeout = state.ax_disabled_timeout
+        state.ax_disabled_timeout = None
+        if recent_timeout is not None:
+            if recent_timeout.action == spec and recent_timeout.strict_refs == strict_refs:
+                use_cache = False
+            else:
+                recent_timeout = None
+        if (in_batch and spec["op"] == "key" and routed_state is not None
+                and routed_state.adapter == "uia" and state is not routed_state):
+            raise ServerError("wrong_surface", "the keyboard target changed before dispatch")
         self._validate_revision_type(revision)
         # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported. It must also run before any
@@ -1644,7 +1727,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec, in_batch=in_batch)
-        cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs) if use_cache else None
+        cached_node = None
+        if use_cache and label_page is None:
+            cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs)
         refless_fast = (
             use_cache
             and cached_node is None
@@ -1653,7 +1738,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             and not isinstance(spec.get("ref"), str)
             and spec["op"] in {"key", "type", "scroll", "back", "wait", "focus"}
         )
-        if desktop_click_at and state.page is not None:
+        if label_page is not None:
+            before_page = label_page
+        elif desktop_click_at and state.page is not None:
             # Coordinate steps target pixels from the captured frame; a pre-dispatch re-walk buys no
             # targeting correctness and costs seconds on large trees.
             before_page = state.page
@@ -1692,7 +1779,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._validate_committed_revision(revision, state)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
-        spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        spec, node, resolution = self._resolve_action_target(
+            state, adapter, before_page, spec, strict_refs=strict_refs, recent_timeout=recent_timeout,
+        )
+        if label_page is not None and (
+            state.page is not label_page or state.id != surface or self.states.get(surface) is not state
+            or spec.get("ref") != label_ref or spec.get("re_resolved")
+        ):
+            raise ServerError("stale_ref", "the label target changed during validation; inspect the current window")
         if state.adapter == "uia" and spec.get("op") == "click" and node:
             name_box, grid = _uia_grid_context(before_page)
             target = next((element for element in before_page.elements if element.node_id == node), None)
@@ -1846,6 +1940,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 }
                 if state.adapter == "uia":
                     recovery["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
+                elif state.adapter == "ax" and exc.code == "invalid_bounds" and exc.recovery:
+                    for key in ("action", "next_call"):
+                        if key in exc.recovery:
+                            recovery[key] = exc.recovery[key]
                 raise ServerError(
                     exc.code, exc.detail,
                     recovery,
@@ -2124,9 +2222,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["next_call"] = outcome["next_call"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
-        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback", "menu_items", "file_type", "file_type_mismatch", "requested_extension", "file_op"):
+        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "line_count", "window_open", "window_changed", "renamed_ref", "rename_readback", "menu_items", "file_type", "file_type_mismatch", "requested_extension", "file_op"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
+        if spec.get("op") in {"copy_files", "move_files"} and "transferred" in outcome:
+            for key in ("transferred", "unverified", "destination"):
+                if key in outcome:
+                    data[key] = outcome[key]
         if isinstance(outcome.get("focused_editor"), dict):
             readback = data.setdefault("readback", {})
             if isinstance(readback, dict):
@@ -2893,6 +2995,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 max(0.0, elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)),
             )
             return pending
+        # Ref routing bypasses _resolve_surface. When Windows subsequently loses
+        # foreground information, the last dispatched ref must outrank an older
+        # window selection. Never promote a rejected, pending or closed target.
+        if spec.get("ref") and not surface_closed and self.states.get(state.id) is state:
+            self._last_ref_surface = state.id
+            if state.adapter == "uia" and spec["op"] not in {"read_text", "hover"}:
+                self._last_resolved_surface_id = state.id
         if step is not None:
             data = {
                 "status": "settled",
@@ -3063,6 +3172,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return False
         return True
 
+    def _action_ref_surface(self, ref: str) -> str:
+        """Resolve the owner of a surface-qualified ref without selecting its window."""
+        if SHORT_UIA_REF_RE.fullmatch(ref):
+            return self._uia_ref_registry.surface_for_ref(ref)
+        return parse_ref(ref)[0]
+
     def _validate_action_refs_platform(self, action: dict[str, Any], platform: str | None) -> None:
         """Fail before dispatch when a tool-level platform contradicts any ref carried by an action."""
         if platform is None:
@@ -3074,9 +3189,20 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if isinstance(fields, list):
             refs.extend(str(item["ref"]) for item in fields if isinstance(item, dict) and item.get("ref"))
         for ref in refs:
-            surface_id, _revision, _node = parse_ref(ref)
-            state = self._state(surface_id)
+            state = self._state(self._action_ref_surface(ref))
             self._validate_state_platform(state, platform, ref=ref)
+
+    def _route_label_click(
+        self, raw: dict[str, Any], platform: str | None, pinned: str | None = None,
+    ) -> tuple[dict[str, Any], str, int]:
+        validate_label_click(raw)
+        requested = raw.get("surface")
+        if pinned and requested not in (None, "current", "active", pinned):
+            raise ServerError("wrong_surface", "exact_label must target the batch window")
+        state = self._resolve_surface(pinned or requested, platform=platform, remember_selection=False)
+        if state.adapter not in {"ax", "uia"} or (pinned and state.id != pinned):
+            raise ServerError("wrong_surface", "exact_label requires a desktop window")
+        return {"op": "click", "exact_label": raw["exact_label"]}, state.id, state.revision
 
     def _batch_step_route(
         self,
@@ -3091,6 +3217,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         inherit it instead of recomputing active focus, and any step resolving elsewhere is a wrong_surface
         step error before dispatch.
         """
+        if "exact_label" in raw:
+            clean, surface_id, revision = self._route_label_click(raw, platform, pinned_surface)
+            return surface_id, revision, clean
         if action_needs_row_resolution(raw):
             # Resolve row shorthand to concrete backing refs at batch-step time, same as single acts:
             # agents think in rows because find/read_rows teach rows, and rejecting the shorthand
@@ -3197,6 +3326,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 routed["surface"] = explicit_ref_surface
             elif pinned_surface is not None:
                 routed["surface"] = pinned_surface
+        # A plain key following a confirmed UIA pin has no target to resolve.
+        # _prepare_action still refreshes the inventory immediately before each
+        # dispatch. Explicit targets, aliases and refs keep normal routing.
+        pinned = self.states.get(pinned_surface) if pinned_surface else None
+        if (
+            pinned is not None and pinned.adapter == "uia" and getattr(self, "_last_resolved_surface_id", None) == pinned.id
+            and clean.get("op") == "key" and not clean.get("ref")
+            and "surface" not in raw and "revision" not in raw
+        ):
+            self._validate_state_platform(pinned, platform)
+            surface_id, revision = pinned.id, pinned.revision
         if surface_id is None or revision is None:
             _payload, surface_id, revision = self._action_target(routed, platform=platform)
         cross_surface_desktop = (
@@ -3240,9 +3380,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
-        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "dialog_closed", "file_type", "file_type_mismatch", "requested_extension", "opened", "paste_effect", "file_op"):
+        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "line_count", "dialog_closed", "file_type", "file_type_mismatch", "requested_extension", "opened", "paste_effect", "file_op"):
             value = step.get(key)
-            if value:
+            # False, zero and empty text can be the entire result of a Windows read or selection.
+            if value or (uia and value is not None and key in {"text", "selected", "verified", "transferred", "ends_with_newline", "line_count"}):
                 slim[key] = value
         if step.get("surface_closed"):
             slim["surface_closed"] = True
@@ -3251,6 +3392,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if step.get("re_resolved"):
             slim["re_resolved"] = True
         return slim
+
+    def _observe_batch_wait(
+        self, step: dict[str, Any], pinned_surface: str | None, platform: str | None,
+    ) -> SurfaceState:
+        requested = step.get("surface")
+        if pinned_surface is not None:
+            if requested not in (None, "current", "active", pinned_surface):
+                raise ServerError("wrong_surface", "wait must target the batch surface")
+            state = self.states.get(pinned_surface)
+            if state is None:
+                raise ServerError("unknown_surface", "the batch surface is no longer available")
+        else:
+            state = self._resolve_surface(requested, platform=platform, remember_selection=False)
+        state.ax_disabled_timeout = None
+        run_batch_wait(step, state, self._adapter(state))
+        return state
 
     def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
@@ -3263,38 +3420,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 self._validate_action_refs_platform(raw_action, validated_platform)
             self._require_platform_available(validated_platform)
 
-        read_indices = [
-            index for index, item in enumerate(actions)
-            if str(item.get("op") or item.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr"}
-        ]
-        trailing_read: dict[str, Any] | None = None
-        if read_indices and self._batch_read_adapter(actions) == "uia":
-            if len(read_indices) != 1 or read_indices[0] != len(actions) - 1:
-                raise ServerError(
-                    "invalid_argument",
-                    "read steps (snapshot/find/screenshot/ocr) are allowed only as the last step of a batch",
-                    {"dispatched": False},
-                )
-            trailing_read = dict(actions[-1])
+        for step in actions:
+            if "exact_label" in step:
+                validate_label_click(step)
+        trailing_read = self._preflight_batch_read(actions, validated_platform)
+        if trailing_read is not None:
             actions = actions[:-1]
-            read_op = str(trailing_read.get("op") or trailing_read.get("type") or "").casefold()
-            if read_op == "snapshot":
-                if set(trailing_read) - {"op", "type", "budget", "surface"}:
-                    raise ServerError("invalid_argument", "snapshot read step accepts only budget and surface", {"dispatched": False})
-            elif read_op == "find":
-                if set(trailing_read) - {"op", "type", "text", "query", "surface"}:
-                    raise ServerError("invalid_argument", "find read step accepts text/query and surface", {"dispatched": False})
-                query = trailing_read.get("text", trailing_read.get("query"))
-                if not isinstance(query, str) or not query.strip():
-                    raise ServerError("invalid_argument", "find read step requires non-empty text or query", {"dispatched": False})
-            elif read_op == "screenshot":
-                if set(trailing_read) - {"op", "type", "surface", "ref", "max_side"}:
-                    raise ServerError("invalid_argument", "screenshot read step accepts surface, ref and max_side", {"dispatched": False})
-                max_side = trailing_read.get("max_side", 1024)
-                if isinstance(max_side, bool) or not isinstance(max_side, int) or max_side <= 0:
-                    raise ServerError("invalid_argument", "screenshot max_side must be a positive integer", {"dispatched": False})
-            elif set(trailing_read) - {"op", "type", "surface", "ref"}:
-                raise ServerError("invalid_argument", "ocr read step accepts surface and ref", {"dispatched": False})
 
         steps: list[dict[str, Any]] = []
         pinned_surface: str | None = None
@@ -3307,6 +3438,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         diff_complete = True
         deferred_extract = False
         final_extraction_error: dict[str, str] | None = None
+        initial_ax_walk = getattr(self.adapters.get("ax"), "walk_generation", 0)
 
         try:
             sync_out = self._sync_surfaces()
@@ -3348,68 +3480,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     details["row_click"] = True
 
             if opname == "wait":
-                # Batch-inline wait: agents otherwise screenshot-poll while apps settle (save dialogs,
-                # services starting, repaint after theme changes). Not part of the advertised op enum —
-                # the schema stays byte-identical; the desktop act description teaches the shape.
-                wait_error = None
-                matched = None
-                try:
-                    state = self.states.get(pinned_surface) if pinned_surface else None
-                    if state is None:
-                        state = self._resolve_surface(raw.get("surface"))
-                        if pinned_surface is None:
-                            pinned_surface = state.id
-                    adapter = self._adapter(state)
-                    ms = raw.get("ms")
-                    timeout_ms = raw.get("timeout_ms", 3000)
-                    for value, name in ((timeout_ms, "timeout_ms"),):
-                        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 30000:
-                            raise ServerError("invalid_argument", f"wait {name} must be a number 0-30000")
-                    if isinstance(ms, bool) or (ms is not None and not isinstance(ms, (int, float))):
-                        raise ServerError("invalid_argument", "wait ms must be a number")
-                    if ms is not None and not 0 <= ms <= 30000:
-                        raise ServerError("invalid_argument", "wait ms must be a number 0-30000")
-                    text = raw.get("text")
-                    if ms is not None and text in (None, ""):
-                        import time as _t
-                        _t.sleep(min(float(ms), 30000) / 1000.0)
-                        matched = True
-                    elif isinstance(text, str) and text:
-                        gone = bool(raw.get("gone"))
-                        pred = {"type": "text_gone" if gone else "text_present", "text": text}
-                        initial_page = state.page or self._extract(state)
-                        last_page = initial_page
-
-                        def matched_now() -> bool:
-                            nonlocal last_page
-                            last_page = adapter.extract(state.id)
-                            # Match against the extracted page text rather than adapter.body_text:
-                            # the extraction is already paid for inside the poll loop, and page text
-                            # is uniform across adapters that have no body_text fast path.
-                            haystack = " ".join(
-                                " ".join(filter(None, (el.text, el.value or "", el.context)))
-                                for el in last_page.elements
-                            )
-                            needle = str(pred.get("text", ""))
-                            return (needle not in haystack) if pred["type"] == "text_gone" else (needle in haystack)
-
-                        matched = bool(wait_until(matched_now, float(timeout_ms) / 1000.0))
-                        commit_page(state, last_page)
-                    else:
-                        raise ServerError("invalid_argument", 'wait needs ms (plain settle) or text (poll until present; add "gone":true to wait for disappearance)')
-                except ServerError as exc:
-                    wait_error = {"code": exc.code, "detail": exc.detail}
-                if wait_error is not None:
-                    steps.append({"index": index, "revision": 0, "action": "wait", "status": "failed", "error": wait_error})
+                # A wait is a precondition for every remaining step. A failed
+                # observation must not change the routing of future input.
+                observation = self._call_read(
+                    pinned_surface or "", lambda: self._observe_batch_wait(raw, pinned_surface, validated_platform),
+                    tool="act", arguments={"action": raw},
+                )
+                if isinstance(observation, dict):
+                    error = observation["error"]
+                    steps.append({
+                        "index": index, "action": "wait", "status": "failed",
+                        "error": {"code": error["code"], "detail": error["detail"]},
+                        **({"wait_timeout": True} if error["code"] == "timeout" else {}),
+                    })
                     stopped_at = index
                     break
+                state = observation
+                if pinned_surface is None:
+                    pinned_surface = self._last_resolved_surface_id = state.id
                 steps.append({
-                    "index": index,
-                    "revision": self.states.get(pinned_surface).revision if self.states.get(pinned_surface) else 0,
-                    "action": "wait",
-                    "status": "settled",
-                    **({"wait_matched": True} if matched is True else {}),
-                    **({"wait_timeout": True} if matched is False else {}),
+                    "index": index, "revision": state.revision, "action": "wait",
+                    "status": "settled", "wait_matched": True,
                 })
                 continue
 
@@ -3431,8 +3522,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     window_identity=identity if index > 0 else None,
                 )
 
-            out = self._call(pinned_surface or "", run_step, tool="act", arguments={"action": raw})
-            if pinned_surface is None and routing.get("surface"):
+            text_read = self._is_text_read(raw)
+            call = self._call_read if text_read else self._call
+            out = call(pinned_surface or "", run_step, tool="act", arguments={"action": raw})
+            if pinned_surface is None and routing.get("surface") and not (text_read and "error" in out):
                 pinned_surface = str(routing["surface"])
                 initial_page = routing.get("initial_page")
 
@@ -3451,7 +3544,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 break
 
             data = out["data"]
-            if trailing_read is not None and out.get("surface"):
+            # A read may follow the final explicit target, but must never
+            # change where a later input or wait in the batch is routed.
+            if trailing_read is not None and index == len(actions) - 1 and out.get("surface"):
                 pinned_surface = str(out["surface"])
             popup_owner = self._closed_popup_owner(pinned_surface) if pinned_surface else None
             if popup_owner:
@@ -3462,8 +3557,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data.pop("surface_closed", None)
                 pinned_surface = popup_owner
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
-            if data.get("verified") is not None:
-                steps[-1]["verified"] = data["verified"]
             rebound = routing.pop("_surface_rebound", None)
             if rebound is not None:
                 steps[-1]["surface_rebound"] = rebound
@@ -3487,6 +3580,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 deferred_extract = False
                 stopped_at = index
                 break
+            # Explorer reports unresolved paths directly. Finder keeps the same
+            # evidence in file_op. Neither permits dependent input after a paste.
+            file_op = data.get("file_op")
+            if ("transferred" in data and data.get("unverified")) or (
+                isinstance(file_op, dict) and file_op.get("unverified")
+            ):
+                stopped_at = index
+                break
             verification = data.get("verification")
             if isinstance(verification, dict) and (verification.get("ok") is False or verification.get("satisfied") is False):
                 stopped_at = index
@@ -3505,11 +3606,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if deferred_extract and pinned_surface:
             state_for_extract = self.states.get(pinned_surface)
             if state_for_extract is not None:
-                try:
-                    self._extract(state_for_extract)
-                except AdapterError as exc:
+                final = self._call_read(pinned_surface, lambda: self._extract(state_for_extract), tool="act_read")
+                if isinstance(final, dict):
                     diff_complete = False
-                    final_extraction_error = {"code": exc.code, "detail": exc.detail}
+                    final_extraction_error = {key: final["error"][key] for key in ("code", "detail")}
 
         # Non-UIA coordinate tokens die with the batch. UIA retains the pixel frame only; a later
         # click_at must revalidate its captured HWND, process and bounds before using those pixels.
@@ -3520,7 +3620,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if touched_state.adapter != "uia":
                     touched_state.image_frame = None
         state = self.states.get(pinned_surface) if pinned_surface else None
-        last_committed = state.page if state is not None else None
+        # A failed final walk leaves the pre-write page in state. Never
+        # present that stale inventory or its values as a post-write readback.
+        last_committed = state.page if state is not None and final_extraction_error is None else None
+        # Capture before window discovery or receipt construction can refresh the inventory.
+        snapshot = None
+        if trailing_read is not None and trailing_read["op"] == "snapshot" and stopped_at is None:
+            snapshot = BatchSnapshot.capture(state, last_committed, initial_ax_walk, actions, final_extraction_error)
         base_page = first_before if first_before is not None else initial_page
         final_diff = None
         if base_page is not None and last_committed is not None:
@@ -3629,7 +3735,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.
             if isinstance(adapter, DesktopAdapter):
-                data["post_state"] = self._desktop_post_state_deduped(state, last_committed)
+                # Compact AX builds its own changed-control projection below.
+                # Do not mark an undisclosed full inventory as already seen.
+                if state.adapter != "ax" or detail_value != "compact":
+                    data["post_state"] = self._desktop_post_state_deduped(state, last_committed)
             else:
                 form_controls = receipt_form_controls(state, last_committed)
                 if form_controls:
@@ -3678,84 +3787,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if state is not None and state.adapter == "uia":
             typed_action = next((item for item in reversed(actions) if item.get("op") in {"type", "fill"}), None)
             if typed_action is not None:
-                pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed or state.page)
+                pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed)
                 if pending_dialog is not None:
                     data["pending_dialog"] = pending_dialog
             data = compact_uia_act_receipt(data, state.id)
         result_surface = state.id if state is not None else (pinned_surface or "")
         result_revision = state.revision if state is not None else 0
-        if trailing_read is not None:
-            if stopped_at is not None:
-                data["then"] = {"skipped": "batch stopped"}
-            else:
-                read_surface = str(trailing_read.get("surface") or result_surface or "") or None
-                if not trailing_read.get("surface"):
-                    opened_windows = data.get("windows_opened")
-                    if isinstance(opened_windows, list) and opened_windows:
-                        target = next((item for item in opened_windows if isinstance(item, dict) and item.get("active") is True), None)
-                        target = target or next((item for item in reversed(opened_windows) if isinstance(item, dict) and item.get("surface")), None)
-                        if target is not None:
-                            read_surface = str(target.get("surface") or target.get("id") or read_surface)
-                    if not read_surface:
-                        read_surface = self._resolve_surface(None, read_only=True, attach_frontmost=True).id
-                read_op = str(trailing_read.get("op") or trailing_read.get("type") or "").casefold()
-                if read_op == "snapshot":
-                    kwargs: dict[str, Any] = {"surface": read_surface}
-                    if "budget" in trailing_read:
-                        kwargs["budget"] = trailing_read["budget"]
-                    read_envelope = self.snapshot(**kwargs)
-                elif read_op == "find":
-                    read_envelope = self.find(read_surface, str(trailing_read.get("text", trailing_read.get("query"))))
-                elif read_op == "ocr":
-                    read_envelope = self.ocr(read_surface, trailing_read.get("ref"))
-                else:
-                    capture = self.screenshot_image(
-                        read_surface,
-                        trailing_read.get("ref"),
-                        max_side=trailing_read.get("max_side", 1024),
-                    )
-                    if isinstance(capture, tuple) and len(capture) == 3:
-                        screenshot_envelope, image_bytes, mime_type = capture
-                        read_envelope = screenshot_envelope
-                        data["_then_image_payload"] = {"data": image_bytes, "mime_type": mime_type}
-                    else:
-                        read_envelope = capture
-                if read_envelope.get("kind") == "error":
-                    data["then"] = {"kind": read_op, "error": read_envelope.get("error")}
-                else:
-                    data["then"] = {
-                        "kind": read_envelope.get("kind"),
-                        "surface": read_envelope.get("surface"),
-                        "revision": read_envelope.get("revision"),
-                        "data": read_envelope.get("data"),
-                    }
-                    result_surface = str(read_envelope.get("surface") or result_surface)
-                    result_revision = int(read_envelope.get("revision") or result_revision)
-        image_payload = data.pop("_then_image_payload", None)
-        envelope = self._envelope(result_surface, result_revision, "act", data)
-        if isinstance(image_payload, dict):
-            envelope["_then_image_payload"] = image_payload
-        return envelope
+        if trailing_read is None:
+            return self._envelope(result_surface, result_revision, "act", data)
+        if stopped_at is not None:
+            data["then"] = {"skipped": "batch stopped"}
+            return self._envelope(result_surface, result_revision, "act", data)
 
-    def _batch_read_adapter(self, actions: list[dict[str, Any]]) -> str | None:
-        """Resolve a batch's starting adapter without dispatching a step."""
-        if not actions:
-            return None
-        first = actions[0]
-        hint = first.get("surface")
-        ref = first.get("ref")
-        if not isinstance(ref, str):
-            fields = first.get("fields") if isinstance(first.get("fields"), list) else []
-            ref = next((item.get("ref") for item in fields if isinstance(item, dict) and isinstance(item.get("ref"), str)), None)
-        if isinstance(ref, str):
-            try:
-                hint = self._uia_ref_registry.surface_for_ref(ref) if SHORT_UIA_REF_RE.fullmatch(ref) else parse_ref(ref)[0]
-            except Exception:
-                pass
-        try:
-            return self._resolve_surface(str(hint) if hint else None, read_only=True, attach_frontmost=True).adapter
-        except ServerError:
-            return None
+        return self._finish_batch_read(
+            trailing_read, data, result_surface, result_revision, opened, validated_platform, snapshot,
+        )
 
     def windows_opened_since(self, before_ids: set[str], *, parent_surface: str | None = None) -> list[dict[str, Any]]:
         """Titled surfaces present now that were absent when the caller captured `before_ids`."""
@@ -3875,6 +3921,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def wait_for(self, surface: str, predicate: dict[str, Any], timeout_ms: int = 3000) -> dict[str, Any]:
         def impl():
             state = self._state(surface)
+            state.ax_disabled_timeout = None
             pred = normalise_predicate(predicate)
             if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms < 0 or timeout_ms > 120_000:
                 raise ServerError("invalid_argument", "timeout_ms must be an integer between 0 and 120000")
@@ -4018,10 +4065,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             check_payload = None
             pending_dialog_warning = self._pending_dialog_warning(state)
             desktop = state is not None and isinstance(self._adapter(state), DesktopAdapter)
-            if desktop:
-                desktop_issues = self._desktop_uncommitted_issues(state, active)
-                if desktop_issues:
-                    check_payload = {"ok": False, "issues": desktop_issues, "desktop": True}
             web = state is not None and not desktop
             contract_schema = answer_schema if answer_schema is not None else self.session_context.output_schema
             if check:
@@ -4049,6 +4092,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         )
                     if not_found is not None:
                         check_payload = {"ok": False, "issues": [not_found]}
+            # Run this after the optional page extraction. A generic check may add
+            # warnings or blockers, but must never clear a pending desktop edit.
+            if desktop:
+                desktop_issues = self._desktop_uncommitted_issues(state, active)
+                if desktop_issues:
+                    check_payload = check_payload or {}
+                    check_payload.update(
+                        ok=False, desktop=True,
+                        issues=desktop_issues + check_payload.get("issues", []),
+                    )
             revision = state.revision if state is not None else 0
             blocked = bool(check_payload and check_payload.get("ok") is False)
             already_blocked = self._done_check_blocked

@@ -282,6 +282,7 @@ def test_quota_exhausted_detection() -> None:
     # weekly/usage/rate limit error text, regardless of token counters
     for error in (
         "You've hit your weekly limit · resets 2am (Europe/Athens)",
+        "You've hit your 5-hour limit · resets 9:50am (Europe/Athens)",
         "usage limit reached",
         "Rate limit exceeded",
         "out of API credits",
@@ -300,6 +301,56 @@ def test_quota_exhausted_detection() -> None:
     assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 0, "launch_id": ""})
     # a launched attempt that burned tokens but made no calls is a genuine (if broken) attempt
     assert not quota_exhausted({"agent_error": "", "input_tokens": 8000, "tool_calls": 0, "launch_id": "x1"})
+    assert not quota_exhausted({"agent_error": "bridge failed", "tool_calls": 0, "launch_id": "x1"})
+    assert not quota_exhausted({"input_tokens": 0, "output_tokens": 8, "tool_calls": 0, "launch_id": "x1"})
+
+
+def test_windows_matrix_stops_and_resumes_only_refused_launches(tmp_path, monkeypatch) -> None:
+    from contextlib import nullcontext
+    from demo.winapps import bench
+
+    args = ["--out", str(tmp_path), "--vm-key", "fake", "--vm-known-hosts", "fake",
+            "--no-deploy", "--tools", "tiny-grounder", "--tasks", "1", "2"]
+    monkeypatch.setattr(bench, "run_helper", lambda *a, **kw: {"ok": True, "passed": False})
+    monkeypatch.setattr(bench, "start_mcp_server", lambda *a, **kw: {"ready": True, "port": 1234})
+    monkeypatch.setattr(bench, "stop_interactive", lambda *a: None)
+    monkeypatch.setattr(bench, "tcp_tunnel", lambda *a: nullcontext(1234))
+    monkeypatch.setattr(bench, "read_server_log", lambda *a: ({"calls": 0}, []))
+    monkeypatch.setattr(bench, "server_ready_at", lambda *a: None)
+    launches = []
+
+    def agent(*args):
+        launches.append(args[-1])
+        limited = len(launches) <= 3
+        event = {"type": "result", "is_error": limited, "result": "You've hit your 5-hour limit" if limited else "",
+                 "total_cost_usd": 0 if len(launches) <= 2 else 0.001,
+                 "usage": {"input_tokens": 0 if len(launches) <= 2 else 500, "output_tokens": 0,
+                           "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+        return json.dumps(event), "", int(limited), False
+
+    monkeypatch.setattr(bench, "run_agent", agent)
+    assert bench.main(args) == 2
+    assert len(launches) == 1
+    path, = (tmp_path / "logs").glob("*.json")
+    first = json.loads(path.read_text())
+    assert first["valid"] is False and first["invalid_reason"] == "quota_exhausted"
+    # A refused launch can be recognized by explicit usage even without the invalid flag.
+    first.pop("invalid_reason")
+    first["valid"] = True
+    path.write_text(json.dumps(first))
+    assert bench.main(args) == 2
+    assert len(launches) == 2
+    assert bench.main(args) == 2  # A billed interruption stops the matrix but stays scored.
+    interrupted = json.loads(path.read_text())
+    assert interrupted["valid"] and not interrupted["success"] and interrupted["input_tokens"] == 500
+    assert bench.main(args) == 1
+    assert len(launches) == 4
+    assert len(list((tmp_path / "logs").glob("*.json.quota-*"))) == 2
+    rows = [json.loads(line) for line in (tmp_path / "results.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 and all(r["valid"] and not r["success"] for r in rows)
+    assert interrupted in rows
+    assert bench.main(args) == 1
+    assert len(launches) == 4  # Preserve real checker failures on resume.
 
 
 def test_invalid_record_keeps_setup_reason(tmp_path) -> None:
@@ -315,3 +366,17 @@ def test_invalid_record_keeps_setup_reason(tmp_path) -> None:
     record2 = invalid_record(agent, "tiny-grounder", type("T", (), {"id": "t2", "split": "dev", "held_out": False})(), 0,
                              "reset/setup failed: no remote JSON output", tmp_path)
     assert record2["invalid_reason"].startswith("reset/setup failed")
+
+
+def test_authentication_stops_winapps_matrix(tmp_path, monkeypatch):
+    from demo.winapps import bench
+
+    calls = []
+    def execute(*args):
+        calls.append(args)
+        return {"auth_stop": True, "valid": False, "success": False, "invalid_reason": "authentication_failed"}
+    monkeypatch.setattr(bench, "execute", execute)
+    args = ["--out", str(tmp_path), "--vm-key", "fake", "--vm-known-hosts", "fake",
+            "--no-deploy", "--tools", "tiny-grounder", "--tasks", "1", "2"]
+    assert bench.main(args) == 2
+    assert len(calls) == 1

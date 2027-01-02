@@ -25,6 +25,62 @@ FIXTURES = Path(__file__).parent / "fixtures" / "demo"
 CHECK = {"url_contains": "install.html"}
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_direct_web_resume_rejects_unmatched_launch(tmp_path, monkeypatch, recorded):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cli_bench.shutil, "which", lambda name: name)
+    monkeypatch.setattr(cli_bench, "load_tasks", lambda: [SimpleNamespace(id="task")])
+    monkeypatch.setattr(cli_bench, "execute", lambda *a, **kw: pytest.fail("unexpected new launch"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    rid = "claude-test__grounder__task__0"
+    if recorded:
+        (logs / f"{rid}.json").write_text(json.dumps({"launch_id": rid + "__first"}))
+    (logs / f"{rid}__orphan.server.jsonl").touch()
+    with pytest.raises(RuntimeError, match="orphan"):
+        cli_bench.main(["--out", str(tmp_path), "--agents", "claude:test", "--live",
+                        "--arms", "grounder=grounder-mcp", "--model-dir", str(tmp_path)])
+
+
+def test_interrupted_launch_before_mcp_startup_blocks_resume(tmp_path, monkeypatch):
+    from demo.benchmark_attempts import resume_attempt
+
+    log = tmp_path / "run__launch.server.jsonl"
+
+    def interrupt(*args, **kwargs):
+        assert log.read_bytes() == b""
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli_bench.subprocess, "Popen", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cli_bench.run_agent(["fake"], tmp_path, 10, {}, log)
+    assert cli_bench.server_ready_at(log) is None
+    with pytest.raises(RuntimeError, match="run__launch"):
+        resume_attempt(tmp_path / "run.json")
+    with pytest.raises(FileExistsError):
+        cli_bench.run_agent(["fake"], tmp_path, 10, {}, log)
+
+
+def test_jsonl_keeps_unicode_separators_inside_events(tmp_path):
+    value = "one\u2028two\u2029three\u0085four"
+
+    def stream(*events):
+        return "".join(json.dumps(event, ensure_ascii=False) + "\r\n" for event in events)
+
+    path = tmp_path / "server.jsonl"
+    call = {"type": "call", "text": value}
+    summary = {"type": "summary", "answer": value}
+    path.write_bytes(stream({"type": "ready", "wall_time": 1, "note": value}, call, summary).encode())
+    assert cli_bench.server_ready_at(path) == 1
+    assert cli_bench.read_server_log(path) == (summary, [call])
+    assert cli_bench.server_log_has_summary(path)
+    result = {"type": "tool_result", "content": value}
+    user = {"type": "user", "message": {"content": [result]}}
+    assert cli_bench.parse_claude(stream(user))["model_visible_chars"] == len(value)
+    assert cli_bench.parse_codex(stream({"type": "error", "message": value}))["agent_error"] == value
+
+
 @pytest.fixture(scope="module")
 def site() -> str:
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -312,6 +368,52 @@ def test_parse_claude_stream() -> None:
     assert cli_bench.foreign(got["agent_tools"]) == ["Bash"]
     assert got["oversized_results"] == 1 and got["model_visible_chars"] == len("<persisted-output>\nOutput too large") + 2
     assert cli_bench.parse_claude("garbage")["agent_error"]
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"usage": None}, {"usage": {}}, {"usage": {"input_tokens": 0, "output_tokens": 0}},
+    {"usage": {"input_tokens": 0, "output_tokens": None, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}},
+])
+def test_missing_claude_usage_cannot_authorize_replacement(changes, tmp_path):
+    from demo.benchmark_attempts import mark_quota_stop, resume_attempt
+
+    raw = dict(type="result", is_error=True, result="You've hit your 5-hour limit", total_cost_usd=0, **changes)
+    record = dict(cli_bench.parse_claude(json.dumps(raw)), launch_id="attempt", tool_calls=0, valid=True)
+    mark_quota_stop(record)
+    assert record["quota_stop"] and record["valid"] and not record["success"]
+    path = tmp_path / "attempt.json"
+    path.write_text(json.dumps(record))
+    assert resume_attempt(path)["resumed"]
+    assert path.exists()
+
+
+def test_zero_final_claude_usage_does_not_erase_earlier_work():
+    from demo.benchmark_attempts import zero_usage_launch
+
+    usage = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    refusal = json.dumps(dict(type="result", is_error=True, result="rate limit", total_cost_usd=0, usage=usage))
+    assert zero_usage_launch(dict(cli_bench.parse_claude(refusal), launch_id="zero", tool_calls=0))
+    earlier = json.dumps(dict(type="assistant", message={"usage": dict(usage, cache_read_input_tokens=25)}))
+    parsed = cli_bench.parse_claude(earlier + "\n" + refusal)
+    assert not zero_usage_launch(dict(parsed, launch_id="mixed", tool_calls=0))
+    assert parsed["input_tokens"] == 25 and parsed["usage_incomplete"]
+    assert parsed["cost_usd"] is None
+
+
+def test_truncated_claude_rate_limit_preserves_observed_work_once():
+    usage = dict(input_tokens=4, output_tokens=10, cache_read_input_tokens=20, cache_creation_input_tokens=3)
+    assistant = dict(type="assistant", message={"id": "m1", "usage": usage})
+    error = dict(type="assistant", error="rate_limit", is_api_error_message=True, api_error_status=429)
+    events = [assistant, assistant, dict(type="assistant", message={"id": "m2", "usage": usage}), error]
+    parsed = cli_bench.parse_claude("\n".join(map(json.dumps, events)))
+    assert parsed["input_tokens"] == 54 and parsed["output_tokens"] == 20
+    assert parsed["usage_incomplete"] and parsed["cost_usd"] is None
+    assert "rate limit" in parsed["agent_error"] and not parsed["zero_usage_confirmed"]
+    # A complete result after recovery already includes every preceding turn.
+    events.append(dict(type="result", total_cost_usd=0.01, usage={k: 2 * v for k, v in usage.items()}))
+    recovered = cli_bench.parse_claude("\n".join(map(json.dumps, events)))
+    assert recovered["input_tokens"] == 54 and recovered["output_tokens"] == 20
+    assert not recovered["agent_error"] and not recovered.get("usage_incomplete")
 
 
 def test_parse_claude_separates_host_rejected_tool_names() -> None:

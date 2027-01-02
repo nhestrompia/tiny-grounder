@@ -32,6 +32,8 @@ from pathlib import Path
 
 import yaml
 
+from demo.scoreboard import atomic_write_text, validate_expected_attempts, validate_official_score
+
 REPO = Path(__file__).resolve().parent.parent
 WA = REPO / "runs/webarena"
 WAV = WA / "webarena-verified"
@@ -541,39 +543,65 @@ def evaluator_config() -> dict[str, Any]:
 def cmd_score(args: argparse.Namespace) -> None:
     logs = Path(args.out) / "logs"
     cfg = evaluator_config()
-    jobs, rows = [], {}
+    jobs, rows, records = [], {}, []
     for f in sorted(logs.glob("*.json")):
         rec = json.loads(f.read_text())
         tid = str(rec.get("task", rec.get("task_id", "")))
         if not tid.startswith("wa-"):
             continue
+        records.append(rec)
+        launch_id = rec.get("launch_id")
+        if launch_id and (not isinstance(launch_id, str) or Path(launch_id).name != launch_id):
+            raise SystemExit(f"invalid launch id for {f.stem}")
         har = f.with_suffix(".har")
-        net = logs / f"{rec.get('launch_id') or f.stem}.net.jsonl"  # immutable per-launch logs carry a launch id
-        if net.exists() and not har.exists():  # the server's incremental trace -> a HAR for the official evaluator
-            entries = [json.loads(x) for x in net.read_text().splitlines() if x.strip()]
-            har.write_text(json.dumps({"log": {"version": "1.2", "creator": {"name": "tiny-grounder", "version": "1"},
-                                               "pages": [], "entries": entries}}))
+        net = logs / f"{launch_id or f.stem}.net.jsonl"
+        # Only legacy records lack launch-specific traces. A previous HAR at the
+        # reusable run stem cannot prove what happened during this launch.
+        has_har = not launch_id and har.is_file()
+        if net.is_file():
+            entries = [json.loads(x) for x in net.read_text(encoding="utf-8").split("\n") if x.strip()]
+            has_har = bool(entries)
+            if has_har:
+                atomic_write_text(har, json.dumps({"log": {
+                    "version": "1.2", "creator": {"name": "tiny-grounder", "version": "1"},
+                    "pages": [], "entries": entries,
+                }}))
         resp = parse_answer(rec.get("answer", ""))
-        rows[f.stem] = {"run": f.stem, "task": tid, "arm": rec.get("arm"), "agent": rec.get("agent"),
-                        **attempt_score_metadata(rec), "parsed": resp is not None, "har": har.exists()}
-        if resp is not None and har.exists():
+        rows[f.stem] = {"run": f.stem, "launch_id": launch_id, "task": tid, "arm": rec.get("arm"), "agent": rec.get("agent"),
+                        **attempt_score_metadata(rec), "parsed": resp is not None, "har": has_har}
+        if resp is not None and has_har:
             jobs.append({"run": f.stem, "task_id": int(tid[3:]), "response": resp, "har": str(har)})
+    selection = [getattr(args, key, None) for key in ("tasks", "agents", "arms")]
+    if any(value is not None for value in selection):
+        if not all(selection):
+            raise SystemExit("expected coverage requires --tasks, --agents and --arms together")
+        validate_expected_attempts(records, *selection)
+    if not rows:
+        raise SystemExit("no WebArena attempt logs to score")
     out = subprocess.run([str(WA / ".venv/bin/python"), "-I", "-c", SCORER, json.dumps(cfg)],
                          input=json.dumps(jobs), capture_output=True, text=True)
-    for line in out.stdout.splitlines():
-        if line.startswith("{"):
-            r = json.loads(line)
-            rows[r["run"]].update(score=r["score"], status=r["status"])
     if out.returncode:
         print(out.stderr[-2000:], file=sys.stderr)
         raise SystemExit(f"official WebArena evaluator failed with exit {out.returncode}")
-    eval_errors = sorted(run for run, row in rows.items() if str(row.get("status", "")).startswith("eval_error"))
-    if eval_errors:
-        raise SystemExit(f"official WebArena evaluator raised eval_error for: {', '.join(eval_errors[:5])}")
+    expected = {job["run"] for job in jobs}
+    seen = set()
+    for line in out.stdout.split("\n"):
+        if line.lstrip().startswith("{"):
+            r = json.loads(line)
+            run = r.get("run")
+            if run not in expected:
+                raise SystemExit(f"unexpected official WebArena evaluator result: {run}")
+            if run in seen:
+                raise SystemExit(f"duplicate official WebArena evaluator result: {run}")
+            validate_official_score(r)
+            seen.add(run)
+            rows[r["run"]].update(score=r["score"], status=r["status"])
+    if missing := sorted(expected - seen):
+        raise SystemExit(f"missing official WebArena evaluator result(s): {', '.join(missing)}")
     for r in rows.values():
         r.setdefault("score", 0.0)
         r.setdefault("status", "no_parseable_answer" if not r["parsed"] else "no_har")
-    (Path(args.out) / "scores.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows.values()))
+    atomic_write_text(Path(args.out) / "scores.jsonl", "".join(json.dumps(r) + "\n" for r in rows.values()))
     n = len(rows)
     print(f"{n} runs, mean score {sum(r['score'] for r in rows.values()) / max(n, 1):.3f}")
 
@@ -600,6 +628,9 @@ def main(argv: list[str] | None = None) -> None:
     rl.add_argument("--site", required=True, choices=["shopping_admin"])
     s = sub.add_parser("score")
     s.add_argument("out")
+    s.add_argument("--tasks", nargs="+", help="expected selected task ids; requires --agents and --arms")
+    s.add_argument("--agents", nargs="+", help="expected agent names")
+    s.add_argument("--arms", nargs="+", help="expected recorded arm labels")
     args = p.parse_args(argv)
     {"tasks": cmd_tasks, "login": cmd_login, "reset": cmd_reset, "snapshot-state": cmd_snapshot_state,
      "check-state": cmd_check_state, "restore-light": cmd_restore_light, "score": cmd_score}[args.cmd](args)

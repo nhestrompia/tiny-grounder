@@ -119,6 +119,7 @@ def test_g3_trailing_snapshot_uses_opened_surface(monkeypatch):
         monkeypatch.setattr(core, "snapshot", lambda **kwargs: seen.append(kwargs["surface"]) or {
             "surface": kwargs["surface"], "revision": 1, "kind": "snapshot", "data": {},
         })
+        core.states["uia-new"] = SurfaceState("uia-new", "uia", "desktop.window")
         monkeypatch.setattr(core, "windows_opened_since", lambda *_args, **_kwargs: [
             {"surface": "uia-new", "title": "Save As", "active": True},
         ])

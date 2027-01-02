@@ -114,6 +114,15 @@ MUTATION_TRACKER_INIT_JS = r"""
 })();
 """
 
+# One renderer call binds the before-state and request tracking to the same
+# document. Use the same clock as fetch/XHR instrumentation and quiescence.
+BEFORE_INPUT_JS = """() => {
+  const before = (""" + META_JS + """)();
+  const started = performance.timeOrigin + performance.now();
+  if (window.__grounderMutationState) window.__grounderMutationState.inputStartedAt = started;
+  return [before, started];
+}"""
+
 DOM_QUIESCENCE_JS = r"""
 ({ capMs, quietMs, networkCapMs, inputStartedAt }) => new Promise((resolve) => {
   const state = window.__grounderMutationState || { count: 0, last: 0, requests: new Map() };
@@ -664,6 +673,7 @@ class WebAdapter:
         concurrency: int = 12,
         max_bytes: int = 1_000_000,
         max_rows: int = 500,
+        deadline: float | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch same-origin HTML outside the browser, then parse it with the unchanged inert extractor."""
         page = self._page(surface)
@@ -672,6 +682,11 @@ class WebAdapter:
             self._static_user_agent = self._guard(lambda: page.evaluate("() => navigator.userAgent"))
         from grounder_tool.server.static_http import fetch_html_documents
 
+        # Reserve extraction time and check the deadline before small parse batches.
+        http_deadline = deadline
+        if deadline is not None:
+            remaining = max(0.0, deadline - time.monotonic())
+            http_deadline = deadline - min(1.0, remaining * 0.25)
         fetched = fetch_html_documents(
             urls,
             origin=page.url,
@@ -679,6 +694,7 @@ class WebAdapter:
             concurrency=concurrency,
             max_bytes=max_bytes,
             user_agent=self._static_user_agent,
+            deadline=http_deadline,
         )
         results: list[dict[str, Any] | None] = [None] * len(fetched)
         parse_items: list[dict[str, Any]] = []
@@ -690,12 +706,22 @@ class WebAdapter:
             else:
                 item.pop("html", None)
                 results[index] = item
-        if parse_items:
-            arg = {"items": parse_items, "maxRows": max_rows}
+        batch_size = 2 if deadline is not None else max(1, len(parse_items))
+        for start in range(0, len(parse_items), batch_size):
+            batch_items = parse_items[start:start + batch_size]
+            batch_positions = positions[start:start + batch_size]
+            if deadline is not None and time.monotonic() >= deadline:
+                for index, item in zip(batch_positions, batch_items):
+                    results[index] = {
+                        "url": item["url"], "ok": False, "deadline_exceeded": True,
+                        "error": "static extraction time budget exhausted",
+                    }
+                continue
+            arg = {"items": batch_items, "maxRows": max_rows}
             parsed = self._guard(lambda: page.evaluate(STATIC_PARSE_COLLECTIONS_JS, arg))
-            if len(parsed) != len(positions):
+            if len(parsed) != len(batch_positions):
                 raise AdapterError("browser_error", "static extraction returned an incomplete result set")
-            for index, item in zip(positions, parsed):
+            for index, item in zip(batch_positions, parsed):
                 results[index] = item
         return [item or {"url": urls[index], "ok": False, "error": "static fetch did not complete"} for index, item in enumerate(results)]
 
@@ -812,6 +838,8 @@ class WebAdapter:
         except PlaywrightError as exc:
             raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
         if not probe.get("ok"):
+            if probe.get("reason") == "the backing DOM node is gone":
+                raise AdapterError("stale_ref", probe["reason"])
             raise AdapterError("not_actionable", probe.get("reason") or "the target is not clickable")
         return probe
 
@@ -893,11 +921,11 @@ class WebAdapter:
         for index, item in enumerate(fields):
             node = str(item.get("node_id") or "")
             state = self.resolve(surface, node)
-            handle = self._element_handle(page, node)
-            if state is None or handle is None:
-                raise AdapterError("stale_ref", f"fill field {index} backing node is gone after dispatch began")
-            self._enforce_safety(state, str(item.get("op")))
             op = item.get("op")
+            handle = self._element_handle(page, node) if op != "type" else None
+            if state is None or (op != "type" and handle is None):
+                raise AdapterError("stale_ref", f"fill field {index} backing node is gone after dispatch began")
+            self._enforce_safety(state, str(op))
             if op == "type":
                 if not state.get("is_text"):
                     raise AdapterError("wrong_role", f"fill field {index} ({state.get('text')!r}) is not editable text")
@@ -983,7 +1011,7 @@ class WebAdapter:
         page = self._page(surface)
         self._input_generations[surface] = self._input_generations.get(surface, 0) + 1
         op = action.get("op")
-        before = self.meta(surface)
+        before, input_started = self._guard(lambda: page.evaluate(BEFORE_INPUT_JS))
         field_receipts: list[dict[str, Any]] = []
 
         def perform() -> None:
@@ -1015,9 +1043,12 @@ class WebAdapter:
             state = self.resolve(surface, node_id)
             if state is None:
                 raise AdapterError("stale_ref", "the backing DOM node is gone")
-            handle = self._element_handle(page, node_id)
-            if handle is None:
-                raise AdapterError("stale_ref", "the backing DOM node is gone")
+            # Click, hover and type re-resolve and hit-test the node in _probe_click.
+            # Only operations that use a Playwright ElementHandle need to allocate one.
+            if op not in {"click", "type", "hover", "scroll"}:
+                handle = self._element_handle(page, node_id)
+                if handle is None:
+                    raise AdapterError("stale_ref", "the backing DOM node is gone")
             self._enforce_safety(state, str(op))
             if op == "click":
                 probe = self._probe_click(page, node_id)
@@ -1052,14 +1083,6 @@ class WebAdapter:
             else:
                 raise AdapterError("unsupported", f"unsupported web action {op!r}")
 
-        input_started = time.time() * 1000
-        try:
-            page.evaluate(
-                "(value) => { if (window.__grounderMutationState) window.__grounderMutationState.inputStartedAt = value; }",
-                input_started,
-            )
-        except PlaywrightError:
-            pass
         # "ended" marks a navigation that will never commit, such as a download, a 204 or an aborted request.
         navigation = {"requested": False, "committed": False, "ended": False}
 

@@ -190,6 +190,17 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(unionRects([]), [])
     }
 
+    func testPartialTreeFlagIsOptionalOnTheWire() throws {
+        var dump = Dump(viewport: [1, 1], docSize: [1, 1], title: "", app: "Fixture", origin: [0, 0], elements: [])
+        let original = try JSONEncoder().encode(dump)
+        XCTAssertNil(try JSONDecoder().decode(Dump.self, from: original).partialTree)
+        XCTAssertFalse(String(decoding: original, as: UTF8.self).contains("_grounder_partial_tree"))
+        dump.partialTree = true
+        let data = try JSONEncoder().encode(dump)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["_grounder_partial_tree"] as? Bool, true)
+    }
+
     func testDumpJSONUsesRecordFieldNames() throws {
         let el = DumpElement(id: 1, role: "button", text: "OK", context: "", tag: "AXButton", box: [0, 0, 1, 1],
                              absBox: [1, 2, 3, 4], inViewport: true, enabled: true)

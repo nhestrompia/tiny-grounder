@@ -306,7 +306,7 @@ def test_move_files_selects_by_name_copies_enters_the_folder_and_pastes_as_move(
     out = core.act({"op": "move_files", "names": ["a.txt", "b"], "destination": "Docs"}, detail="compact")
     assert "error" not in out, out
     report = out["data"]["file_op"]
-    assert report["transferred"] == ["a.txt", "b"] and report["destination"] == "Docs"
+    assert report["observed_arrivals"] == ["a.txt", "b"] and report["unverified"] == ["a.txt", "b"] and report["destination"] == "Docs"
     assert world.model["files"]["Docs"] == ["a.txt", "b.md"]
     assert world.model["files"]["Work"] == ["Docs"]
     keys = [a.get("chord") for a, _n in world.actions if a.get("op") == "key"]

@@ -17,6 +17,7 @@ from grounder_tool.relevance import (
     rerank_fusion,
     rerank_relevance,
 )
+from grounder_tool.server.control_ops import is_web_search_input, operation_example
 from grounder_tool.server.destination_match import DiscoveredPath, discover_paths
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
@@ -66,6 +67,8 @@ def _control_call(element: Element, ref: str) -> dict[str, Any]:
     Clicking an already-checked facet toggles it off. `set_checked`/`select` express the desired
     end state instead, so repeating a found control cannot undo a filter that is already active.
     """
+    if is_web_search_input(element):
+        return {"tool": "act", "arguments": {"action": operation_example("type", ref, element)}}
     if element.role == "slider" and element.source == "ax":
         # Clicking a native slider moves it to wherever the pointer lands; adjust sets it exactly.
         return {"tool": "act", "arguments": {"action": {"op": "adjust", "ref": ref, "value": "<number within min..max>"}}}
@@ -84,6 +87,7 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "type": "control",
         "text": element.text,
         "role": element.role,
+        **({"readonly": True} if element.readonly else {}),
         **({"value": element.value} if element.role == "slider" and element.value not in (None, "") else {}),
         # A text area whose content matched carries it in full (up to the extractor's value cap): the label
         # stops at 80 characters, which cut a listed file's items mid-word.

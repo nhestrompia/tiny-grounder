@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .target(name: "AXCore"),
         .executableTarget(name: "axdump", dependencies: ["AXCore"]),
-        .executableTarget(name: "ocrlines"),
+        .executableTarget(name: "ocrlines", dependencies: ["AXCore"]),
         .executableTarget(name: "mouseclick"),
         .testTarget(name: "AXCoreTests", dependencies: ["AXCore"]),
     ]

@@ -19,7 +19,8 @@ from grounder_tool.relevance import (
     rerank_fusion,
     rerank_relevance,
 )
-from grounder_tool.server.control_ops import control_descriptor
+from grounder_tool.server.control_ops import control_descriptor, is_web_search_input
+from grounder_tool.server.desktop_file_panel import windows_file_dialog_field
 from grounder_tool.server.uia_serialization import compact_uia_data
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import row_search_text
@@ -47,17 +48,14 @@ _CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[0-9]+$")
 
 def _uia_grid_context(page: Page) -> tuple[Any | None, Any | None]:
     """Return the spreadsheet name box and its exposed grid control, when present."""
-    if not any(
-        element.role in {"edit", "textbox", "combobox"}
+    name_box = next((
+        element for element in page.elements
+        if element.role in {"edit", "textbox", "combobox"} and element.enabled and not element.readonly
         and (str(element.text or "").strip().casefold() == "name box"
-             or bool(_CELL_ADDRESS.fullmatch(str(element.text or "").strip())))
-        for element in page.elements
-    ):
+             or _CELL_ADDRESS.fullmatch(str(element.text or "").strip()))
+    ), None)
+    if name_box is None:
         return None, None
-    name_box = next((element for element in page.elements
-                     if element.role in {"edit", "textbox", "combobox"}
-                     and (str(element.text or "").strip().casefold() == "name box"
-                          or _CELL_ADDRESS.fullmatch(str(element.text or "").strip()))), None)
     cells = [element for element in page.elements
              if element.role in {"cell", "gridcell", "dataitem"}
              and _CELL_ADDRESS.fullmatch(str(element.text or "").strip())]
@@ -889,12 +887,16 @@ def _row_snippet(row_text: str, best_cell: str) -> str:
     return row_text[:240]
 
 
-def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, ranking_text: str = "", _legacy_budgeting: bool = False) -> dict[str, Any]:
-    """Build relevance-ordered observation data and fit the complete compact envelope into budget."""
+def validate_snapshot_budget(budget: int) -> None:
     if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
         raise ServerError("invalid_argument", "budget must be a positive integer")
     if budget < 80:
         raise ServerError("invalid_argument", "budget must be at least 80 tokens for surface metadata and navigation")
+
+
+def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, ranking_text: str = "", _legacy_budgeting: bool = False) -> dict[str, Any]:
+    """Build relevance-ordered observation data and fit the complete compact envelope into budget."""
+    validate_snapshot_budget(budget)
     # Handles are allocated before scoping so root handles and sample refs remain stable within this revision.
     if view_service is not None:
         view_service.remember_handles(state, page, "")
@@ -906,6 +908,18 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
     elements = list(scoped.elements)
     grid_name_box, grid_control = _uia_grid_context(scoped) if state.adapter == "uia" else (None, None)
+    # A common file dialog's unique editable filename field is its primary input. Navigation
+    # chrome can otherwise consume a small snapshot before ordinary controls are considered.
+    # Explicit searches and rooted observations retain their existing ranking contract.
+    file_dialog = windows_file_dialog_field(scoped) if state.adapter == "uia" and not (root or text) else None
+    file_field = file_dialog[0] if file_dialog else None
+    # Long navigation bars can consume the whole default budget. Give a unique
+    # visible search input the same weight as a collection on an unscoped page.
+    search_input = None
+    if state.adapter == "web" and not (root or text or ranking_text):
+        visible = [e for e in elements if e.in_viewport and e.node_id and is_web_search_input(e)]
+        if len(visible) == 1 and not any(e.active_region or e.focused for e in elements):
+            search_input = visible[0]
     by_id = {element.id: element for element in elements}
     query = RelevanceQuery(text or ranking_text or '')
     row_inputs = [
@@ -1076,7 +1090,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         candidate = _Candidate(
             ((-5, -1, -_attention(element), -int(bool(element.enabled)), _current_signal(element), order, 2)
              if element is grid_name_box else
-             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2)),
+             _priority(score.tier, score.bm25, _attention(element),
+                       2 if element is search_input else int(bool(element.enabled)), _current_signal(element), order, 2)),
             'other_controls',
             payload,
             boosted=element is grid_name_box or bool(oracle and oracle.element(element)),
@@ -1291,6 +1306,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     if getattr(state, "adapter", "") == "uia":
         def uia_budget_order(candidate: _Candidate) -> tuple[Any, ...]:
+            if (
+                file_field is not None
+                and candidate.section == "other_controls"
+                and projections.get(id(candidate)) == node_key(file_field)
+            ):
+                return (-1, 0, candidate.priority)
             if candidate.section == "other_controls":
                 role = str(candidate.value.get("role") or "").casefold() if isinstance(candidate.value, dict) else ""
                 if role in {"combobox", "textbox", "searchbox", "spinbutton", "spinner", "edit"}:

@@ -633,8 +633,13 @@ def _unresolved_column(name: Any, specs: list[dict[str, str]]) -> bool:
 
 
 def _remember_unknown(unknown: list[dict[str, Any]], field: str, name: Any, specs: list[dict[str, str]], **extra: Any) -> None:
-    if _unresolved_column(name, specs) and not any(item["name"] == name for item in unknown):
-        unknown.append({"field": field, "name": str(name), **extra})
+    if _unresolved_column(name, specs):
+        existing = next((item for item in unknown if item["name"] == name), None)
+        if existing is None:
+            unknown.append({"field": field, "name": str(name), **extra})
+        elif extra:
+            # A projection may mention the field before its filter supplies useful recovery context.
+            existing.update(extra)
 
 
 def _resolve_where_columns(normalized: dict[str, Any], specs: list[dict[str, str]], notes: list[dict[str, Any]]) -> None:
@@ -869,6 +874,7 @@ def _validate_collection_columns(page: Page, state: SurfaceState | None, collect
             state,
             collection,
             name=first["name"],
+            unknown_columns=unknown,
             plan=normalized,
             operator=first.get("operator"),
             value=first.get("value"),
