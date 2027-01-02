@@ -20,7 +20,7 @@ import json
 import re
 from typing import Any
 
-from .steps import TLDS, known_domain, said_domain, LANGUAGES, split_location, SETTINGS, Step, app_name, site_override, strip_article, url_q, web_intent, WebIntent
+from .steps import TLDS, known_domain, said_domain, LANGUAGES, split_location, SETTINGS, Step, app_name, default_search_address, explicit_engine, search_address, site_override, strip_article, url_q, web_intent, WebIntent
 
 WEB_INTENTS = ["weather", "convert", "translate", "define", "directions", "place", "music", "video", "news", "chart",
                "price", "wiki", "search", "site"]
@@ -457,13 +457,21 @@ def web_steps(intent: str, query: str, request: str, strict: bool) -> list[Step]
         if site is None or site.domain:
             site = NamedSite(re.sub(r"[.-]", " ", DOMAIN_TLD.sub("", q.casefold().removeprefix("www."))), "", "")
         return site_intent(NamedSite(site.spoken, "", "", site.how)).steps(strict)
-    wi = web_intent(phrase) if phrase and q or intent in ("weather", "news") else None
+    engine = explicit_engine(request) if intent in ("search", "weather", "convert", "price") else ""
+    if intent == "search" and engine:
+        if not q:
+            raise SplitRefused(f"web {intent} with no query")
+        wi = WebIntent("search", search_address(q, engine), q, expect=(q.split()[0],))
+    else:
+        lookup = f"{engine} {phrase}" if engine and phrase else phrase
+        wi = web_intent(lookup) if phrase and q or intent in ("weather", "news") else None
     if wi is None:
         if not q:
             raise SplitRefused(f"web {intent} with no query")
         # v8: a price the templates don't know is searched as a price ("apple" alone finds the fruit)
         sq = f"{q} price" if intent == "price" and "price" not in q.casefold() else q
-        wi = WebIntent("search", f"bing.com/search?q={url_q(sq)}", sq, expect=(q.split()[0],))
+        wi = WebIntent("search", search_address(sq, engine) if engine else default_search_address(sq), sq,
+                       expect=(q.split()[0],))
         if intent == "convert":
             # v8: a conversion the templates don't know is still a conversion: its value is read back
             wi = WebIntent("convert", wi.address, sq, expect=(), answer="amount")

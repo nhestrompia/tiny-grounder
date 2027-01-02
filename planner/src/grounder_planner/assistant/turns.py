@@ -104,7 +104,10 @@ ADDITION_TAIL = re.compile(r"\b(?:too|as\s+well|also)$")
 
 # a request: a command verb first (after cleanup), or a frame that addresses the agent
 COMMAND_VERB = re.compile(
-    r"^(?:open|launch|start|play|pause|resume|search|google|look\s+up|go|head|navigate|visit|browse|turn|set|show|"
+    r"^(?:open|launch|start|play|pause|resume|search|google|look\s+up|look\s+for|"
+    r"(?:bing|duckduckgo)\s+(?!is\b|are\b|was\b|were\b|has\b|have\b|had\b|will\b|would\b|can\b|could\b|should\b|"
+    r"does\b|did\b|do\b)|"
+    r"go|head|navigate|visit|browse|turn|set|show|"
     r"find|close|quit|exit|add|create|make|type|write|read|tell\s+me|switch|change|put|take|move|copy|rename|delete|"
     r"remove|save|mute|unmute|zip|compress|unzip|remind|new|empty|check|translate|define|convert|mark|bookmark|"
     r"duplicate|enable|disable|increase|decrease|raise|lower|bring|pull\s+up|minimize|maximise|maximize|scroll|"

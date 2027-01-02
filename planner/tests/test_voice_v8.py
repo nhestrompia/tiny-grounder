@@ -544,7 +544,7 @@ def test_v8_stock_prices_open_the_quote_page() -> None:
     assert web_intent("how much is one share of nvidia trading for").address == "finance.yahoo.com/quote/NVDA/"
     assert sp.web_steps("price", "apple", "x", False)[0].args["url"] == "finance.yahoo.com/quote/AAPL/"
     assert "coinmarketcap" in sp.web_steps("price", "ethereum", "x", False)[0].args["url"]
-    assert sp.web_steps("price", "bananas", "x", False)[0].args["url"] == "bing.com/search?q=bananas+price"
+    assert sp.web_steps("price", "bananas", "x", False)[0].args["url"] == "bananas price"
 
 
 def test_v8_the_docs_for_x_on_a_reference_site_opens_the_first_result() -> None:
@@ -620,10 +620,10 @@ def test_v8_found_results_skip_chapters_and_channels_for_a_play() -> None:
 
 def test_v8_tips_convert_cooking_and_spelled_counts() -> None:
     from grounder_planner.assistant.steps import spoken_number, web_intent
-    assert web_intent("what's a twenty percent tip on 64 dollars").address == "bing.com/search?q=20%25+of+64"
-    assert web_intent("how much do I tip on a 45 dollar bill at 15 percent").address == "bing.com/search?q=15%25+of+45"
+    assert web_intent("what's a twenty percent tip on 64 dollars").address == "20% of 64"
+    assert web_intent("how much do I tip on a 45 dollar bill at 15 percent").address == "15% of 45"
     assert spoken_number("twenty five") == 25 and spoken_number("seven") == 7 and spoken_number("lots") is None
-    assert web_intent("show me how to cook shakshuka").address == "bing.com/search?q=shakshuka+recipe"
+    assert web_intent("show me how to cook shakshuka").address == "shakshuka recipe"
     assert web_intent("how to make a folder on the desktop") is None or "recipe" not in web_intent("how to make a folder on the desktop").address
     assert not vs.answer_problem("how many hearts does an octopus have", "three", "an octopus has three hearts", "")
     s = make_session()
@@ -702,7 +702,7 @@ def test_v8_a_calculator_amount_and_a_quote_price_pass_the_shape_check() -> None
 def test_v8_how_to_cook_is_a_recipe_whatever_the_model_names() -> None:
     from grounder_planner.assistant import split as sp
     st = sp.to_steps([{"type": "open", "args": {"intent": "wiki", "query": "shakshuka"}}], "show me how to cook shakshuka", "windows")
-    assert st[0].args["url"] == "bing.com/search?q=shakshuka+recipe"
+    assert st[0].args["url"] == "shakshuka recipe"
 
 
 def test_v8_a_question_search_goes_to_the_browser_when_a_bubble_is_in_front(monkeypatch) -> None:
