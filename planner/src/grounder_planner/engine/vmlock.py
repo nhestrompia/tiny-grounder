@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 # the per-VM locks of tools/vm_mcp.py (development only: the product's local target never takes one)
@@ -12,12 +13,29 @@ VM_LOCKS = {"mac-vm": Path("/tmp/tg-macvm.lock"), "win-vm": Path("/tmp/tg-winvm.
 
 
 def _alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        # os.kill(pid, 0) is not a liveness probe on Windows: an unknown pid raises WinError 87 rather than
+        # ProcessLookupError (and an existing one is a termination API, not a query). Ask the process table instead.
+        if pid > 0xFFFFFFFF:
+            return False
+        import psutil
+
+        try:
+            return psutil.pid_exists(pid)
+        except (OverflowError, ValueError):
+            return False
+        except OSError:
+            return True  # exists but not ours to query
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    except OverflowError:
+        return False
     return True
 
 

@@ -1119,6 +1119,25 @@ def test_vm_targets_hold_the_vm_lock_for_one_request(monkeypatch, tmp_path):
     run_engine(fn, runner=relay)
 
 
+def test_vm_lock_holder_treats_dead_and_invalid_pids_as_free(monkeypatch, tmp_path):
+    import subprocess
+
+    from grounder_planner.engine import vmlock
+
+    lock = vm_lock(monkeypatch, tmp_path)
+    lock.mkdir()
+    owner = lock / "owner"
+    owner.write_text(f"this session 2027-01-01 18:29:26 pid={os.getpid()}\n")
+    assert vmlock.vm_lock_holder("win-vm") == "this session"
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    for pid in (dead.pid, 0, 2**40, 2**64):
+        owner.write_text(f"another session 2027-01-01 18:29:26 pid={pid}\n")
+        assert vmlock.vm_lock_holder("win-vm") is None
+    owner.write_text("older writer 2027-01-01 18:29:26\n")
+    assert vmlock.vm_lock_holder("win-vm") == "older writer"
+
+
 def test_a_busy_test_vm_is_said_not_waited_on_silently(monkeypatch, tmp_path):
     from grounder_planner.engine import vmlock
 
