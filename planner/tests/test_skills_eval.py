@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -178,3 +181,53 @@ def test_gave_up_terminal_is_not_gold(tmp_path):
               [ev("skill", skill="report_blocked", ok=True, verified=None), ev("done", ok=True)])])
     items, _, _ = se.build([("h", "mac", runs)], se.Splits(splits_file(tmp_path, {"gave-up": "dev"})))
     assert items == []
+
+
+def test_task_rights_classifies_families_and_research_only():
+    assert se.task_rights("mac", "mac:finder:rename") == "ours"
+    assert se.task_rights("windows", "windows:calculator:add") == "ours"
+    assert se.task_rights("web", "web:fixture:fx-booking-stop") == "ours"
+    assert se.task_rights("web", "web:kubernetes.io:docs") == "train_ok"
+    assert se.task_rights("web", "web:en.wikipedia.org:wiki") == "eval_only"
+    assert se.task_rights("web", "web:webarena:shopping_admin:task") == "train_ok"
+    assert se.task_rights("web", "web:webarena:shopping:task") == "eval_only"
+    assert se.task_rights("web", "wa:gitlab:289") == "eval_only"
+    assert se.task_rights("web", "wa:shopping_admin:123") == "train_ok"
+    assert se.task_rights("web", "pub:mind2web:example.com") == "research_only"
+    assert se.task_rights("windows", "pub:deskforge:notepad") == "train_ok"
+    assert se.task_rights("web", "unknown") == "unclear"
+
+
+def test_missing_rights_rules_fail_closed(monkeypatch):
+    monkeypatch.setattr(se, "_rights_rules", lambda: None)
+    for platform, family in (("mac", "mac:finder:rename"), ("windows", "windows:calculator:add"),
+                             ("web", "web:fixture:fx-booking-stop")):
+        assert se.task_rights(platform, family) == "unclear"
+
+
+def test_task_rights_is_independent_of_cwd(tmp_path):
+    code = (
+        "from grounder_planner import skills_eval as se;"
+        "print(se.task_rights('web', 'web:fixture:fx-booking-stop'));"
+        "print(se.task_rights('web', 'web:en.wikipedia.org:wiki'));"
+        "print(se.task_rights('web', 'wa:gitlab:289'));"
+        "print(se.task_rights('mac', 'mac:finder:rename'));"
+        "print(se.task_rights('web', 'pub:mind2web:example.com'))"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
+                         check=True).stdout
+    assert out.splitlines() == ["ours", "eval_only", "eval_only", "ours", "research_only"]
+
+
+def test_build_excludes_research_only_tasks(tmp_path):
+    runs = tmp_path / "runs"
+    write_trace(runs, "mind2web-task", True, [
+        *step(1, {"skill": "read_value", "args": {"query": "x"}},
+              [ev("skill", skill="read_value", ok=True, verified=None)])])
+    family = "pub:mind2web:example.com"
+    digest = hashlib.sha256(b"web:mind2web-task").hexdigest()[:16]
+    splits = tmp_path / "splits.json"
+    splits.write_text(json.dumps({"families": {family: {"platform": "web", "split": "dev", "task_hashes": [digest]}}}))
+    items, _, stats = se.build([("h", "web", runs)], se.Splits(splits))
+    assert items == [] and stats["research_only_skipped"] == 1

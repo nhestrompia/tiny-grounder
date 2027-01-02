@@ -215,15 +215,44 @@ class Splits:
         return ("unknown", "")
 
 
-def task_rights(platform: str, family_id: str) -> str:
+def _rights_rules() -> tuple[Any, dict[str, str]] | None:
+    """``rights_of`` and ``PUBLIC_DATASET_RIGHTS`` from the repo's ``tools/planner_data_freeze.py``.
+
+    The module lives outside the planner package, so resolve it from the source tree first (never from the cwd);
+    when it cannot be imported, return None and let ``task_rights`` fail closed."""
+    repo = Path(__file__).resolve().parents[3]
+    if (repo / "tools" / "planner_data_freeze.py").is_file() and str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
-        from planner_data_freeze import rights_of  # type: ignore
-    except ImportError:  # the tool is outside the planner package; without it treat our own tasks as ours
-        return "ours" if platform in ("mac", "windows") else "unclear"
+        from tools.planner_data_freeze import PUBLIC_DATASET_RIGHTS, rights_of  # type: ignore
+    except ImportError:
+        return None
+    return rights_of, PUBLIC_DATASET_RIGHTS
+
+
+def task_rights(platform: str, family_id: str) -> str:
+    """Data rights of a task family (``<platform>:<scope>:<stem>``, ``wa:<sites>:<template>`` or a public family
+    ``pub:<source>:<scope>``), using the data-freeze rules. Missing rules return ``unclear``, never ``ours``."""
+    rules = _rights_rules()
+    if rules is None:
+        return "unclear"
+    rights_of, public_dataset_rights = rules
+    plat = {"wa": "web", "win": "windows"}.get(platform, platform)
     parts = family_id.split(":")
-    scope = parts[1] if len(parts) > 2 else ""
-    return rights_of(platform if platform != "wa" else "web", scope)
+    if parts[0] in ("pub", "public"):
+        source = parts[1] if len(parts) > 1 else ""
+        scope = ":".join(parts[2:])
+        rights = public_dataset_rights.get(source, "unclear")
+        if rights == "train_ok" and plat == "web" and rights_of(plat, scope) == "eval_only":
+            return "eval_only"
+        return rights
+    if len(parts) < 3:
+        return "unclear"
+    if parts[0] == "wa":
+        scope = f"webarena:{parts[1]}"
+    else:
+        scope = ":".join(parts[1:-1])  # a scope may hold colons (webarena:shopping_admin)
+    return rights_of(plat, scope)
 
 
 # ---------------------------------------------------------------- build
