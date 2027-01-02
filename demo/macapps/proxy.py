@@ -14,12 +14,14 @@ from contextlib import AsyncExitStack
 import io
 import json
 import os
+import posixpath
 import re
 import signal
 import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -479,6 +481,49 @@ def session_control_escape_args(value: Any, prefix: str = "", *, menu_context: b
     return found
 
 
+def _normal_url_path(raw: str) -> str:
+    decoded = unquote(raw or "/").replace("\\", "/")
+    return "/" + posixpath.normpath("/" + decoded.lstrip("/")).lstrip("/")
+
+
+def _url_allowed(value: str, allowed_urls: tuple[str, ...]) -> bool:
+    """Whether ``value`` is under an allowed URL prefix by scheme, host, port and path boundary.
+
+    String prefixes alone let a fixture URL such as ``http://127.0.0.1:8765/`` admit
+    ``http://127.0.0.1:8765.evil.example/`` or ``http://127.0.0.1:8765@evil.example/``. Compare parsed
+    hosts and effective ports instead, and refuse userinfo and path-traversal escapes.
+    """
+    try:
+        parts = urlsplit(value.strip())
+        if parts.scheme.lower() not in ("http", "https") or parts.username is not None or parts.password is not None:
+            return False
+        host, port = (parts.hostname or "").casefold(), parts.port
+    except ValueError:
+        return False
+    if not host:
+        return False
+    raw_path = parts.path or "/"
+    path = _normal_url_path(raw_path)
+    for allowed in allowed_urls:
+        try:
+            prefix = urlsplit(str(allowed).strip())
+            if prefix.scheme.lower() not in ("http", "https") or prefix.username is not None or prefix.password is not None:
+                continue
+            prefix_host, prefix_port = (prefix.hostname or "").casefold(), prefix.port
+        except ValueError:
+            continue
+        if not prefix_host or parts.scheme.lower() != prefix.scheme.lower() or host != prefix_host or port != prefix_port:
+            continue
+        prefix_raw = prefix.path or "/"
+        prefix_path = _normal_url_path(prefix_raw)
+        if prefix_raw.endswith("/") or prefix_path == "/":
+            if path == prefix_path or path.startswith(prefix_path.rstrip("/") + "/"):
+                return True
+        elif path == prefix_path:
+            return True
+    return False
+
+
 def filesystem_escape_args(value: Any, prefix: str = "", allowed_urls: tuple[str, ...] = ()) -> list[str]:
     """Argument paths that name files or URLs. ``allowed_urls``: URL prefixes a browser task may open (its fixture)."""
     found: list[str] = []
@@ -495,7 +540,7 @@ def filesystem_escape_args(value: Any, prefix: str = "", allowed_urls: tuple[str
         for index, item in enumerate(value):
             found.extend(filesystem_escape_args(item, f"{prefix}[{index}]", allowed_urls))
     elif isinstance(value, str) and value.strip().lower().startswith(("http://", "https://", "file://")):
-        if not any(value.strip().startswith(url) for url in allowed_urls):
+        if not _url_allowed(value, allowed_urls):
             found.append(prefix or "<value>")
     return found
 

@@ -71,3 +71,22 @@ def test_proxy_allows_only_the_fixture_url():
     allowed = ("http://127.0.0.1:8765/",)
     assert filesystem_escape_args({"url": "http://127.0.0.1:8765/billing/"}, allowed_urls=allowed) == []
     assert filesystem_escape_args({"url": "https://example.com/"}, allowed_urls=allowed)
+
+
+def test_proxy_url_allowlist_checks_host_port_and_path_boundary():
+    allowed = ("http://127.0.0.1:8765/billing/",)
+    for ok in ("http://127.0.0.1:8765/billing/", "http://127.0.0.1:8765/billing/orders/7?page=2",
+               "HTTP://127.0.0.1:8765/billing/"):
+        assert filesystem_escape_args({"url": ok}, allowed_urls=allowed) == [], ok
+    for blocked in (
+        "http://127.0.0.1:8765.evil.example/billing/",  # host suffix, not a port
+        "http://127.0.0.1:8765@evil.example/billing/",  # userinfo
+        "http://127.0.0.1:87659/billing/",              # port prefix
+        "http://localhost:8765/billing/",               # another hostname
+        "https://127.0.0.1:8765/billing/",              # scheme downgrade/upgrade
+        "http://127.0.0.1:8765/billing-other/",         # path prefix without a slash boundary
+        "http://127.0.0.1:8765/billing/../admin",       # path traversal
+        "http://127.0.0.1:8765/billing/%2e%2e/admin",   # encoded traversal
+        "http://127.0.0.1:8765.evil.example/",          # root of the attacker host
+    ):
+        assert filesystem_escape_args({"url": blocked}, allowed_urls=allowed), blocked
