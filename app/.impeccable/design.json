@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2027-01-01T00:00:00Z",
+  "title": "Design System: Grounder Voice",
+  "extensions": {
+    "colorMeta": {
+      "island-ink": { "role": "neutral", "displayName": "Camera Housing Black", "canonical": "#000000", "tonalRamp": ["#262626", "#424242", "#5e5e5e", "#7a7a7a", "#999999", "#b8b8b8", "#d6d6d6", "#f2f2f2"] },
+      "island-text": { "role": "neutral", "displayName": "Island White .92", "canonical": "rgba(255, 255, 255, 0.92)" },
+      "island-text-2": { "role": "neutral", "displayName": "Island White .62", "canonical": "rgba(255, 255, 255, 0.62)" },
+      "island-text-3": { "role": "neutral", "displayName": "Island White .42", "canonical": "rgba(255, 255, 255, 0.42)" },
+      "island-fill": { "role": "neutral", "displayName": "Island Fill", "canonical": "rgba(255, 255, 255, 0.12)" },
+      "island-fill-2": { "role": "neutral", "displayName": "Island Fill Hover", "canonical": "rgba(255, 255, 255, 0.2)" },
+      "island-mic": { "role": "primary", "displayName": "Mic Live Orange", "canonical": "#ff9f0a", "tonalRamp": ["#4c2f00", "#855100", "#bd7300", "#f59500", "#ffaf33", "#ffc770", "#ffdfad", "#fff5e5"] },
+      "island-ok": { "role": "primary", "displayName": "Verified Green", "canonical": "#30d158", "tonalRamp": ["#0e3f1a", "#186c2d", "#229a40", "#2dc853", "#58da78", "#8ae5a1", "#bcf0c9", "#eafaee"] },
+      "island-bad": { "role": "primary", "displayName": "Failed Red", "canonical": "#ff453a", "tonalRamp": ["#4c0400", "#850700", "#bd0b00", "#f50e00", "#ff3e33", "#ff7870", "#ffb2ad", "#ffe7e5"] },
+      "sheet-accent": { "role": "neutral", "displayName": "System Blue", "canonical": "#007aff", "tonalRamp": ["#00254c", "#003f85", "#005abd", "#0075f5", "#3395ff", "#70b5ff", "#add4ff", "#e5f2ff"] },
+      "sheet-fill-strong": { "role": "neutral", "displayName": "Deep Blue", "canonical": "#0064d2" },
+      "sheet-ok": { "role": "neutral", "displayName": "Sheet Green", "canonical": "#28a745", "tonalRamp": ["#0f3e19", "#1a6b2c", "#24983f", "#2fc552", "#5ad877", "#8ce3a0", "#bdefc9", "#eafaee"] },
+      "sheet-bad": { "role": "neutral", "displayName": "Sheet Red", "canonical": "#e0382d", "tonalRamp": ["#430d0a", "#741711", "#a42118", "#d52b1f", "#e5574d", "#ed8983", "#f5bcb8", "#fceae9"] },
+      "sheet-warn": { "role": "neutral", "displayName": "Sheet Amber", "canonical": "#c25e00", "tonalRamp": ["#4c2500", "#854000", "#bd5b00", "#f57700", "#ff9633", "#ffb570", "#ffd5ad", "#fff2e5"] }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "First-run step titles only." },
+      "title": { "displayName": "Title", "purpose": "Transcript line and question in the island." },
+      "body": { "displayName": "Body", "purpose": "Sheet rows and leads." },
+      "label": { "displayName": "Label", "purpose": "Island pills, step line, links; sheet segments and status chips." },
+      "caption": { "displayName": "Caption", "purpose": "Row sub-descriptions, footer, inline errors." }
+    },
+    "shadows": [
+      { "name": "hairline-ring", "value": "0 0 0 0.5px var(--line)", "purpose": "Sheet groups, buttons, selects. Never on the island." },
+      { "name": "row-divider", "value": "inset 0 0.5px 0 var(--line)", "purpose": "Between rows in a group." },
+      { "name": "keycap", "value": "0 0 0 0.5px var(--line), 0 1px 0 var(--line)", "purpose": "Shortcut keycaps (hero keycaps use 0 2px 0)." },
+      { "name": "segment-lift", "value": "0 0 0 0.5px var(--line), 0 1px 2px rgba(0, 0, 0, 0.08)", "purpose": "Selected segment." }
+    ],
+    "motion": [
+      { "name": "island-spring", "value": "critically damped, response 0.34 s, interruptible", "purpose": "Island width, height and bottom radius; retargets from current value and velocity." },
+      { "name": "ease-out", "value": "cubic-bezier(0.32, 0.72, 0, 1)", "purpose": "Progress, switch knob, disclosure chevron." },
+      { "name": "wing-fade", "value": "opacity 140ms ease-out, 60ms delay on open", "purpose": "Wing content beside the camera." },
+      { "name": "card-fade", "value": "opacity 180ms ease-out 90ms in, 90ms out", "purpose": "Card body below the band." },
+      { "name": "reduced-motion", "value": "shape jumps to target; island opacity 120ms ease-out", "purpose": "No travel, content cross-fade, no breathing dot." },
+      { "name": "mic-breathe", "value": "opacity to 0.7, 1.6s ease-in-out infinite", "purpose": "Orange dot while the mic is live." }
+    ],
+    "islandGeometry": {
+      "window": "480 x 240 transparent, click-through except over the shape",
+      "notch": { "idle": "notch width x notch height, r 10, no fillets", "listen": "notch + 58 px each side, band = notch height, camera gap kept, r 12, fillets 6", "card": "max(380, notch + 116) wide, band + content, r 20, fillets 6" },
+      "menubar": { "idle": "hidden", "listen": "156 wide, band = max(bar + 6, 28), r band/2 - 2, fillets 6", "card": "380 wide, r 20, fillets 6" },
+      "edge": { "idle": "hidden", "listen": "156 x 30 pill, r 15, no fillets", "card": "380 wide, r 20, no fillets" }
+    }
+  },
+  "components": [
+    {
+      "name": "Island Pill",
+      "kind": "chip",
+      "refersTo": "island-pill",
+      "description": "Answer option inside the black card.",
+      "html": "<div class=\"ds-ink\"><button class=\"ds-pill\">On My Mac</button> <button class=\"ds-pill ds-pill-primary\">Yes</button></div>",
+      "css": ".ds-ink { background: #000; padding: 14px 18px; display: flex; gap: 6px; } .ds-pill { height: 26px; padding: 0 12px; border: 0; border-radius: 13px; background: rgba(255,255,255,0.12); color: rgba(255,255,255,0.92); font: 500 12px/26px var(--font); transition: background 100ms ease-out; } .ds-pill:hover { background: rgba(255,255,255,0.2); } .ds-pill:active { transform: scale(0.97); } .ds-pill:focus-visible { outline: 2px solid rgba(255,255,255,0.62); outline-offset: 2px; } .ds-pill-primary { background: rgba(255,255,255,0.92); color: #000; } .ds-pill-primary:hover { background: #fff; }"
+    },
+    {
+      "name": "Island Card",
+      "kind": "card",
+      "refersTo": "island-card",
+      "description": "The notch dropped into a compact card: transcript, step, 2 px progress.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-band\"><span class=\"ds-dot\"></span></div><div class=\"ds-said\">Make a note that says buy milk</div><div class=\"ds-step\">Typing the note <span>in Notes</span></div><div class=\"ds-prog\"><i></i></div></div>",
+      "css": ".ds-card { width: 380px; background: #000; color: rgba(255,255,255,0.92); border-radius: 0 0 20px 20px; padding: 0 18px 14px; font: 13px/18px var(--font); } .ds-band { height: 32px; display: flex; align-items: center; justify-content: flex-end; } .ds-dot { width: 7px; height: 7px; border-radius: 50%; background: #ff9f0a; } .ds-said { font-weight: 500; letter-spacing: -0.003em; } .ds-step { margin-top: 2px; font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.62); } .ds-step span { color: rgba(255,255,255,0.42); } .ds-prog { height: 2px; margin-top: 10px; border-radius: 1px; background: rgba(255,255,255,0.12); overflow: hidden; } .ds-prog i { display: block; height: 100%; width: 40%; background: rgba(255,255,255,0.62); }"
+    },
+    {
+      "name": "Stop",
+      "kind": "button",
+      "refersTo": "island-stop",
+      "description": "Round stop control on the right wing while a task runs.",
+      "html": "<div class=\"ds-ink2\"><button class=\"ds-stop\" aria-label=\"Stop\"><i></i></button></div>",
+      "css": ".ds-ink2 { background: #000; padding: 8px 18px; display: flex; justify-content: flex-end; } .ds-stop { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 11px; background: rgba(255,255,255,0.12); display: flex; align-items: center; justify-content: center; } .ds-stop i { width: 8px; height: 8px; border-radius: 2px; background: rgba(255,255,255,0.92); } .ds-stop:hover { background: rgba(255,255,255,0.2); } .ds-stop:active { transform: scale(0.92); } .ds-stop:focus-visible { outline: 2px solid rgba(255,255,255,0.62); outline-offset: 2px; }"
+    },
+    {
+      "name": "Sheet Button",
+      "kind": "button",
+      "refersTo": "sheet-button",
+      "description": "Native-looking secondary button in Settings and First-run.",
+      "html": "<button class=\"ds-btn\">Open Settings</button>",
+      "css": ".ds-btn { height: 24px; padding: 0 11px; border: 0; border-radius: 6px; background: var(--surface-2); box-shadow: 0 0 0 0.5px var(--line); color: var(--text); font: 13px var(--font); } .ds-btn:active { filter: brightness(0.94); } .ds-btn:focus-visible { outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent); outline-offset: 1px; }"
+    },
+    {
+      "name": "Sheet Button Primary",
+      "kind": "button",
+      "refersTo": "sheet-button-primary",
+      "description": "Filled Continue / confirm button.",
+      "html": "<button class=\"ds-btn-primary\">Continue</button>",
+      "css": ".ds-btn-primary { height: 24px; padding: 0 11px; border: 0; border-radius: 6px; background: var(--fill-strong); color: #fff; font: 13px var(--font); } .ds-btn-primary:active { filter: brightness(0.94); } .ds-btn-primary:focus-visible { outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent); outline-offset: 1px; }"
+    },
+    {
+      "name": "Grouped Rows",
+      "kind": "card",
+      "refersTo": "sheet-group",
+      "description": "System-settings style group with a switch row.",
+      "html": "<div class=\"ds-group\"><div class=\"ds-row\"><span>Start at login</span><input type=\"checkbox\" class=\"ds-switch\"></div><div class=\"ds-row\"><span>Spoken replies</span><input type=\"checkbox\" class=\"ds-switch\" checked></div></div>",
+      "css": ".ds-group { background: var(--surface); border-radius: 10px; box-shadow: 0 0 0 0.5px var(--line); font: 13px/18px var(--font); color: var(--text); } .ds-row { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 6px 12px; box-sizing: border-box; } .ds-row + .ds-row { box-shadow: inset 0 0.5px 0 var(--line); } .ds-switch { appearance: none; width: 32px; height: 18px; margin: 0; border-radius: 9px; background: var(--surface-2); box-shadow: inset 0 0 0 0.5px var(--line); position: relative; transition: background-color 150ms ease-out; } .ds-switch::after { content: ''; position: absolute; top: 1px; left: 1px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 0.5px 1.5px rgba(0,0,0,0.3); transition: transform 180ms cubic-bezier(0.32,0.72,0,1); } .ds-switch:checked { background: var(--fill); } .ds-switch:checked::after { transform: translateX(14px); } .ds-switch:focus-visible { outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent); outline-offset: 1px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Notch, Briefly Grown",
+    "overview": "The island is hardware, not a window. On a notched MacBook it is the camera housing itself: pure black, no border, no shadow, no glass, growing sideways when listening and dropping into a compact card when working, then drawing back into the notch. Everything inside it is white system type at three opacities and, at most, one small state dot. It is glanceable and never takes focus.\n\nSettings and First-run are the opposite register: small, quiet sheets that copy the system's own grouped-list settings, follow light and dark, and defer to the island. They use a single system blue and the platform's semantic status colours.\n\nThe concept roll was skipped: the brief pinned the world (the MacBook camera housing), so the direction contract has no FORM block and no seed key. This file records the build as shipped.",
+    "keyCharacteristics": [
+      "One black shape whose geometry (width, height, bottom radius) is the whole animation.",
+      "White type at .92 / .62 / .42; no colour inside the island except the one state dot.",
+      "Shape per screen kind: notch, menu bar (no notch), edge (Windows).",
+      "Critically damped spring, interruptible, no bounce; reduced motion removes travel.",
+      "Sheets look native: system font, hairline rings instead of borders, grouped rows."
+    ],
+    "rules": [
+      { "name": "The One Dot Rule", "body": "Inside the island, colour appears only as the single 7 px state dot, with the Mac's own meanings: orange = mic live, green = verified, red = failed. Waveform, progress and buttons stay white.", "section": "colors" },
+      { "name": "The Always Black Rule", "body": "The island is #000 in light and dark appearance; it never follows the theme.", "section": "colors" },
+      { "name": "The System Voice Rule", "body": "Only the system stack; hierarchy comes from weight and white opacity, not size jumps.", "section": "typography" },
+      { "name": "The No Shadow On Hardware Rule", "body": "Nothing on or around the island casts a shadow or carries a stroke; it must read as the notch, not a dark-mode window.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do animate the island's width, height and radius on the critically damped spring (response 0.34 s), retargeting from the current value and velocity.",
+      "Do under reduced motion jump the shape to its target and cross-fade content (120 ms island, 90 to 180 ms body); no travel, no breathing dot.",
+      "Do keep the camera gap empty in every notch mode; content lives in the wings and below the band.",
+      "Do keep the sheets native: system font, grouped rows, hairline rings, System Blue, light and dark."
+    ],
+    "donts": [
+      "Don't add borders, shadows, gradients or glass to the island, or let it follow the theme.",
+      "Don't put colour in the island beyond the one state dot, or give the dot meanings other than mic live, verified, failed.",
+      "Don't show anything at rest without a notch; the notchless Mac and Windows island is hidden until invoked.",
+      "Don't add top fillets on Windows, or at notch idle."
+    ]
+  }
+}
