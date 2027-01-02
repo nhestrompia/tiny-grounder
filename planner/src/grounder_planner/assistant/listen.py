@@ -124,34 +124,18 @@ class KeyWatch:
 
 
 def duplex_source(args: argparse.Namespace, listener: Any, classifier: Any) -> tuple[Any, Any]:
-    """The mic and speaker for spoken replies you can talk over (speech/duplex.py): the OS's echo canceller when the
-    VPIO helper is built (macOS), else WebRTC AEC3 (the ``aec`` extra), else none (headphones)."""
-    from ..speech.duplex import DeviceDuplex, ReplyController, ReplyPlayer, VPIOSource, make_aec
+    """The mic and speaker for spoken replies you can talk over (speech/duplex.py ``make_duplex``): the OS's echo
+    canceller first (macOS voice processing, Windows communications capture), else WebRTC AEC3 with the double-talk
+    gate (the ``aec`` extra), else none (headphones)."""
+    from ..speech.duplex import ReplyController, ReplyPlayer, make_duplex
 
     player = ReplyPlayer()
-    mode = args.aec
-    if mode == "auto":  # WebRTC AEC3 is what the loopback tests cover; the VPIO helper is opt-in (--aec os) until
-        # it has been checked on a real mic and speaker
-        try:
-            import livekit.rtc  # noqa: F401
-
-            mode = "webrtc"
-        except ImportError:
-            mode = "os" if VPIOSource.available() else "none"
-    if mode == "webrtc":
-        try:
-            aec = make_aec("webrtc")
-        except ImportError:
-            print("  (no WebRTC AEC: install the planner's aec extra; replies may be heard as speech, use headphones)", flush=True)
-            aec = make_aec("none")
-        source: Any = DeviceDuplex(player, aec)
-    elif mode == "os":
-        source = VPIOSource(player)
-    else:
+    source, mode = make_duplex(player, args.aec, say=lambda msg: print(f"  ({msg})", flush=True))
+    if mode == "none":
         print("  (no echo cancelling: use headphones with --say)", flush=True)
-        source = DeviceDuplex(player, make_aec("none"))
     ReplyController(player, listener)
     classifier.replying = lambda: player.active
+    classifier.spoken = player.recent_text
     print(f"  spoken replies: {type(source).__name__}, echo cancelling {mode}", flush=True)
     return source, player
 

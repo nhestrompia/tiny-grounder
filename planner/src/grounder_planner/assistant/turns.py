@@ -342,6 +342,24 @@ CLASSIFY_SCHEMA = {
 }
 
 
+def is_echo(heard: str, spoken: str) -> bool:
+    """The transcript is our own reply coming back: at least three words, and at least 85% of them appear in the
+    reply in the same order (recognition drops and swaps a word or two). What a user says over a reply doesn't:
+    "open notes" over "I opened Notes" has two words, and different ones."""
+    if not spoken:
+        return False
+    h, r = _norm(heard).split(), _norm(spoken).split()
+    if len(h) < 3:
+        return False
+    prev = [0] * (len(r) + 1)  # longest common subsequence, word level
+    for w in h:
+        cur = [0]
+        for j, v in enumerate(r):
+            cur.append(prev[j] + 1 if w == v else max(prev[j + 1], cur[j]))
+        prev = cur
+    return prev[-1] >= 0.85 * len(h)
+
+
 class TurnClassifier:
     """Rules first; E4B only when the rules can't place an utterance. ``provider``: a LlamaCppProvider (or None:
     rules only, an unplaceable utterance is then ``other``)."""
@@ -351,6 +369,7 @@ class TurnClassifier:
         self.provider = provider
         self.choices = choices  # choices.ChoiceLog: the last ask's options and the last silent pick
         self.replying: Callable[[], bool] = lambda: False  # a spoken reply is playing (speech/duplex.py)
+        self.spoken: Callable[[], str] = lambda: ""  # the reply being spoken or just spoken (ReplyPlayer.recent_text)
         self.platform = platform
         self.slot = slot
         self.clock = clock
@@ -358,6 +377,9 @@ class TurnClassifier:
 
     def classify(self, raw: str, acting: bool, ask_open: bool = False, request: str = "") -> Verdict:
         t0 = self.clock()
+        if is_echo(raw, self.spoken()):
+            # the agent's own voice got past the echo cancelling and the gate: never act on it
+            return Verdict("other", "", reason="echo of our reply", ms=round((self.clock() - t0) * 1000, 1))
         if not acting and not ask_open and self.replying():
             # a reply that asks something ("Did you mean 20 percent?") takes "yes" / "okay" as the answer, below
             t = _norm(raw)

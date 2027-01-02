@@ -423,7 +423,10 @@ class Listener:
         import numpy as np
 
         buf = np.zeros(0, dtype=np.float32)
+        gbuf = np.zeros(0, dtype=np.float32)  # per-sample echo-gate probabilities riding on the audio (NaN: none)
         from collections import deque
+
+        from .echogate import gate_of
 
         pre_n = max(1, int(self.cfg.preroll_s * SAMPLE_RATE / FRAME))
         preroll: deque[Any] = deque(maxlen=pre_n)
@@ -445,13 +448,21 @@ class Listener:
                         u.last_partial = self.sample
                         self._emit("partial", item[1], self.sample / SAMPLE_RATE)
                     continue
-                buf = np.concatenate([buf, item]) if len(buf) else np.asarray(item, dtype=np.float32)
+                item_g = gate_of(item, len(item))
+                item = np.asarray(item, dtype=np.float32)
+                buf = np.concatenate([buf, item]) if len(buf) else item
+                gbuf = np.concatenate([gbuf, item_g]) if len(gbuf) else item_g
                 while len(buf) >= FRAME:
                     frame, buf = buf[:FRAME], buf[FRAME:]
+                    g, gbuf = gbuf[:FRAME], gbuf[FRAME:]
                     t = time.thread_time()
                     p = self.vad.prob(frame)
                     self.cpu["vad_s"] += time.thread_time() - t
                     self.cpu["vad_frames"] += 1
+                    known = g[~np.isnan(g)]
+                    if len(known):  # an echo gate decided this audio while a reply played (speech.echogate)
+                        p = float(known.mean())
+                        self.cpu["gated_frames"] = self.cpu.get("gated_frames", 0) + 1
                     start = self.sample
                     self.sample += FRAME
                     if self.utt is None:
