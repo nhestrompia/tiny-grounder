@@ -30,7 +30,11 @@ test("normalizes ids, clamps numbers, drops empty answers", () => {
     progress: 0,
     detail: undefined,
     guide: undefined,
+    bytes: undefined,
+    total: undefined,
   });
+  const dl = parseEvent('{"type":"setup","item":"model.e4b","status":"downloading","progress":0.24,"bytes":1200000000,"total":5000000000}');
+  assert.ok(dl?.type === "setup" && dl.bytes === 1.2e9 && dl.total === 5e9, "download bytes are kept");
   const done = parseEvent('{"type":"done","summary":"s","verified":"yes","answer":""}');
   assert.deepEqual(done, { type: "done", summary: "s", verified: false, answer: undefined, outcome: undefined });
   const ask = parseEvent('{"type":"ask","id":"a","question":"q","options":["a",3,null]}');

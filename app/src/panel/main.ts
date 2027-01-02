@@ -1,6 +1,6 @@
 import { ownerSource } from "../lib/source.ts";
 import type { Source } from "../lib/source.ts";
-import { isBusy, isListening, islandMode, LEVEL_SAMPLES, phaseLabel } from "../lib/store.ts";
+import { isBusy, isListening, islandMode, LEVEL_SAMPLES, phaseLabel, resultText } from "../lib/store.ts";
 import type { IslandMode, IslandState } from "../lib/store.ts";
 import { DoubleEsc, HotkeyGesture } from "../lib/keys.ts";
 import type { HotkeyMode } from "../lib/keys.ts";
@@ -8,6 +8,8 @@ import { invoke, isTauri, listen } from "../lib/tauri.ts";
 import type { AppSettings } from "../lib/tauri.ts";
 import { esc } from "../lib/html.ts";
 import { Spring } from "../lib/spring.ts";
+import { setupView } from "../lib/setupPhase.ts";
+import type { EngineHealth } from "../lib/setupPhase.ts";
 import { islandLayout, previewGeometry, WINDOW_W } from "../lib/geometry.ts";
 import type { Geometry, Size } from "../lib/geometry.ts";
 
@@ -39,6 +41,8 @@ let lastRect = "";
 let lastBusy = false;
 let dismissedErrorAt = -1;
 let pokedAt = -Infinity;
+/** The app's view of its engine process, read when the shortcut is pressed before the engine is ready. */
+let pokeHealth: EngineHealth | null = null;
 let pokeTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---- shape motion: one critically damped spring per dimension, retargeted from the live value ----
@@ -130,18 +134,22 @@ function bodyHtml(s: IslandState, poked: boolean): string {
   }
   if (s.result) {
     const r = s.result;
-    const text = r.answer || r.summary;
+    const text = resultText(r);
     const undo = r.outcome !== "stopped" && r.outcome !== "blocked" && r.outcome !== "error";
     return `<div class="result"><div class="line said">${esc(text)}</div>${undo ? `<button class="link" data-act="undo">Undo</button>` : ""}</div>`;
   }
   if (poked) {
-    const [line, why] =
-      s.conn === "closed"
-        ? ["The engine isn’t running. Retrying…", ""]
-        : s.conn === "incompatible"
-          ? ["This engine needs a newer app.", "Update Grounder Voice."]
-          : ["Getting ready…", ""];
-    return `<div class="line said">${esc(line)}</div>${why ? `<div class="line sub">${esc(why)}</div>` : ""}`;
+    if (s.conn === "incompatible")
+      return `<div class="line said">This engine needs a newer app.</div><div class="line sub">Update Grounder Voice.</div>`;
+    // Setup not finished (or skipped in First-run): the same line and progress First-run shows.
+    const v = setupView(s, { health: pokeHealth, waitedMs: performance.now() - pokedAt, stalledMs: 0 });
+    if (v.failure)
+      return `<div class="line said">${esc(v.failure.message)}</div>${v.failure.detail ? `<div class="line sub">${esc(v.failure.detail)}</div>` : ""}`;
+    const bar =
+      v.progress != null && !v.ready
+        ? `<div class="progress" aria-hidden="true"><i style="transform:scaleX(${v.progress.toFixed(3)})"></i></div>`
+        : "";
+    return `<div class="line said">Setting up…</div><div class="line step">${esc(v.line)}</div>${bar}`;
   }
   const parts: string[] = [];
   if (s.partial) parts.push(`<div class="line said partial">${esc(s.partial)}</div>`);
@@ -163,7 +171,7 @@ function bodyHtml(s: IslandState, poked: boolean): string {
 
 /** What a screen reader announces: the state word and the one line that matters, no button labels. */
 function liveText(s: IslandState): string {
-  const main = s.error?.message ?? (s.result ? s.result.answer || s.result.summary : s.ask?.question ?? (s.partial || s.turn));
+  const main = s.error?.message ?? (s.result ? resultText(s.result) : s.ask?.question ?? (s.partial || s.turn));
   return [wordFor(s), main].filter(Boolean).join(". ");
 }
 
@@ -191,9 +199,10 @@ function render(state: IslandState): void {
   island.classList.toggle("mic", mic && !s.result && !s.error);
   island.classList.toggle("busy", busy && !s.result && !s.error);
   island.classList.toggle("ok", !!s.result && s.result.verified && s.result.outcome !== "stopped");
-  island.classList.toggle("bad", !!s.error || s.result?.outcome === "error" || s.result?.outcome === "blocked" || (poked && s.conn !== "open" && s.conn !== "mock" && s.phase !== "starting"));
+  const setupFailed = poked && !!setupView(s, { health: pokeHealth, waitedMs: performance.now() - pokedAt, stalledMs: 0 }).failure;
+  island.classList.toggle("bad", !!s.error || s.result?.outcome === "error" || s.result?.outcome === "blocked" || setupFailed);
 
-  const key = JSON.stringify([mode, poked, s.error, s.result, s.partial, s.turn, s.steps, s.ask, s.phase, s.conn, s.connInfo, s.detail, s.engineSettings.target]);
+  const key = JSON.stringify([mode, poked, poked && s.setup, pokeHealth, s.error, s.result, s.partial, s.turn, s.steps, s.ask, s.phase, s.conn, s.connInfo, s.detail, s.engineSettings.target]);
   if (key !== lastBodyKey) {
     lastBodyKey = key;
     body.innerHTML = mode === "card" ? bodyHtml(s, poked) : "";
@@ -287,6 +296,23 @@ function buildPreview(): void {
   }
 }
 
+/** The shortcut was pressed: if the engine isn't ready, the island says why for a few seconds. */
+function poke(): void {
+  pokedAt = performance.now();
+  clearTimeout(pokeTimer);
+  pokeTimer = setTimeout(() => render(src.get()), POKE_MS + 20);
+  render(src.get());
+  const s = src.get();
+  if (s.conn !== "open" && s.conn !== "mock") {
+    void invoke<EngineHealth>("engine_health")
+      .then((h) => {
+        pokeHealth = h ?? null;
+        render(src.get());
+      })
+      .catch(() => {});
+  }
+}
+
 async function main(): Promise<void> {
   try {
     const settings = await invoke<AppSettings>("get_app_settings");
@@ -316,11 +342,8 @@ async function main(): Promise<void> {
   const escs = new DoubleEsc();
   await listen<{ state: "pressed" | "released" }>("hotkey", (p) => {
     if (p.state === "pressed") {
-      pokedAt = performance.now();
-      clearTimeout(pokeTimer);
-      pokeTimer = setTimeout(() => render(src.get()), POKE_MS + 20);
+      poke();
       gesture.pressed();
-      render(src.get());
     } else gesture.released();
   });
   await listen("esc", () => {
@@ -336,10 +359,7 @@ async function main(): Promise<void> {
   await listen("before-quit", () => src.send({ type: "shutdown" }));
   (window as unknown as { __island: Source; __poke: () => void }).__island = src;
   // Browser tests: behave as if the hotkey had just been pressed.
-  (window as unknown as { __poke: () => void }).__poke = () => {
-    pokedAt = performance.now();
-    render(src.get());
-  };
+  (window as unknown as { __poke: () => void }).__poke = poke;
 }
 
 void main();

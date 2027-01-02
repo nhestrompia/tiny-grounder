@@ -16,6 +16,9 @@ export interface SetupItem {
   progress?: number;
   detail?: string;
   guide?: string;
+  /** Download progress in bytes, when the engine reports it. */
+  bytes?: number;
+  total?: number;
 }
 
 export interface IslandState {
@@ -124,7 +127,10 @@ export function reduce(s: IslandState, ev: EngineEvent, now: number): IslandStat
     case "setup":
       return {
         ...s,
-        setup: { ...s.setup, [ev.item]: { item: ev.item, status: ev.status, progress: ev.progress, detail: ev.detail, guide: ev.guide } },
+        setup: {
+          ...s.setup,
+          [ev.item]: { item: ev.item, status: ev.status, progress: ev.progress, detail: ev.detail, guide: ev.guide, bytes: ev.bytes, total: ev.total },
+        },
       };
     case "settings":
       return {
@@ -133,6 +139,13 @@ export function reduce(s: IslandState, ev: EngineEvent, now: number): IslandStat
         engineOptions: ev.options && Object.keys(ev.options).length ? { ...s.engineOptions, ...ev.options } : s.engineOptions,
       };
   }
+}
+
+/** The one line the island shows for a finished request: the concise action summary, never the raw answer. */
+export function resultText(r: NonNullable<IslandState["result"]>): string {
+  const summary = r.summary.trim();
+  if (summary) return summary;
+  return r.verified ? "Verified." : "Unverified.";
 }
 
 /** Drop result/error cards whose time is up. Returns the same object when nothing changes. */

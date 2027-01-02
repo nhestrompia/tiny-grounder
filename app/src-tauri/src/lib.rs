@@ -4,6 +4,7 @@
 mod engine;
 mod notch;
 mod panel;
+mod perms;
 mod settings;
 mod sys;
 
@@ -79,6 +80,161 @@ fn confirm_local_target(app: AppHandle, state: tauri::State<AppState>, confirmed
     Ok(())
 }
 
+/// Last permission read, to notice grants (the engine restarts to pick them up).
+#[derive(Default)]
+struct LastPerms(Mutex<Option<perms::Status>>);
+
+#[tauri::command]
+fn permission_status(app: AppHandle, state: tauri::State<AppState>, last: tauri::State<LastPerms>) -> perms::Status {
+    let requested = state.settings.lock().unwrap().permissions_requested.clone();
+    let next = perms::current(&requested);
+    let mut prev = last.0.lock().unwrap();
+    let granted = perms::newly_granted(prev.as_ref(), &next);
+    *prev = Some(next.clone());
+    if !granted.is_empty() && !state.mock_engine {
+        // The engine has no setup-refresh command: restart it so its checks (and the island) see the grant.
+        let h = app.clone();
+        std::thread::spawn(move || {
+            let st = h.state::<Engine>().restart(Duration::from_millis(1500));
+            eprintln!("engine restarted after granting {granted:?}: {st:?}");
+        });
+    }
+    next
+}
+
+/// Ask for a permission from the app process (the one macOS holds responsible; the engine inherits the grant).
+#[tauri::command]
+fn request_permission(state: tauri::State<AppState>, kind: String) -> Result<(), String> {
+    if !matches!(kind.as_str(), "microphone" | "accessibility" | "screen_recording") {
+        return Err(format!("unknown permission {kind}"));
+    }
+    let asked = {
+        let mut s = state.settings.lock().unwrap();
+        let asked = s.permissions_requested.iter().any(|k| k == &kind);
+        if !asked {
+            let prev = s.permissions_requested.clone();
+            s.permissions_requested.push(kind.clone());
+            if let Err(e) = s.save(&state.settings_path) {
+                s.permissions_requested = prev;
+                return Err(format!("Could not save settings: {e}"));
+            }
+        }
+        asked
+    };
+    if let Some(pane) = perms::request(&kind, asked)? {
+        let url = sys::privacy_url(pane).ok_or("unknown pane")?;
+        sys::open_url(url).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Run the reset command for one kind's TCC service. Kept separate so tests can verify the mapping and the
+/// failure path with a fake runner, never by resetting real permissions on the machine running the tests.
+fn run_reset(
+    run: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+    kind: &str,
+    bundle_id: &str,
+) -> Result<(), String> {
+    let service = perms::reset_service(kind).ok_or("only Accessibility and Screen Recording can be reset")?;
+    run(service, bundle_id)
+}
+
+/// Drop only the permission whose switch was cleared, so the next request prompts again without changing the
+/// other permission's asked/denied state.
+fn forget_requested_permission(requested: &mut Vec<String>, kind: &str) {
+    requested.retain(|k| k != kind);
+}
+
+#[cfg(target_os = "macos")]
+fn tccutil_reset(service: &str, bundle_id: &str) -> Result<(), String> {
+    let out = std::process::Command::new("/usr/bin/tccutil")
+        .args(["reset", service, bundle_id])
+        .output()
+        .map_err(|e| format!("Could not run tccutil: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = if stderr.is_empty() { format!("exit status {}", out.status) } else { stderr };
+        Err(format!("tccutil reset {service}: {detail}"))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tccutil_reset(_service: &str, _bundle_id: &str) -> Result<(), String> {
+    Err("resetting permissions is only supported on macOS".into())
+}
+
+/// Clear a switch that no longer matches this build, then ask again. Unsigned (ad-hoc) builds are keyed by code
+/// hash, so after a rebuild System Settings can show Grounder Voice switched on while macOS still says "not trusted".
+/// Only the requested permission is reset; a failed reset is reported and leaves settings untouched.
+#[tauri::command]
+fn reset_permission(app: AppHandle, state: tauri::State<AppState>, kind: String) -> Result<(), String> {
+    let id = app.config().identifier.clone();
+    run_reset(&mut tccutil_reset, &kind, &id)?;
+    {
+        let mut s = state.settings.lock().unwrap();
+        let prev = s.permissions_requested.clone();
+        forget_requested_permission(&mut s.permissions_requested, &kind);
+        if let Err(e) = s.save(&state.settings_path) {
+            s.permissions_requested = prev;
+            return Err(format!("Could not save settings: {e}"));
+        }
+    }
+    request_permission(state, kind)
+}
+
+/// Quit and start again, so a grant that only applies at launch (Screen Recording) takes effect for the app and
+/// its engine.
+#[tauri::command]
+fn relaunch_app(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = std::env::current_exe().ok().and_then(|p| p.ancestors().nth(3).map(|b| b.to_path_buf())) {
+        if bundle.extension().is_some_and(|e| e == "app") {
+            // Wait for this process to exit (single instance), then open the bundle again.
+            let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; open \"$1\"", std::process::id());
+            let _ = std::process::Command::new("/bin/sh").args(["-c", &script, "sh"]).arg(&bundle).spawn();
+            quit(&app);
+            return;
+        }
+    }
+    let _ = app.emit_to(panel::LABEL, "before-quit", ());
+    std::thread::sleep(Duration::from_millis(400));
+    app.state::<Engine>().stop(Duration::from_millis(1500));
+    app.restart();
+}
+
+#[tauri::command]
+fn engine_health(engine: tauri::State<Engine>) -> engine::EngineHealth {
+    engine.health()
+}
+
+/// First-run's Retry: start the engine again with a fresh crash budget.
+#[tauri::command]
+fn restart_engine(app: AppHandle, state: tauri::State<AppState>) {
+    if state.mock_engine {
+        return;
+    }
+    let h = app.clone();
+    std::thread::spawn(move || {
+        let st = h.state::<Engine>().restart(Duration::from_millis(1500));
+        eprintln!("engine restarted by the user: {st:?}");
+    });
+}
+
+/// Show engine.log in Finder / Explorer.
+#[tauri::command]
+fn reveal_engine_log() -> Result<(), String> {
+    let p = engine::log_dir().ok_or("no log folder")?.join("engine.log");
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg("-R").arg(&p).spawn();
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer.exe").arg(format!("/select,{}", p.display())).spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn engine_endpoint(engine: tauri::State<Engine>) -> Option<Endpoint> {
     engine.endpoint()
@@ -94,6 +250,7 @@ fn set_app_settings(app: AppHandle, state: tauri::State<AppState>, settings: App
     let mut next = settings.sanitized();
     let prev = state.settings.lock().unwrap().clone();
     next.local_confirmed = prev.local_confirmed; // only confirm_local_target changes it
+    next.permissions_requested = prev.permissions_requested.clone(); // only request_permission changes it
     if next.hotkey != prev.hotkey {
         register_hotkey(&app, &state, &next.hotkey).map_err(|e| format!("That shortcut is not available: {e}"))?;
     }
@@ -191,7 +348,7 @@ fn show_window(app: &AppHandle, label: &str) -> tauri::Result<()> {
         return Ok(());
     }
     let (title, url, w, h) = match label {
-        "settings" => ("Grounder Voice Settings", "settings.html", 420.0, 360.0),
+        "settings" => ("Grounder Voice Settings", "settings.html", 420.0, 500.0),
         "setup" => ("Set up Grounder Voice", "setup.html", 440.0, 400.0),
         _ => return Ok(()),
     };
@@ -335,9 +492,17 @@ pub fn run() {
         .manage(Engine::new())
         .manage(HitRects::default())
         .manage(panel::CurrentGeometry::default())
+        .manage(LastPerms::default())
         .invoke_handler(tauri::generate_handler![
             app_boot,
             island_geometry,
+            permission_status,
+            engine_health,
+            restart_engine,
+            reveal_engine_log,
+            request_permission,
+            reset_permission,
+            relaunch_app,
             confirm_local_target,
             engine_endpoint,
             get_app_settings,
@@ -413,4 +578,39 @@ fn tauri_nspanel_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(not(target_os = "macos"))]
 fn tauri_nspanel_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("nspanel-noop").build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_clears_only_the_requested_permission() {
+        let mut requested = vec!["microphone".to_string(), "accessibility".to_string(), "screen_recording".to_string()];
+        forget_requested_permission(&mut requested, "accessibility");
+        assert_eq!(requested, ["microphone", "screen_recording"]);
+        forget_requested_permission(&mut requested, "screen_recording");
+        assert_eq!(requested, ["microphone"]);
+    }
+
+    #[test]
+    fn reset_failure_is_reported_and_never_runs_for_other_services() {
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let mut fail = |service: &str, id: &str| {
+            calls.borrow_mut().push(format!("{service}:{id}"));
+            Err("tccutil reset failed".to_string())
+        };
+        let err = run_reset(&mut fail, "screen_recording", "dev.tinygrounder.voice").unwrap_err();
+        assert_eq!(err, "tccutil reset failed");
+        assert_eq!(calls.borrow().as_slice(), ["ScreenCapture:dev.tinygrounder.voice"], "only the requested service is touched");
+        assert!(run_reset(&mut fail, "microphone", "dev.tinygrounder.voice").is_err());
+        assert_eq!(calls.borrow().len(), 1, "microphone has no reset service");
+
+        let mut ok = |service: &str, id: &str| {
+            calls.borrow_mut().push(format!("{service}:{id}"));
+            Ok(())
+        };
+        run_reset(&mut ok, "accessibility", "dev.tinygrounder.voice").unwrap();
+        assert_eq!(calls.borrow().last().map(String::as_str), Some("Accessibility:dev.tinygrounder.voice"));
+    }
 }

@@ -1273,6 +1273,7 @@ dependencies = [
 name = "grounder-voice-app"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "dirs 6.0.0",
  "libc",
  "serde",

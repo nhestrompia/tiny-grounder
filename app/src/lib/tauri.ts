@@ -31,6 +31,8 @@ export interface AppSettings {
   launch_at_login: boolean;
   first_run_done: boolean;
   developer: boolean;
+  /** Read-only here: only request_permission changes it. */
+  permissions_requested?: string[];
   /** Read-only here: only the confirm_local_target command changes it. */
   local_confirmed?: boolean;
 }
@@ -76,6 +78,22 @@ async function browserInvoke<T>(cmd: string, args?: Record<string, unknown>): Pr
       // ?dev=win-vm previews a developer build (VM target by default, "This computer" needs a confirmation).
       const dev = new URLSearchParams(location.search).get("dev");
       return { mock_engine: true, engine: { kind: "mock" }, dev_target: dev, local_confirmed: false, log_dir: null } as T;
+    }
+    case "permission_status": {
+      // ?perms=granted,denied,restart previews microphone, accessibility, screen recording (macOS).
+      const q = new URLSearchParams(location.search);
+      const win = q.get("os") === "windows";
+      const [m, a, r] = (q.get("perms") ?? "granted,denied,not_determined").split(",");
+      return (win
+        ? { os: "windows", microphone: m, accessibility: null, screen_recording: null }
+        : { os: "macos", microphone: m, accessibility: a, screen_recording: r }) as T;
+    }
+    case "engine_health": {
+      // ?health=failed&err=... previews an engine that crashed on start.
+      const q = new URLSearchParams(location.search);
+      const h = q.get("health");
+      if (!h) return { state: "mock", exits: 0, last_error: null, log_path: null } as T;
+      return { state: h, exits: h === "failed" ? 3 : 0, last_error: q.get("err"), log_path: "~/Library/Application Support/GrounderVoice/logs/engine.log" } as T;
     }
     case "system_info":
       return { os: /Win/i.test(navigator.userAgent) ? "windows" : "macos", total_ram_gb: 16, arch: "aarch64" } as T;

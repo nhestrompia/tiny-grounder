@@ -180,6 +180,55 @@ pub enum EngineStatus {
     Failed { message: String },
 }
 
+/// What First-run shows when the engine is not coming up.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct EngineHealth {
+    /// "running" (our child is alive), "external", "mock", "missing" (nothing to start), "failed" (gave up
+    /// restarting, or could not start).
+    pub state: &'static str,
+    /// How often our engine exited and was started again since the last (re)start by the user.
+    pub exits: u32,
+    /// The most telling line at the end of engine.log.
+    pub last_error: Option<String>,
+    pub log_path: Option<String>,
+}
+
+/// The line that best explains a crash, from the end of engine.log: the last error-looking line (exception,
+/// "error", "failed"), else the last line. The app's own "--- app started" headers are skipped.
+pub fn last_error_line(log_tail: &str) -> Option<String> {
+    let lines: Vec<&str> = log_tail
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("--- app started"))
+        .collect();
+    let looks_bad = |l: &str| {
+        let low = l.to_ascii_lowercase();
+        low.contains("error") || low.contains("exception") || low.contains("failed") || low.contains("traceback") || low.contains("fatal")
+    };
+    let pick = lines.iter().rev().find(|l| looks_bad(l) && !l.eq_ignore_ascii_case("traceback (most recent call last):")).or(lines.last())?;
+    let mut s: String = pick.chars().take(220).collect();
+    if pick.chars().count() > 220 {
+        s.push('…');
+    }
+    Some(s)
+}
+
+fn read_log_tail() -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = log_dir()?.join("engine.log");
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(8192))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    // Only what the current run wrote: from the last "--- app started" header on.
+    Some(match text.rfind("--- app started") {
+        Some(i) => text[i..].to_string(),
+        None => text,
+    })
+}
+
 /// A crashing engine is restarted at most this many times per app run.
 const MAX_RESTARTS: u32 = 3;
 
@@ -254,6 +303,28 @@ impl Engine {
         };
         *self.status.lock().unwrap() = st.clone();
         st
+    }
+
+    pub fn health(&self) -> EngineHealth {
+        self.restart_if_dead();
+        let alive = self.child.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        let state = match &*self.status.lock().unwrap() {
+            EngineStatus::Mock => "mock",
+            EngineStatus::External => "external",
+            EngineStatus::Missing => "missing",
+            EngineStatus::Failed { .. } => "failed",
+            EngineStatus::Spawned { .. } if alive => "running",
+            EngineStatus::Spawned { .. } => "failed",
+        };
+        let exits = *self.restarts.lock().unwrap();
+        let last_error = if state == "mock" {
+            None
+        } else if let EngineStatus::Failed { message } = &*self.status.lock().unwrap() {
+            read_log_tail().as_deref().and_then(last_error_line).or(Some(message.clone()))
+        } else {
+            read_log_tail().as_deref().and_then(last_error_line)
+        };
+        EngineHealth { state, exits, last_error, log_path: log_dir().map(|d| d.join("engine.log").display().to_string()) }
     }
 
     /// Stop the engine we own and start it again (after a target confirmation). Resets the crash budget.
@@ -428,6 +499,19 @@ mod tests {
         assert_eq!(c.env["GROUNDER_VOICE_REPO"], "/r");
         let bad = merge_dev_config(Some("{"), Some("win-vm")).unwrap();
         assert_eq!(bad.default_target.as_deref(), Some("win-vm"), "a broken file still keeps the baked target");
+    }
+
+    #[test]
+    fn last_error_line_picks_the_cause() {
+        let log = "--- app started the engine: /x/grounder-engine serve --parent-pid 1\n\
+                   INFO loading\nTraceback (most recent call last):\n  File \"x.py\", line 3\n\
+                   ModuleNotFoundError: No module named 'sounddevice'\n\n";
+        assert_eq!(last_error_line(log).as_deref(), Some("ModuleNotFoundError: No module named 'sounddevice'"));
+        assert_eq!(last_error_line("starting\nlistening on 127.0.0.1:5000\n").as_deref(), Some("listening on 127.0.0.1:5000"));
+        assert_eq!(last_error_line("--- app started the engine: x\n"), None);
+        assert_eq!(last_error_line("").as_deref(), None);
+        let long = "error: ".to_string() + &"x".repeat(400);
+        assert!(last_error_line(&long).unwrap().ends_with('…'));
     }
 
     #[test]

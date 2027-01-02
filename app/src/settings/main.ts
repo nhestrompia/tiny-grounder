@@ -2,6 +2,8 @@ import { viewerSource } from "../lib/source.ts";
 import { accelCaps, accelFromEvent, accelLabel, shortcutConflict } from "../lib/accel.ts";
 import { invoke } from "../lib/tauri.ts";
 import type { AppSettings } from "../lib/tauri.ts";
+import { permErrorKey, permErrorsAfterStatus, permRows, permRowsHtml, pollPerms, wirePermButtons } from "../lib/perms.ts";
+import type { PermErrors, PermStatus } from "../lib/perms.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -200,6 +202,40 @@ async function main(): Promise<void> {
   $("version").textContent = `Grounder Voice ${sys.app_version ?? ""}`.trim();
   renderApp();
   src.subscribe(renderEngine);
+  let permStatus: PermStatus | null = null;
+  let permErrors: PermErrors = {};
+  const renderPerms = () => {
+    if (!permStatus) return;
+    const html = permRowsHtml(permRows(permStatus), permErrors);
+    const el = $("perms");
+    el.hidden = html === "";
+    if (el.dataset.html !== html) {
+      el.dataset.html = html;
+      el.innerHTML = html;
+    }
+  };
+  const showPerms = (st: PermStatus | null) => {
+    if (!st) return;
+    permStatus = st;
+    permErrors = permErrorsAfterStatus(permErrors, permRows(st));
+    renderPerms();
+  };
+  pollPerms(showPerms);
+  wirePermButtons($("perms"), {
+    onAction: (action) => {
+      delete permErrors[permErrorKey(action)];
+      renderPerms();
+    },
+    onError: (action, message) => {
+      permErrors = { ...permErrors, [permErrorKey(action)]: message };
+      renderPerms();
+    },
+    after: async () => {
+      const st = await invoke<PermStatus>("permission_status").catch(() => null);
+      if (st) showPerms(st);
+      else renderPerms();
+    },
+  });
   src.send({ type: "settings", get: true });
 
   $("hotkey").addEventListener("click", () => setRecording(!recording));

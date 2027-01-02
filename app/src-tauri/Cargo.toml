@@ -24,6 +24,7 @@ dirs = "6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = "2.1.3"
+block2 = "0.6"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
