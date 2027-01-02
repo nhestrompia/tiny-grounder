@@ -8,6 +8,7 @@ from typing import Any
 
 TASKS_FILE = Path(__file__).with_name("tasks.json")
 MACOSWORLD_FILE = Path(__file__).with_name("macosworld.json")
+INVOICE_FILE = Path(__file__).with_name("invoice_demo.json")
 
 
 @dataclass(frozen=True)

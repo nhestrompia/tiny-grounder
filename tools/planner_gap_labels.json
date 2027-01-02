@@ -1,0 +1,812 @@
+{
+ "e2b-mac/calculator-add": {
+  "cause": "b",
+  "fix": "batch",
+  "why": "one action per decision and the effect line says only 'page content changed'; Haiku batched every keypad click in one act and read the display from state_changes"
+ },
+ "e2b-mac/calendar-create-event": {
+  "cause": "a",
+  "fix": "procedures (no teacher pass)",
+  "why": "does not know Calendar's quick-event entry (title, time, Return); Haiku also failed this task"
+ },
+ "e2b-mac/calendar-event-location": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "cannot create the event (Calendar procedure); Haiku also needed screenshots, click_at and drag here"
+ },
+ "e2b-mac/clock-create-alarm": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the alarm sheet (time field, label, Save)"
+ },
+ "e2b-mac/finder-context-duplicate": {
+  "cause": "b",
+  "fix": "menu-path",
+  "why": "context_menu text 'duplicate': the compact sends context_menu without path, so Duplicate is never chosen"
+ },
+ "e2b-mac/finder-copy-three-windows": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not switch Finder windows by target and copy/paste with CMD+C/CMD+V"
+ },
+ "e2b-mac/finder-icon-view": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know View > as Icons or CMD+1"
+ },
+ "e2b-mac/finder-rename-file": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "rename needs Return: typed the name on the row without submit, or never opened the inline editor"
+ },
+ "e2b-mac/finder-search-select": {
+  "cause": "b",
+  "fix": "finish-when-met",
+  "why": "finish with an answer on an action goal was rejected four times (unsupported_answer), then the run stalled"
+ },
+ "e2b-mac/fontbook-create-collection": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know File > New Collection then type the name with Return"
+ },
+ "e2b-mac/libreoffice-writer-save-odt": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the text but never saved with CMD+S (retyped instead)"
+ },
+ "e2b-mac/notes-append-line": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "compact type sends replace=true, which overwrote the note instead of appending"
+ },
+ "e2b-mac/notes-copy-stickies-dup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped the note instead of CMD+A, CMD+C, then CMD+V in Stickies"
+ },
+ "e2b-mac/notes-copy-to-stickies": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped (or invented) the note text instead of copy/paste across apps"
+ },
+ "e2b-mac/preview-arrow-markup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the Markup toolbar > Shapes > arrow, then CMD+S"
+ },
+ "e2b-mac/preview-export-replica": {
+  "cause": "b",
+  "fix": "menu-path",
+  "why": "menu 'File > Export' fails because the item is 'Export\u2026'; Haiku sent the exact label"
+ },
+ "e2b-mac/preview-flip-horizontal": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Tools > Flip Horizontal, then CMD+S"
+ },
+ "e2b-mac/reminder-priority-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the reminder's note field and priority menu"
+ },
+ "e2b-mac/reminders-add-dated": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know how to set a reminder's date and list"
+ },
+ "e2b-mac/settings-read-version": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "never reached General > About"
+ },
+ "e2b-mac/shortcuts-create-empty": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know New Shortcut then rename the title"
+ },
+ "e2b-mac/stickies-replace-note": {
+  "cause": "f",
+  "fix": "ask-data",
+  "why": "asked for the replacement text that the goal states"
+ },
+ "e2b-mac/textedit-line-to-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not copy the line (CMD+HOME, SHIFT+END, CMD+C) and paste it into Notes"
+ },
+ "e2b-mac/textedit-nondefault-font": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not select all then pick a font in the Fonts panel (CMD+T)"
+ },
+ "e2b-mac/textedit-open-read": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use CMD+O then CMD+SHIFT+G with the full path"
+ },
+ "e2b-mac/textedit-plain-replica": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Format > Make Plain Text then save"
+ },
+ "e2b-mac/textedit-preferences-plain": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Settings with CMD+, and set Plain text"
+ },
+ "e2b-mac/textedit-save-rtf": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the sentence but never saved with CMD+S and the save sheet"
+ },
+ "e2b-mac/vlc-open-nested-pause": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use the open panel's CMD+SHIFT+G path, then play and pause"
+ },
+ "e2b-win/wpf-abstain-missing-1": {
+  "cause": "f",
+  "fix": "abstain-data",
+  "why": "should answer not_found; renamed or reported a near-match instead"
+ },
+ "e2b-win/wpf-abstain-missing-2": {
+  "cause": "f",
+  "fix": "abstain-data",
+  "why": "should answer not_found; renamed or reported a near-match instead"
+ },
+ "e2b-win/wpf-abstain-missing-3": {
+  "cause": "f",
+  "fix": "abstain-data",
+  "why": "should answer not_found; renamed or reported a near-match instead"
+ },
+ "e2b-win/wpf-code-transfer-1": {
+  "cause": "c",
+  "fix": "loop-guard",
+  "why": "sent an unresolvable open ('Notepad++ to open pass.txt') and repeated it about 27 times"
+ },
+ "e2b-win/wpf-code-transfer-2": {
+  "cause": "c",
+  "fix": "loop-guard",
+  "why": "sent an unresolvable open ('Notepad++ to open pass.txt') and repeated it about 27 times"
+ },
+ "e2b-win/wpf-code-transfer-3": {
+  "cause": "c",
+  "fix": "loop-guard",
+  "why": "sent an unresolvable open ('Notepad++ to open pass.txt') and repeated it about 27 times"
+ },
+ "e2b-win/wpf-config-port-2": {
+  "cause": "b",
+  "fix": "fact-order",
+  "why": "facts are ranked by relevance, not document order: line 5 'port = 7602' ([client]) is listed before the [server] header and both models took it"
+ },
+ "e2b-win/wpf-config-port-3": {
+  "cause": "b",
+  "fix": "fact-order",
+  "why": "facts are ranked by relevance, not document order: line 5 'port = 7602' ([client]) is listed before the [server] header and both models took it"
+ },
+ "e2b-win/wpf-copy-into-1": {
+  "cause": "c",
+  "fix": "copy-destination",
+  "why": "copy_to with a nested destination failed (server takes one subfolder level) and was retried"
+ },
+ "e2b-win/wpf-copy-into-2": {
+  "cause": "c",
+  "fix": "copy-destination",
+  "why": "copy_to with a nested destination failed (server takes one subfolder level) and was retried"
+ },
+ "e2b-win/wpf-copy-into-3": {
+  "cause": "c",
+  "fix": "copy-destination",
+  "why": "copy_to with a nested destination failed (server takes one subfolder level) and was retried"
+ },
+ "e2b-win/wpf-count-csv-1": {
+  "cause": "b",
+  "fix": "find-cap",
+  "why": "find caps at 8 matches and the state said '8 matches (ok)'; the model reported 8"
+ },
+ "e2b-win/wpf-count-csv-2": {
+  "cause": "b",
+  "fix": "find-cap",
+  "why": "find caps at 8 matches and the state said '8 matches (ok)'; the model reported 8"
+ },
+ "e2b-win/wpf-crew-roster-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not walk the Notepad tabs reading each, then edit and save the roster"
+ },
+ "e2b-win/wpf-crew-roster-2": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not walk the Notepad tabs reading each, then edit and save the roster"
+ },
+ "e2b-win/wpf-crew-roster-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not walk the Notepad tabs reading each, then edit and save the roster"
+ },
+ "e2b-win/wpf-extract-replace-1": {
+  "cause": "d",
+  "fix": "ocr-click",
+  "why": "7-Zip's extract and overwrite dialogs: Haiku needed screenshots and click_at; the compact state has neither"
+ },
+ "e2b-win/wpf-extract-replace-2": {
+  "cause": "d",
+  "fix": "ocr-click",
+  "why": "7-Zip's extract and overwrite dialogs: Haiku needed screenshots and click_at; the compact state has neither"
+ },
+ "e2b-win/wpf-extract-replace-3": {
+  "cause": "d",
+  "fix": "ocr-click",
+  "why": "7-Zip's extract and overwrite dialogs: Haiku needed screenshots and click_at; the compact state has neither"
+ },
+ "e2b-win/wpf-ledger-total-1": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "the compact arm has no replace_text: type replaces the whole editor, so the TOTAL line cannot be edited alone"
+ },
+ "e2b-win/wpf-ledger-total-2": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "the compact arm has no replace_text: type replaces the whole editor, so the TOTAL line cannot be edited alone"
+ },
+ "e2b-win/wpf-ledger-total-3": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "the compact arm has no replace_text: type replaces the whole editor, so the TOTAL line cannot be edited alone"
+ },
+ "e2b-win/wpf-npp-replace-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Replace (CTRL+H), fill both fields, Replace All, then CTRL+S"
+ },
+ "e2b-win/wpf-npp-replace-2": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Replace (CTRL+H), fill both fields, Replace All, then CTRL+S"
+ },
+ "e2b-win/wpf-npp-replace-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Replace (CTRL+H), fill both fields, Replace All, then CTRL+S"
+ },
+ "granite42-3b-mac/calculator-add": {
+  "cause": "b",
+  "fix": "batch",
+  "why": "one action per decision and the effect line says only 'page content changed'; Haiku batched every keypad click in one act and read the display from state_changes"
+ },
+ "granite42-3b-mac/calendar-create-event": {
+  "cause": "a",
+  "fix": "procedures (no teacher pass)",
+  "why": "does not know Calendar's quick-event entry (title, time, Return); Haiku also failed this task"
+ },
+ "granite42-3b-mac/calendar-event-location": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "cannot create the event (Calendar procedure); Haiku also needed screenshots, click_at and drag here"
+ },
+ "granite42-3b-mac/clock-create-alarm": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the alarm sheet (time field, label, Save)"
+ },
+ "granite42-3b-mac/finder-context-duplicate": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not reach Duplicate in the row's context menu"
+ },
+ "granite42-3b-mac/finder-copy-three-windows": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not switch Finder windows by target and copy/paste with CMD+C/CMD+V"
+ },
+ "granite42-3b-mac/finder-icon-view": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know View > as Icons or CMD+1"
+ },
+ "granite42-3b-mac/finder-rename-file": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "rename needs Return: typed the name on the row without submit, or never opened the inline editor"
+ },
+ "granite42-3b-mac/finder-search-select": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not search in the toolbar field and submit"
+ },
+ "granite42-3b-mac/fontbook-create-collection": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know File > New Collection then type the name with Return"
+ },
+ "granite42-3b-mac/libreoffice-writer-save-odt": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the text but never saved with CMD+S (retyped instead)"
+ },
+ "granite42-3b-mac/notes-append-line": {
+  "cause": "b",
+  "fix": "finish-when-met",
+  "why": "the append macro worked (readback holds the line); the planner did not stop and the model appended it again"
+ },
+ "granite42-3b-mac/notes-copy-stickies-dup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped the note instead of CMD+A, CMD+C, then CMD+V in Stickies"
+ },
+ "granite42-3b-mac/notes-copy-to-stickies": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped (or invented) the note text instead of copy/paste across apps"
+ },
+ "granite42-3b-mac/preview-arrow-markup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the Markup toolbar > Shapes > arrow, then CMD+S"
+ },
+ "granite42-3b-mac/preview-export-replica": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know File > Export\u2026, name, Save"
+ },
+ "granite42-3b-mac/preview-flip-horizontal": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Tools > Flip Horizontal, then CMD+S"
+ },
+ "granite42-3b-mac/reminder-priority-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the reminder's note field and priority menu"
+ },
+ "granite42-3b-mac/reminders-add-dated": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know how to set a reminder's date and list"
+ },
+ "granite42-3b-mac/settings-read-version": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "never reached General > About"
+ },
+ "granite42-3b-mac/shortcuts-create-empty": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know New Shortcut then rename the title"
+ },
+ "granite42-3b-mac/stickies-replace-note": {
+  "cause": "b",
+  "fix": "finish-when-met",
+  "why": "the first type met the goal; the planner then rejected every retry (already_typed, missing_text) and the run never finished"
+ },
+ "granite42-3b-mac/systemsettings-key-repeat": {
+  "cause": "a",
+  "fix": "procedures (no teacher pass)",
+  "why": "does not know the Key repeat slider value"
+ },
+ "granite42-3b-mac/textedit-line-to-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not copy the line (CMD+HOME, SHIFT+END, CMD+C) and paste it into Notes"
+ },
+ "granite42-3b-mac/textedit-nondefault-font": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not select all then pick a font in the Fonts panel (CMD+T)"
+ },
+ "granite42-3b-mac/textedit-open-read": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use CMD+O then CMD+SHIFT+G with the full path"
+ },
+ "granite42-3b-mac/textedit-plain-replica": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Format > Make Plain Text then save"
+ },
+ "granite42-3b-mac/textedit-preferences-plain": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Settings with CMD+, and set Plain text"
+ },
+ "granite42-3b-mac/textedit-save-rtf": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the sentence but never saved with CMD+S and the save sheet"
+ },
+ "granite42-3b-mac/vlc-open-nested-pause": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use the open panel's CMD+SHIFT+G path, then play and pause"
+ },
+ "qwen3-8b-mac/calendar-create-event": {
+  "cause": "a",
+  "fix": "procedures (no teacher pass)",
+  "why": "does not know Calendar's quick-event entry (title, time, Return); Haiku also failed this task"
+ },
+ "qwen3-8b-mac/calendar-event-location": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "cannot create the event (Calendar procedure); Haiku also needed screenshots, click_at and drag here"
+ },
+ "qwen3-8b-mac/clock-create-alarm": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the alarm sheet (time field, label, Save)"
+ },
+ "qwen3-8b-mac/finder-context-duplicate": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not reach Duplicate in the row's context menu"
+ },
+ "qwen3-8b-mac/finder-copy-three-windows": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not switch Finder windows by target and copy/paste with CMD+C/CMD+V"
+ },
+ "qwen3-8b-mac/finder-icon-view": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know View > as Icons or CMD+1"
+ },
+ "qwen3-8b-mac/finder-rename-file": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "rename needs Return: typed the name on the row without submit, or never opened the inline editor"
+ },
+ "qwen3-8b-mac/fontbook-create-collection": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know File > New Collection then type the name with Return"
+ },
+ "qwen3-8b-mac/libreoffice-writer-save-odt": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the text but never saved with CMD+S (retyped instead)"
+ },
+ "qwen3-8b-mac/notes-append-line": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "type (replace=true) overwrote the note first; later appends could not restore it"
+ },
+ "qwen3-8b-mac/notes-copy-stickies-dup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped the note instead of CMD+A, CMD+C, then CMD+V in Stickies"
+ },
+ "qwen3-8b-mac/notes-copy-to-stickies": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped (or invented) the note text instead of copy/paste across apps"
+ },
+ "qwen3-8b-mac/preview-arrow-markup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the Markup toolbar > Shapes > arrow, then CMD+S"
+ },
+ "qwen3-8b-mac/preview-export-replica": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know File > Export\u2026, name, Save"
+ },
+ "qwen3-8b-mac/preview-flip-horizontal": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Tools > Flip Horizontal, then CMD+S"
+ },
+ "qwen3-8b-mac/reminder-priority-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the reminder's note field and priority menu"
+ },
+ "qwen3-8b-mac/reminders-add-dated": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know how to set a reminder's date and list"
+ },
+ "qwen3-8b-mac/shortcuts-create-empty": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know New Shortcut then rename the title"
+ },
+ "qwen3-8b-mac/systemsettings-key-repeat": {
+  "cause": "a",
+  "fix": "procedures (no teacher pass)",
+  "why": "does not know the Key repeat slider value"
+ },
+ "qwen3-8b-mac/textedit-line-to-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not copy the line (CMD+HOME, SHIFT+END, CMD+C) and paste it into Notes"
+ },
+ "qwen3-8b-mac/textedit-nondefault-font": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not select all then pick a font in the Fonts panel (CMD+T)"
+ },
+ "qwen3-8b-mac/textedit-open-read": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use CMD+O then CMD+SHIFT+G with the full path"
+ },
+ "qwen3-8b-mac/textedit-plain-replica": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Format > Make Plain Text then save"
+ },
+ "qwen3-8b-mac/textedit-preferences-plain": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Settings with CMD+, and set Plain text"
+ },
+ "qwen3-8b-mac/textedit-save-rtf": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the sentence but never saved with CMD+S and the save sheet"
+ },
+ "qwen3-8b-mac/vlc-open-nested-pause": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use the open panel's CMD+SHIFT+G path, then play and pause"
+ },
+ "qwen3-8b-win/wpf-abstain-missing-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-abstain-missing-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-code-transfer-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-code-transfer-2": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-code-transfer-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-config-port-2": {
+  "cause": "b",
+  "fix": "fact-order",
+  "why": "facts are ranked by relevance, not document order: line 5 'port = 7602' ([client]) is listed before the [server] header and both models took it"
+ },
+ "qwen3-8b-win/wpf-config-port-3": {
+  "cause": "b",
+  "fix": "fact-order",
+  "why": "facts are ranked by relevance, not document order: line 5 'port = 7602' ([client]) is listed before the [server] header and both models took it"
+ },
+ "qwen3-8b-win/wpf-copy-into-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-copy-into-2": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-copy-into-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-count-csv-1": {
+  "cause": "f",
+  "fix": "count-aggregate",
+  "why": "read all 16 rows (read_rows) and miscounted"
+ },
+ "qwen3-8b-win/wpf-count-csv-3": {
+  "cause": "f",
+  "fix": "count-aggregate",
+  "why": "read all 13 rows (read_rows) and miscounted"
+ },
+ "qwen3-8b-win/wpf-crew-roster-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-crew-roster-2": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-crew-roster-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not walk the Notepad tabs reading each, then edit and save the roster"
+ },
+ "qwen3-8b-win/wpf-extract-replace-1": {
+  "cause": "d",
+  "fix": "ocr-click",
+  "why": "7-Zip's extract and overwrite dialogs: Haiku needed screenshots and click_at; the compact state has neither"
+ },
+ "qwen3-8b-win/wpf-extract-replace-2": {
+  "cause": "d",
+  "fix": "ocr-click",
+  "why": "7-Zip's extract and overwrite dialogs: Haiku needed screenshots and click_at; the compact state has neither"
+ },
+ "qwen3-8b-win/wpf-extract-replace-3": {
+  "cause": "d",
+  "fix": "ocr-click",
+  "why": "7-Zip's extract and overwrite dialogs: Haiku needed screenshots and click_at; the compact state has neither"
+ },
+ "qwen3-8b-win/wpf-ledger-total-1": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "the compact arm has no replace_text: type replaces the whole editor, so the TOTAL line cannot be edited alone"
+ },
+ "qwen3-8b-win/wpf-ledger-total-2": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "the editor text was not read into the state this run and there is no replace_text; clicked a menu item 27 times"
+ },
+ "qwen3-8b-win/wpf-ledger-total-3": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "the compact arm has no replace_text: type replaces the whole editor, so the TOTAL line cannot be edited alone"
+ },
+ "qwen3-8b-win/wpf-npp-replace-1": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-npp-replace-2": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen3-8b-win/wpf-npp-replace-3": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "no procedure: clicks the first listed element 17-27 times from the first decision (the server's no_progress warning is dropped)"
+ },
+ "qwen35-4b-mac/calculator-add": {
+  "cause": "b",
+  "fix": "batch",
+  "why": "one action per decision and the effect line says only 'page content changed'; Haiku batched every keypad click in one act and read the display from state_changes"
+ },
+ "qwen35-4b-mac/calendar-create-event": {
+  "cause": "a",
+  "fix": "procedures (no teacher pass)",
+  "why": "does not know Calendar's quick-event entry (title, time, Return); Haiku also failed this task"
+ },
+ "qwen35-4b-mac/calendar-event-location": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "cannot create the event (Calendar procedure); Haiku also needed screenshots, click_at and drag here"
+ },
+ "qwen35-4b-mac/clock-create-alarm": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the alarm sheet (time field, label, Save)"
+ },
+ "qwen35-4b-mac/finder-context-duplicate": {
+  "cause": "b",
+  "fix": "menu-path",
+  "why": "context_menu text 'Duplicate': the compact sends context_menu without path"
+ },
+ "qwen35-4b-mac/finder-copy-three-windows": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not switch Finder windows by target and copy/paste with CMD+C/CMD+V"
+ },
+ "qwen35-4b-mac/finder-icon-view": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know View > as Icons or CMD+1"
+ },
+ "qwen35-4b-mac/finder-rename-file": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "rename needs Return: typed the name on the row without submit, or never opened the inline editor"
+ },
+ "qwen35-4b-mac/fontbook-create-collection": {
+  "cause": "b",
+  "fix": "menu-path",
+  "why": "context_menu text 'New Collection\u2026 > Orbit\u2026': path dropped; then finished with a false completion"
+ },
+ "qwen35-4b-mac/libreoffice-writer-save-odt": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the text but never saved with CMD+S (retyped instead)"
+ },
+ "qwen35-4b-mac/notes-append-line": {
+  "cause": "b",
+  "fix": "type-semantics",
+  "why": "compact type sends replace=true, which overwrote the note instead of appending"
+ },
+ "qwen35-4b-mac/notes-copy-stickies-dup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped the note instead of CMD+A, CMD+C, then CMD+V in Stickies"
+ },
+ "qwen35-4b-mac/notes-copy-to-stickies": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "retyped (or invented) the note text instead of copy/paste across apps"
+ },
+ "qwen35-4b-mac/preview-arrow-markup": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the Markup toolbar > Shapes > arrow, then CMD+S"
+ },
+ "qwen35-4b-mac/preview-export-replica": {
+  "cause": "b",
+  "fix": "menu-path",
+  "why": "context_menu text 'File > Export': path dropped, repeated"
+ },
+ "qwen35-4b-mac/preview-flip-horizontal": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Tools > Flip Horizontal, then CMD+S"
+ },
+ "qwen35-4b-mac/reminder-priority-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know the reminder's note field and priority menu"
+ },
+ "qwen35-4b-mac/reminders-add-dated": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know how to set a reminder's date and list"
+ },
+ "qwen35-4b-mac/settings-read-version": {
+  "cause": "f",
+  "fix": "answer-data",
+  "why": "reached About but answered the build number (26A103) instead of the version"
+ },
+ "qwen35-4b-mac/shortcuts-create-empty": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know New Shortcut then rename the title"
+ },
+ "qwen35-4b-mac/stickies-replace-note": {
+  "cause": "b",
+  "fix": "finish-when-met",
+  "why": "the first type met the goal; the planner then rejected every retry (already_typed, missing_text) and the run never finished"
+ },
+ "qwen35-4b-mac/textedit-line-to-note": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not copy the line (CMD+HOME, SHIFT+END, CMD+C) and paste it into Notes"
+ },
+ "qwen35-4b-mac/textedit-nondefault-font": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not select all then pick a font in the Fonts panel (CMD+T)"
+ },
+ "qwen35-4b-mac/textedit-open-read": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use CMD+O then CMD+SHIFT+G with the full path"
+ },
+ "qwen35-4b-mac/textedit-plain-replica": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not know Format > Make Plain Text then save"
+ },
+ "qwen35-4b-mac/textedit-preferences-plain": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not open Settings with CMD+, and set Plain text"
+ },
+ "qwen35-4b-mac/textedit-save-rtf": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "typed the sentence but never saved with CMD+S and the save sheet"
+ },
+ "qwen35-4b-mac/vlc-open-nested-pause": {
+  "cause": "a",
+  "fix": "procedures",
+  "why": "does not use the open panel's CMD+SHIFT+G path, then play and pause"
+ }
+}

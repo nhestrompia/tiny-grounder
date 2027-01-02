@@ -1,0 +1,12 @@
+# Step 2 scripted traces: the model is replaced by a scripted correct policy; the compact interface is used.
+name = "scripted-correct-compact"
+hardware = "auto"
+tool_commit = "auto"
+
+[runtime]
+provider = "scripted:correct"
+
+[planner]
+arm = "compact"
+max_turns = 40
+max_wall_seconds = 280.0

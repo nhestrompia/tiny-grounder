@@ -1,0 +1,29 @@
+{
+  "_doc": "Context strings for the 50 commands (docs/planner-speech-report.md, 25 Dec follow-up). Each utterance gets its command's 'relevant' names plus every 'distractors' name, as a folder listing plus running apps would give the planner. Only names that would already exist are listed: new names the user is creating (c03, c24, c26, c28) get distractors only. Distractors include near misses on purpose (quarterly report draft, budget 2026 draft, invoice 4417, meeting notes November, Pages, Keynote).",
+  "relevant": {
+    "c01": ["hosting invoice November.pdf", "hosting invoice October.pdf"],
+    "c23": ["quarterly report final.docx"],
+    "c25": ["invoice 4471.pdf", "Mail"],
+    "c27": ["hosting invoice copy.pdf"],
+    "c29": ["TextEdit"],
+    "c30": ["Safari"],
+    "c31": ["Finder"],
+    "c32": ["Numbers"],
+    "c33": ["Notes"],
+    "c34": ["System Settings"],
+    "c35": ["Reminders"],
+    "c36": ["Preview"],
+    "c40": ["hosting invoice November.pdf", "domain invoice November.pdf"],
+    "c45": ["Notes"],
+    "c47": ["cancelled invoice 3021.pdf"],
+    "c48": ["bus stop photo.jpg"],
+    "c50": ["hosting invoice November.pdf", "hosting invoice October.pdf"]
+  },
+  "distractors": [
+    "quarterly report draft.docx", "budget 2026 draft.xlsx", "invoice 4417.pdf", "meeting notes November.txt",
+    "travel itinerary.pdf", "receipt 0912.pdf", "screenshot 2026-12-01 at 10.42.png", "project plan.key",
+    "tax return 2025.pdf", "lease agreement.pdf", "photos", "downloads archive.zip",
+    "Mail", "Calendar", "Messages", "Music", "Pages", "Keynote", "Terminal", "Photos", "Maps",
+    "App Store", "Activity Monitor", "Contacts"
+  ]
+}

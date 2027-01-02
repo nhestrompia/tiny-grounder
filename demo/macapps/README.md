@@ -135,3 +135,7 @@ For `settings-read-version`, the answer checker accepts prose when it contains t
 place of macOSWorld's snapshot restore. Run it with `--task-file demo/macapps/macosworld.json`; the default
 `tasks.json` behaviour is unchanged. See [MACOSWORLD.md](MACOSWORLD.md) for the task table, deviations, dropped
 candidates, the scripted verification (`python -m demo.macapps.mw_verify`), the matrix command and results.
+
+## First-demo invoice tasks
+
+`invoice_demo.json` holds the invoice scenario from the local-agent plan: a seeded `~/Downloads` and an independent filesystem checker (`demo/invoice`). Run it with `--task-file demo/macapps/invoice_demo.json`. See [docs/invoice-demo.md](../../docs/invoice-demo.md).

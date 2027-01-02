@@ -1,0 +1,22 @@
+# Reference arm: Claude Haiku 5.5 through the Claude Code CLI drives the same compact planner (not a local model).
+name = "compact-haiku"
+hardware = "auto"
+tool_commit = "auto"
+
+[model]
+repo = "claude-haiku-5-5"
+
+[runtime]
+provider = "claude-cli"
+
+[sampling]
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 40
+max_wall_seconds = 285.0
+result_chars = 12000
+include_server_instructions = true
+arm = "compact"
+max_elements = 40

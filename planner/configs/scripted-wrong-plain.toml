@@ -1,0 +1,12 @@
+# Step 2 scripted traces: the model is replaced by a scripted wrong policy; the plain interface is used.
+name = "scripted-wrong-plain"
+hardware = "auto"
+tool_commit = "auto"
+
+[runtime]
+provider = "scripted:wrong"
+
+[planner]
+arm = "plain"
+max_turns = 40
+max_wall_seconds = 280.0

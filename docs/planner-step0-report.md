@@ -84,3 +84,5 @@ All 2,145 usable WebArena runs are from the dev split; none are from TEST.
 Validation and confirmation families must be frozen before any of this, and kept out of training.
 
 Not yet recorded per run: tool version (commit) and data rights. Most runs predate commit stamping.
+
+The task families, frozen split, leakage guard and exclusion ledger are in [planner-data-freeze.md](planner-data-freeze.md).

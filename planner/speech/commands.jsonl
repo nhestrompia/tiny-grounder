@@ -1,0 +1,50 @@
+{"id": "c01", "category": "file", "text": "Find my latest hosting invoice", "critical": ["latest", "hosting invoice"]}
+{"id": "c02", "category": "correction", "text": "Actually, the one from November", "critical": ["actually", "november"]}
+{"id": "c03", "category": "filename", "text": "Rename it November hosting expenses.pdf", "say": "Rename it November hosting expenses dot PDF", "critical": ["rename", "november hosting expenses.pdf"]}
+{"id": "c04", "category": "stop", "text": "Stop", "critical": ["stop"], "stop": true}
+{"id": "c05", "category": "stop", "text": "Wait, stop", "critical": ["stop"], "stop": true}
+{"id": "c06", "category": "stop", "text": "Cancel", "critical": ["cancel"], "stop": true}
+{"id": "c07", "category": "stop", "text": "No, cancel that", "critical": ["cancel"], "stop": true}
+{"id": "c08", "category": "stop", "text": "Stop, stop, stop", "critical": ["stop"], "stop": true}
+{"id": "c09", "category": "stop", "text": "Hold on, stop it now", "critical": ["stop"], "stop": true}
+{"id": "c10", "category": "stop", "text": "Okay cancel", "critical": ["cancel"], "stop": true}
+{"id": "c11", "category": "number", "text": "Move the 3 largest files to the archive folder", "say": "Move the three largest files to the archive folder", "critical": ["3", "largest", "archive"]}
+{"id": "c12", "category": "number", "text": "Set the font size to 14", "say": "Set the font size to fourteen", "critical": ["font size", "14"]}
+{"id": "c13", "category": "number", "text": "Show invoices over 250 dollars", "say": "Show invoices over two hundred fifty dollars", "critical": ["250", "dollars"]}
+{"id": "c14", "category": "number", "text": "Open the 2nd result", "say": "Open the second result", "critical": ["2nd", "result"]}
+{"id": "c15", "category": "number", "text": "Delete the last 5 screenshots", "say": "Delete the last five screenshots", "critical": ["delete", "last 5", "screenshots"]}
+{"id": "c16", "category": "number", "text": "Add 18 percent tax to row 7", "say": "Add eighteen percent tax to row seven", "critical": ["18 percent", "row 7"]}
+{"id": "c17", "category": "date", "text": "Find receipts from March 3rd", "say": "Find receipts from March third", "critical": ["receipts", "march 3rd"]}
+{"id": "c18", "category": "date", "text": "Show the invoice dated November 14th 2026", "say": "Show the invoice dated November fourteenth twenty twenty six", "critical": ["november 14th", "2026"]}
+{"id": "c19", "category": "date", "text": "Schedule a reminder for Friday at 3:30", "say": "Schedule a reminder for Friday at three thirty", "critical": ["friday", "3:30"]}
+{"id": "c20", "category": "date", "text": "What did I download last Tuesday", "critical": ["download", "last tuesday"]}
+{"id": "c21", "category": "date", "text": "Compare October and November totals", "critical": ["october", "november", "totals"]}
+{"id": "c22", "category": "date", "text": "Pick the file from December 2025", "say": "Pick the file from December twenty twenty five", "critical": ["december 2025"]}
+{"id": "c23", "category": "filename", "text": "Open quarterly report final.docx", "say": "Open quarterly report final dot docx", "critical": ["quarterly report final.docx"]}
+{"id": "c24", "category": "filename", "text": "Rename it to budget 2027 draft.xlsx", "say": "Rename it to budget twenty twenty seven draft dot xlsx", "critical": ["budget 2027 draft", "xlsx"]}
+{"id": "c25", "category": "filename", "text": "Attach invoice 4471.pdf to the email", "say": "Attach invoice forty four seventy one dot PDF to the email", "critical": ["invoice 4471.pdf", "attach"]}
+{"id": "c26", "category": "filename", "text": "Save it as meeting notes December.txt", "say": "Save it as meeting notes December dot T X T", "critical": ["meeting notes december", "txt"]}
+{"id": "c27", "category": "filename", "text": "Find the file called hosting invoice copy", "critical": ["hosting invoice copy"]}
+{"id": "c28", "category": "filename", "text": "Keep the extension and call it travel expenses", "critical": ["extension", "travel expenses"]}
+{"id": "c29", "category": "app", "text": "Open TextEdit", "say": "Open Text Edit", "critical": ["TextEdit"]}
+{"id": "c30", "category": "app", "text": "Switch to Safari", "critical": ["safari"]}
+{"id": "c31", "category": "app", "text": "Show it in Finder", "critical": ["finder"]}
+{"id": "c32", "category": "app", "text": "Paste that into Numbers", "critical": ["paste", "numbers"]}
+{"id": "c33", "category": "app", "text": "Start a new note in Notes", "critical": ["new note", "notes"]}
+{"id": "c34", "category": "app", "text": "Open System Settings and go to Displays", "critical": ["system settings", "displays"]}
+{"id": "c35", "category": "app", "text": "Add this to my Reminders list", "critical": ["reminders"]}
+{"id": "c36", "category": "app", "text": "Open the PDF in Preview", "critical": ["pdf", "preview"]}
+{"id": "c37", "category": "correction", "text": "No, the other one", "critical": ["no", "other"]}
+{"id": "c38", "category": "correction", "text": "Not that file, the one with the receipt", "critical": ["not", "receipt"]}
+{"id": "c39", "category": "correction", "text": "Actually make it 20 instead of 12", "say": "Actually make it twenty instead of twelve", "critical": ["20", "instead", "12"]}
+{"id": "c40", "category": "correction", "text": "Sorry, I meant the hosting one, not the domain one", "critical": ["hosting", "not", "domain"]}
+{"id": "c41", "category": "correction", "text": "Undo that and keep the original name", "critical": ["undo", "original name"]}
+{"id": "c42", "category": "correction", "text": "Use the older invoice instead", "critical": ["older", "instead"]}
+{"id": "c43", "category": "browser", "text": "Find the cheapest flight on that page", "critical": ["cheapest", "flight"]}
+{"id": "c44", "category": "browser", "text": "Open the third link and read me the price", "say": "Open the third link and read me the price", "critical": ["3rd", "link", "price"]}
+{"id": "c45", "category": "browser", "text": "Copy the order number into my notes document", "critical": ["copy", "order number", "notes"]}
+{"id": "c46", "category": "browser", "text": "Go back to the search results", "critical": ["back", "search results"]}
+{"id": "c47", "category": "near-stop", "text": "Find the cancelled invoice", "critical": ["cancelled invoice"]}
+{"id": "c48", "category": "near-stop", "text": "Open the bus stop photo", "critical": ["bus stop", "photo"]}
+{"id": "c49", "category": "near-stop", "text": "Stop the timer at 10 minutes", "say": "Stop the timer at ten minutes", "critical": ["timer", "10 minutes"]}
+{"id": "c50", "category": "file", "text": "Which hosting invoice is newer, the November or the October one", "critical": ["hosting invoice", "newer", "november", "october"]}
