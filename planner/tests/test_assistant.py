@@ -1031,7 +1031,7 @@ def test_split_web_open_uses_the_url_templates() -> None:
                      "how is good night said in italian", "windows")
     assert "tl=it" in tr[0].args["url"] and "good+night" in tr[0].args["url"]
     odd = sp.to_steps([{"type": "open", "args": {"intent": "price", "query": "a used bicycle"}}], "price of a used bicycle", "macos")
-    assert odd[0].args["url"] == "bing.com/search?q=used+bicycle"  # no template takes it: a web search for the query
+    assert odd[0].args["url"] == "bing.com/search?q=used+bicycle+price"  # no template takes it: a web search for its price (v8)
     strict = sp.to_steps([{"type": "open", "args": {"intent": "define", "query": "ephemeral"}}], "what's ephemeral", "macos", strict=True)
     assert strict[0].args["strict"] is True and strict[0].args["intent"] == "define"
 

@@ -67,7 +67,7 @@ def parse_kv(out: str) -> dict[str, str]:
     """KEY=value pairs a builder's script printed (the last value of a key wins)."""
     got: dict[str, str] = {}
     for line in (out or "").splitlines():
-        whole = re.match(r"\s*(NAMES)=(.*)$", line)  # a list of names with spaces takes its whole line
+        whole = re.match(r"\s*(NAMES|CLIP64)=(.*)$", line)  # names with spaces, base64 with "=" padding: the whole line
         if whole:
             got[whole.group(1)] = whole.group(2).strip()
             continue
@@ -172,6 +172,31 @@ def mac_file_exists(folder: str, name: str) -> str:
     return f'if [ -e "{folder}"/{shlex.quote(name)} ]; then echo EXISTS=yes; else echo EXISTS=no; fi'
 
 
+def mac_app_documents(app: str) -> str:
+    """The names of the documents ``app`` has open (nothing when it isn't running; it is never launched); print
+    NAMES=a|b|... (read-only)."""
+    script = (f"set AppleScript's text item delimiters to \"|\"\n"
+              f"if application {_aq(app)} is running then tell application {_aq(app)} to return (name of every document) as text")
+    return f"echo NAMES=$(osascript -e {shlex.quote(script)} 2>/dev/null)"
+
+
+def mac_selection_opener() -> str:
+    """The app macOS opens Finder's selected file with (its default for that file type: Music, not QuickTime, opens a
+    sound on some Macs); print APP=<name> (read-only: Launch Services is asked, nothing is opened)."""
+    script = ('ObjC.import("AppKit"); var s = Application("Finder").selection(); '
+              'if (!s.length) { "" } else { var u = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL('
+              '$.NSURL.URLWithString(s[0].url())); u.isNil() ? "" : u.lastPathComponent.js.replace(/\\.app$/, "") }')
+    return f"echo APP=$(osascript -l JavaScript -e {shlex.quote(script)} 2>/dev/null)"
+
+
+def mac_now_playing(app: str) -> str:
+    """The track a music app has loaded (nothing when it isn't running; it is never launched); print NAMES=<name>
+    (read-only)."""
+    script = (f"if application {_aq(app)} is running then tell application {_aq(app)} to "
+              f"if player state is not stopped then return name of current track")
+    return f"echo NAMES=$(osascript -e {shlex.quote(script)} 2>/dev/null)"
+
+
 # --------------------------------------------------------------------------- Windows (the logged-in session, no admin)
 
 WIN_AUDIO = r"""Add-Type -TypeDefinition @'
@@ -256,6 +281,33 @@ def win_file_exists(folder: str, name: str) -> str:
     return f"if (Test-Path -LiteralPath (Join-Path ({base}) {_pq(name)})) {{ 'EXISTS=yes' }} else {{ 'EXISTS=no' }}"
 
 
+def win_app_windows(process: str) -> str:
+    """The window titles of a process (notepad, mspaint, ...) in the logged-in session; print NAMES=a|b|... (read-only)."""
+    return (f"'NAMES=' + ((Get-Process -Name {_pq(process)} -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowTitle }} | "
+            "ForEach-Object { $_.MainWindowTitle }) -join '|')")
+
+
+def win_clipboard() -> str:
+    """The clipboard's text in the logged-in session, base64 of its UTF-8 (accents kept); print CLIP64=... (read-only)."""
+    return ("$t = Get-Clipboard -Raw -ErrorAction SilentlyContinue; if ($null -eq $t) { $t = '' }; "
+            "'CLIP64=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t))")
+
+
+def mac_clipboard() -> str:
+    """The clipboard's text, base64 of its UTF-8; print CLIP64=... (read-only)."""
+    return "echo CLIP64=$(pbpaste 2>/dev/null | base64 | tr -d '\\n')"
+
+
+def clip_text(got: dict[str, Any] | None) -> str:
+    """The decoded CLIP64 readback ("" when none)."""
+    import base64
+    raw = str((got or {}).get("CLIP64") or "")
+    try:
+        return base64.b64decode(raw).decode("utf-8", "replace").strip() if raw else ""
+    except ValueError:
+        return ""
+
+
 def readback(out: str) -> dict[str, Any]:
     """The builders' printed values, typed: VOL as int, MUTED/DARK as bool, SIZE as int, SHOT as a path."""
     kv = parse_kv(out)
@@ -274,4 +326,4 @@ def readback(out: str) -> dict[str, Any]:
 
 __all__ = ["TargetShell", "shell_from_env", "parse_kv", "readback", "mac_volume", "mac_dark", "mac_maps", "mac_screenshot",
            "mac_reminder_state", "mac_reminder_find",
-           "mac_reminder_complete", "mac_file_exists", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
+           "mac_reminder_complete", "mac_file_exists", "mac_app_documents", "mac_selection_opener", "mac_now_playing", "win_app_windows", "win_clipboard", "mac_clipboard", "clip_text", "win_volume", "win_dark", "win_screenshot", "win_file_exists"]
