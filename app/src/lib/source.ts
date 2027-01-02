@@ -31,6 +31,8 @@ export const SYNC_EVENT = "island://sync";
 interface MockConfig {
   seek?: string;
   speed?: number;
+  /** After seeking, keep playing in real time up to this mark (e.g. to show a download rate). */
+  until?: string;
 }
 
 class OwnerSource implements Source {
@@ -51,7 +53,10 @@ class OwnerSource implements Source {
       this.mock = engine;
       if (kind.mock.seek) {
         const [section, mark] = kind.mock.seek.split(":");
-        void engine.seek(section, mark);
+        const until = kind.mock.until;
+        void engine.seek(section, mark).then(() => {
+          if (until) void engine.play(section, { from: mark, until });
+        });
       } else void engine.connect();
     } else {
       this.client = new EngineClient({
@@ -137,7 +142,7 @@ function browserSource(): Source {
     return new OwnerSource({ ws: async () => ({ url: engine, token }) });
   }
   return new OwnerSource({
-    mock: { seek: q.get("seek") ?? undefined, speed: Number(q.get("speed") ?? "1") || 1 },
+    mock: { seek: q.get("seek") ?? undefined, speed: Number(q.get("speed") ?? "1") || 1, until: q.get("until") ?? undefined },
   });
 }
 

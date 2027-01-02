@@ -239,32 +239,41 @@ await check("offline engine: nothing shows until the hotkey, then it says why", 
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
   const deadPort = probe.address().port;
   await new Promise((r) => probe.close(r)); // nothing listens there now
-  await page.goto(`${origin}/panel.html?engine=ws://127.0.0.1:${deadPort}/&${SCREENS.notch.q}`);
+  const err = encodeURIComponent("ModuleNotFoundError: No module named 'sounddevice'");
+  await page.goto(`${origin}/panel.html?engine=ws://127.0.0.1:${deadPort}/&${SCREENS.notch.q}&health=failed&err=${err}`);
   await page.waitForFunction(() => document.getElementById("island").dataset.conn === "closed");
   assert.equal(await page.locator("#island").getAttribute("data-mode"), "idle");
   await page.evaluate(() => window.__poke());
   await page.waitForFunction(() => document.getElementById("island").dataset.mode === "card");
+  await page.locator("#island").getByText("The engine stopped:").waitFor();
+  assert.ok(await page.locator("#island").evaluate((el) => el.classList.contains("bad")), "red accent");
   await page.waitForTimeout(700);
   await page.screenshot({ path: join(shots, "island-offline-notch-webkit-dark.png"), clip: { x: 476, y: 0, width: 560, height: 200 } });
   await ctx.close();
 });
 
 // 5) First-run and Settings windows, at their native sizes (lib.rs show_window).
-const SETTINGS_VP = { width: 420, height: 360 };
+const SETTINGS_VP = { width: 420, height: 500 };
 const SETUP_VP = { width: 440, height: 400 };
 for (const scheme of ["light", "dark"]) {
   await check(`webkit ${scheme} first-run: permissions, models, try it (macOS, 16 GB)`, async () => {
     const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: SETUP_VP });
     await page.goto(`${origin}/setup.html?mock=1&seek=boot:setup`);
     await page.getByText("Screen Recording").waitFor();
-    assert.equal(await page.getByRole("button", { name: "Open Settings" }).count(), 2);
+    assert.equal(await page.getByRole("button", { name: "Allow" }).count(), 2, "Accessibility and Screen Recording still to allow");
+    await page.locator('[data-perm="microphone"]').getByText("Allowed").waitFor();
     await page.screenshot({ path: join(shots, `setup-1-permissions-${scheme}.png`) });
+    await page.getByRole("button", { name: "Allow" }).first().click();
+    const asked = await page.evaluate(() => (window.__invokes ?? []).filter((i) => i.cmd === "request_permission").map((i) => i.args.kind));
+    assert.deepEqual(asked, ["accessibility"], "Allow asks from the app process");
     await page.getByRole("button", { name: /Continue/ }).click();
     await page.getByRole("heading", { name: "Getting the models" }).waitFor();
     await page.getByText("35%").first().waitFor();
     assert.equal(await page.locator("#ram").isHidden(), true);
+    assert.equal(await page.getByRole("button", { name: "Continue" }).isDisabled(), true, "Continue waits for the models");
+    await page.getByText("Grounder Voice won’t work until setup finishes.").waitFor();
     await page.screenshot({ path: join(shots, `setup-2-models-${scheme}.png`) });
-    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Skip for now" }).click();
     await page.getByRole("heading", { name: "Try it" }).waitFor();
     assert.deepEqual(await page.locator("#hero kbd").allTextContents(), ["⌥", "Space"]);
     await page.screenshot({ path: join(shots, `setup-3-try-${scheme}.png`) });
@@ -279,6 +288,7 @@ for (const scheme of ["light", "dark"]) {
     assert.equal(await page.getByText("Accessibility").count(), 0, "no macOS permissions on Windows");
     await page.getByRole("button", { name: /Continue/ }).click();
     await page.getByText("This computer has 8 GB of memory.").waitFor();
+    assert.equal(await page.getByText("Accessibility").count(), 0);
     await page.screenshot({ path: join(shots, `setup-2-models-windows-lowram-${scheme}.png`) });
     await ctx.close();
   });
@@ -317,7 +327,7 @@ for (const scheme of ["light", "dark"]) {
     await page.locator("#mic option", { hasText: "USB Headset" }).waitFor({ state: "attached" });
     assert.equal(await page.locator("#dev").isVisible(), false, "developer row hidden");
     const overflow = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
-    assert.ok(overflow <= 0, `fits the 420x360 window (overflow ${overflow}px)`);
+    assert.ok(overflow <= 0, `fits the 420x500 window (overflow ${overflow}px)`);
     await page.screenshot({ path: join(shots, `settings-${scheme}.png`) });
     const caps = () => page.locator("#hotkey kbd").allTextContents();
     assert.deepEqual(await caps(), ["⌥", "Space"]);
@@ -337,7 +347,7 @@ for (const scheme of ["light", "dark"]) {
     await page.locator("#hotkey").click();
     await page.getByRole("button", { name: "Cancel" }).click();
     assert.deepEqual(await caps(), ["⌃", "⌥", "K"], "Cancel keeps the shortcut");
-    await page.getByRole("button", { name: "Reset" }).click();
+    await page.locator("#hotkey-reset").click();
     await page.waitForFunction(() => document.querySelectorAll("#hotkey kbd").length === 2);
     // Hold to talk.
     await page.getByText("Hold to talk").click();
@@ -353,6 +363,101 @@ for (const scheme of ["light", "dark"]) {
     await ctx.close();
   });
 }
+
+// 6) Permissions (read by the app process) and the setup progress / failure states.
+for (const scheme of ["light", "dark"]) {
+  await check(`webkit ${scheme} settings: permissions with mixed statuses`, async () => {
+    const { ctx, page, errors } = await newPage(browsers.webkit, { scheme, viewport: SETTINGS_VP });
+    await page.goto(`${origin}/settings.html?mock=1&seek=boot:idle&perms=granted,denied,restart`);
+    await page.locator('[data-perm="screen_recording"]').getByText("Restart Grounder Voice to finish.").waitFor();
+    await page.locator('[data-perm="microphone"]').getByText("Allowed").waitFor();
+    await page.locator('[data-perm="accessibility"]').getByText(/Not working — turn Grounder Voice off and on again in Accessibility, or click Reset/).waitFor();
+    const overflow = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+    assert.ok(overflow <= 0, `fits the 420x500 window (overflow ${overflow}px)`);
+    await page.screenshot({ path: join(shots, `settings-permissions-${scheme}.png`) });
+    await page.locator('[data-perm="accessibility"]').getByRole("button", { name: "Allow" }).click();
+    await page.locator('[data-perm="accessibility"]').getByRole("button", { name: "Reset" }).click();
+    await page.getByRole("button", { name: "Restart" }).click();
+    const calls = await page.evaluate(() => (window.__invokes ?? []).filter((i) => ["request_permission", "reset_permission", "relaunch_app"].includes(i.cmd)).map((i) => i.cmd + ":" + (i.args?.kind ?? "")));
+    assert.deepEqual(calls, ["request_permission:accessibility", "reset_permission:accessibility", "relaunch_app:"]);
+    const polls = await page.evaluate(() => (window.__invokes ?? []).filter((i) => i.cmd === "permission_status").length);
+    await page.waitForTimeout(1200);
+    const polls2 = await page.evaluate(() => (window.__invokes ?? []).filter((i) => i.cmd === "permission_status").length);
+    assert.ok(polls2 > polls, "status is polled while the window is visible");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+}
+
+await check("chromium settings on Windows: only the microphone row", async () => {
+  const { ctx, page } = await newPage(browsers.chromium, { viewport: SETTINGS_VP });
+  await page.goto(`${origin}/settings.html?mock=1&seek=boot:idle&os=windows&perms=denied`);
+  await page.locator('[data-perm="microphone"]').getByRole("button", { name: "Allow" }).waitFor();
+  assert.equal(await page.locator(".perm").count(), 1);
+  await ctx.close();
+});
+
+await check("first-run models step: every phase from the mock engine", async () => {
+  const { ctx, page, errors } = await newPage(browsers.webkit, { viewport: SETUP_VP });
+  const phases = [
+    ["checking", "Checking models…"],
+    ["downloading", "Downloading Gemma 4 E4B — 1.2 GB of 5.0 GB"],
+    ["loading", "Loading the planner model…"],
+    ["speech", "Starting speech…"],
+    ["ready", "Ready"],
+  ];
+  for (const [mark, line] of phases) {
+    await page.goto(`${origin}/setup.html?mock=1&seek=setup:${mark}&step=models`);
+    await page.waitForFunction((l) => document.getElementById("phase")?.textContent === l, line, { timeout: 4000 });
+    const disabled = await page.getByRole("button", { name: "Continue" }).isDisabled();
+    assert.equal(disabled, mark !== "ready", `Continue at ${mark}`);
+  }
+  await page.getByRole("heading", { name: "Models ready" }).waitFor();
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+for (const scheme of ["light", "dark"]) {
+  await check(`webkit ${scheme} first-run: downloading with size, speed and time left`, async () => {
+    const { ctx, page } = await newPage(browsers.webkit, { scheme, viewport: SETUP_VP });
+    await page.goto(`${origin}/setup.html?mock=1&seek=setup:downloading&until=downloading-eta&step=models`);
+    await page.getByText(/Downloading Gemma 4 E4B — 1\.3 GB of 5\.0 GB, about \d+ min left/).waitFor({ timeout: 6000 });
+    await page.getByText("Planner · 5.0 GB").waitFor();
+    await page.screenshot({ path: join(shots, `setup-2-downloading-${scheme}.png`) });
+    await ctx.close();
+  });
+  await check(`webkit ${scheme} first-run: the engine stopped, with Retry and Show log`, async () => {
+    const { ctx, page } = await newPage(browsers.webkit, { scheme, viewport: SETUP_VP });
+    const probe = createServer();
+    await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+    const dead = probe.address().port;
+    await new Promise((r) => probe.close(r));
+    const err = encodeURIComponent("ModuleNotFoundError: No module named 'sounddevice'");
+    await page.goto(`${origin}/setup.html?engine=ws://127.0.0.1:${dead}/&step=models&health=failed&err=${err}`);
+    await page.getByRole("heading", { name: "Setup stopped" }).waitFor();
+    await page.locator("#fail-msg").getByText("The engine stopped:").waitFor();
+    await page.getByText("ModuleNotFoundError: No module named 'sounddevice'").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Continue" }).isDisabled(), true);
+    await page.screenshot({ path: join(shots, `setup-2-engine-stopped-${scheme}.png`) });
+    await page.getByRole("button", { name: "Show log" }).click();
+    await page.getByRole("button", { name: "Retry" }).click();
+    const cmds = await page.evaluate(() => (window.__invokes ?? []).map((i) => i.cmd).filter((c) => c === "restart_engine" || c === "reveal_engine_log"));
+    assert.deepEqual(cmds, ["reveal_engine_log", "restart_engine"]);
+    await ctx.close();
+  });
+}
+
+await check("island after a skipped setup: the shortcut shows Setting up… with the progress", async () => {
+  const { ctx, page } = await newPage(browsers.webkit, { scheme: "dark" });
+  await page.goto(`${origin}/panel.html?mock=1&seek=setup:downloading&${SCREENS.notch.q}`);
+  await page.waitForFunction(() => window.__poke && window.__island?.get().phase === "starting");
+  await page.evaluate(() => window.__poke());
+  await page.locator("#island").getByText("Setting up…").waitFor();
+  await page.locator("#island").getByText("Downloading Gemma 4 E4B — 1.2 GB of 5.0 GB").waitFor();
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: join(shots, "island-setting-up-notch-webkit-dark.png"), clip: { x: 476, y: 0, width: 560, height: 200 } });
+  await ctx.close();
+});
 
 for (const b of Object.values(browsers)) await b.close();
 server.close();

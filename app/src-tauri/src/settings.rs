@@ -20,6 +20,8 @@ pub struct AppSettings {
     pub developer: bool,
     /// The user confirmed that the agent may drive this computer (developer builds start on a VM).
     pub local_confirmed: bool,
+    /// Permissions the app has asked for once (a later "no" then means denied, not "not asked yet").
+    pub permissions_requested: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -31,6 +33,7 @@ impl Default for AppSettings {
             first_run_done: false,
             developer: std::env::var("GROUNDER_VOICE_DEV").map(|v| v == "1").unwrap_or(false),
             local_confirmed: false,
+            permissions_requested: Vec::new(),
         }
     }
 }

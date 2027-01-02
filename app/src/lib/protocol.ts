@@ -40,7 +40,7 @@ export type EngineEvent =
   | { type: "done"; summary: string; verified: boolean; answer?: string; outcome?: Outcome }
   | { type: "error"; code: string; message: string }
   | { type: "level"; rms: number }
-  | { type: "setup"; item: string; status: string; progress?: number; detail?: string; guide?: string }
+  | { type: "setup"; item: string; status: string; progress?: number; detail?: string; guide?: string; bytes?: number; total?: number }
   // Reply to every settings{get|set}: current values and the allowed options per key.
   | { type: "settings"; values: Record<string, unknown>; options?: Record<string, unknown[]> };
 
@@ -136,6 +136,8 @@ export function parseEvent(raw: string): EngineEvent | null {
         progress: isNum(v.progress) ? Math.max(0, Math.min(1, v.progress)) : undefined,
         detail: isStr(v.detail) ? v.detail : undefined,
         guide: isStr(v.guide) ? v.guide : undefined,
+        bytes: isNum(v.bytes) && v.bytes >= 0 ? v.bytes : undefined,
+        total: isNum(v.total) && v.total > 0 ? v.total : undefined,
       };
     case "settings":
     {

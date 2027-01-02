@@ -84,6 +84,51 @@ footer .hint {
 .row .status + button {
   margin-left: 2px;
 }
-.name small .off {
+.phase {
+  color: var(--text);
+  min-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.fail {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-bad) 9%, var(--surface));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--c-bad) 35%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+}
+.fail strong {
+  display: block;
+  font-weight: 600;
+}
+.fail code {
+  display: block;
+  margin-top: 4px;
+  font: 11px/15px var(--mono);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.fail .action-error {
+  margin: 8px 0 0;
   color: var(--c-bad);
+  font-size: 11px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.fail .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.skipnote {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
 }

@@ -145,6 +145,30 @@ async def step_setup() -> None:
     rep.write()
 
 
+async def step_perms() -> None:
+    """Allow → Screen Recording in First-run: the app itself calls CGRequestScreenCaptureAccess, which must add
+    Grounder Voice to System Settings → Privacy & Security → Screen & System Audio Recording."""
+    async with grounder("mac", "t3/voice-app ui check") as g:
+        r = await g.call("open", {"destination": {"window": "Grounder Voice::Set up Grounder Voice"}, "platform": "desktop"})
+        surf, rev = surface_of(r)
+        allows = re.findall(r'\{"label":"Allow","ref":"([^"]+)","role":"button"', r)
+        rep.check("First-run shows Allow for the permissions not yet given", len(allows) >= 2, f"{len(allows)} Allow buttons")
+        if allows:
+            # Rows are microphone, accessibility, screen recording: the last Allow is Screen Recording.
+            await g.call("act", {"surface": surf, "revision": rev, "action": {"op": "select", "ref": allows[-1]}})
+            time.sleep(4)
+            ws = sh("mac", WINLIST.replace("startsWith('Grounder')", "length >= 0"))
+            prompt = any(k in ws for k in ("universalAccessAuthWarn", "Screen Recording", "record this computer"))
+            shot("8-screen-request")
+            r2 = await g.call("open", {"destination": {"app": "System Settings"}, "platform": "desktop"})
+            listed = "Grounder Voice" in r2
+            shot("9-screen-recording-pane")
+            rep.check("Screen & System Audio Recording lists Grounder Voice after Allow", listed,
+                      ("system prompt seen; " if prompt else "") + re.sub(r"\s+", " ", r2[:240]))
+            sh("mac", 'pkill -x "System Settings"; pkill -f universalAccessAuthWarn; true')
+    rep.write()
+
+
 async def island_text(g) -> str:
     """The island's visible text, read through Accessibility (this activates nothing; run it last in a step)."""
     r = await g.call("open", {"destination": {"window": "Grounder Voice::Grounder island"}, "platform": "desktop"})
@@ -217,7 +241,10 @@ async def step_cleanup() -> None:
         out = sh("mac", 'pkill -f "gv-test/Grounder Voice.app" ; sleep 1; rm -rf "$HOME/gv-test" '
                         '"$HOME/Library/Application Support/dev.tinygrounder.voice" "$HOME/Library/Caches/dev.tinygrounder.voice" '
                         '"$HOME/Library/WebKit/dev.tinygrounder.voice" "$HOME/Library/Saved Application State/dev.tinygrounder.voice.savedState" '
-                        '"$HOME/Library/LaunchAgents/Grounder Voice.plist" /tmp/gvwin.js /tmp/gvwin2.js /tmp/gvfull.png /tmp/ta.plist; '
+                        '"$HOME/Library/LaunchAgents/Grounder Voice.plist" /tmp/gvwin.js; '
+                        'tccutil reset ScreenCapture dev.tinygrounder.voice >/dev/null 2>&1; '
+                        'tccutil reset Accessibility dev.tinygrounder.voice >/dev/null 2>&1; '
+                        'tccutil reset Microphone dev.tinygrounder.voice >/dev/null 2>&1; rm -f /tmp/gvwin2.js /tmp/gvfull.png /tmp/ta.plist; '
                         'echo left: $(ls -d "$HOME/gv-test" "$HOME/Library/Application Support/dev.tinygrounder.voice" 2>/dev/null | wc -l) '
                         '$(pgrep -f "Grounder Voice.app" | wc -l)')
         rep.check("app, its data and process removed", re.search(r"left:\s*0\s+0", out) is not None, out.strip()[-80:])
@@ -227,5 +254,5 @@ async def step_cleanup() -> None:
 if __name__ == "__main__":
     cmd, rest = sys.argv[1], sys.argv[2:]
     fn = {"install": lambda: step_install(rest[0]), "setup": step_setup, "hotkey": step_hotkey, "answer": lambda: step_answer(rest[0]),
-          "escesc": step_escesc, "shot": lambda: step_shot(rest[0]), "cleanup": step_cleanup}[cmd]
+          "escesc": step_escesc, "perms": step_perms, "shot": lambda: step_shot(rest[0]), "cleanup": step_cleanup}[cmd]
     asyncio.run(fn())

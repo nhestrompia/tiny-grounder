@@ -1,11 +1,16 @@
-// First-run: one step per screen. 1) permissions, 2) the model download, 3) try the shortcut.
+// First-run: one step per screen. 1) permissions, 2) the engine and models, 3) try the shortcut.
 
 import { viewerSource } from "../lib/source.ts";
-import type { IslandState, SetupItem } from "../lib/store.ts";
+import type { IslandState } from "../lib/store.ts";
 import { accelCaps } from "../lib/accel.ts";
 import { invoke, isTauri } from "../lib/tauri.ts";
 import type { AppSettings } from "../lib/tauri.ts";
 import { esc } from "../lib/html.ts";
+import { errorText } from "../lib/errors.ts";
+import { missingCount, permErrorKey, permErrorsAfterStatus, permRows, permRowsHtml, pollPerms, wirePermButtons } from "../lib/perms.ts";
+import type { PermErrors, PermStatus } from "../lib/perms.ts";
+import { RateMeter, setupView } from "../lib/setupPhase.ts";
+import type { EngineHealth, SetupView } from "../lib/setupPhase.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -14,62 +19,8 @@ interface SystemInfo {
   total_ram_gb: number;
 }
 
-interface Perm {
-  item: string;
-  name: string;
-  why: string;
-  pane: string;
-  os: Array<SystemInfo["os"]>;
-}
-
-// Item names and statuses: docs/voice-engine-protocol.md → "setup items and statuses".
-const PERMS: Perm[] = [
-  { item: "permission.microphone", name: "Microphone", why: "To hear you.", pane: "microphone", os: ["macos"] },
-  { item: "permission.windows_microphone", name: "Microphone", why: "To hear you. Also allow desktop apps.", pane: "microphone", os: ["windows"] },
-  { item: "permission.accessibility", name: "Accessibility", why: "To click and type for you.", pane: "accessibility", os: ["macos"] },
-  { item: "permission.screen_recording", name: "Screen Recording", why: "To read what is on screen.", pane: "screen_recording", os: ["macos"] },
-];
-
-const MODEL_NAMES: Record<string, string> = {
-  "model.e4b": "Planner (Gemma 4 E4B)",
-  "model.e2b": "Planner (Gemma 4 E2B)",
-  "model.tinyasr": "Speech recognition",
-  "model.silero": "Voice detection",
-  "model.smart-turn": "Turn detection",
-};
-
-const OTHER_NAMES: Record<string, string> = {
-  ram: "Memory",
-  llm: "Model server",
-  speech: "Speech engine",
-  target: "Computer connection",
-};
-
 const STEPS = ["perms", "models", "shortcut"] as const;
 type Step = (typeof STEPS)[number];
-
-const OK = new Set(["ok", "granted", "ready", "done"]);
-const BAD = new Set(["missing", "denied", "restricted", "error", "failed"]);
-const BUSY = new Set(["downloading", "verifying", "loading", "starting", "connecting", "restarted"]);
-
-function statusHtml(it: SetupItem | undefined, kind: "perm" | "model"): string {
-  if (!it) return `<span class="status">Checking…</span>`;
-  if (OK.has(it.status)) return `<span class="status ok">${kind === "perm" ? "Allowed" : "Ready"}</span>`;
-  if (it.status === "not_determined") return `<span class="status">Not asked yet</span>`;
-  if (it.status === "warning") return `<span class="status attention">${esc(it.detail ?? "Warning")}</span>`;
-  if (BUSY.has(it.status) && it.progress != null) return `<span class="status">${Math.round(it.progress * 100)}%</span>`;
-  if (BUSY.has(it.status))
-    return `<span class="status">${esc(it.status === "verifying" ? "Checking…" : it.status === "connecting" ? "Connecting…" : it.status === "restarted" ? "Restarted" : "Starting…")}</span>`;
-  if (BAD.has(it.status)) return `<span class="status bad">${kind === "perm" ? "Not allowed" : "Failed"}</span>`;
-  return `<span class="status">${esc(it.status)}</span>`;
-}
-
-/** Overall download progress: finished models count as 1, the rest by their own progress. */
-function totalProgress(models: SetupItem[]): number | null {
-  if (!models.length) return null;
-  const sum = models.reduce((a, m) => a + (OK.has(m.status) ? 1 : (m.progress ?? 0)), 0);
-  return sum / models.length;
-}
 
 async function main(): Promise<void> {
   const q = new URLSearchParams(location.search);
@@ -78,10 +29,18 @@ async function main(): Promise<void> {
   const mac = os === "macos";
   const ram = (!isTauri() && Number(q.get("ram"))) || sys.total_ram_gb;
   let app = await invoke<AppSettings>("get_app_settings");
-  const perms = PERMS.filter((p) => p.os.includes(os));
   let step: Step = (!isTauri() && (STEPS as readonly string[]).includes(q.get("step") ?? "") ? q.get("step") : "perms") as Step;
+  let perms: PermStatus | null = null;
+  let permErrors: PermErrors = {};
+  let health: EngineHealth | null = null;
+  let waitedFrom = performance.now();
+  let lastActivityAt = performance.now();
+  let lastActivityKey = "";
+  let actionError = "";
   let heard = "";
   let sawListening = false;
+  let view: SetupView | null = null;
+  const rates = new RateMeter();
 
   if (ram && ram < 16) {
     const el = $("ram");
@@ -89,71 +48,78 @@ async function main(): Promise<void> {
     el.innerHTML = `<strong>This computer has ${esc(Math.round(ram))} GB of memory.</strong>Grounder Voice is built for 16 GB or more. It will run, but replies will be slower.`;
   }
   $("perms-lead").textContent = mac
-    ? "Three permissions, asked once. Everything runs on this computer; nothing you say leaves it."
+    ? "Asked once. Everything runs on this computer; nothing you say leaves it."
     : "Everything runs on this computer; nothing you say leaves it.";
 
   const src = viewerSource();
 
-  function renderPerms(s: IslandState): number {
-    let left = 0;
-    $("perms").innerHTML = perms
-      .map((p) => {
-        const it = s.setup[p.item];
-        const needs = !it || !OK.has(it.status);
-        if (needs) left++;
-        // The button opens the exact pane, so the row needs no path; a denied permission says so in its line.
-        const right = needs
-          ? `<button type="button" data-pane="${esc(p.pane)}">${mac ? "Open Settings" : "Open"}</button>`
-          : statusHtml(it, "perm");
-        const why = it && BAD.has(it.status) ? `${p.why} <span class="off">Turned off in ${mac ? "System Settings" : "Settings"}.</span>` : esc(p.why);
-        return `<div class="row"><div class="name">${esc(p.name)}<small>${why}</small></div>${right}</div>`;
-      })
-      .join("");
-    return left;
+  function renderPerms(): number {
+    if (!perms) return 0;
+    const html = permRowsHtml(permRows(perms), permErrors);
+    const el = $("perms");
+    if (el.dataset.html !== html) {
+      el.dataset.html = html;
+      el.innerHTML = html;
+    }
+    return missingCount(perms);
   }
 
   function renderModels(s: IslandState): void {
-    const items = Object.values(s.setup);
-    const models = items.filter((i) => i.item.startsWith("model."));
-    // Other checks only appear when they need attention.
-    const other = items.filter(
-      (i) => !i.item.startsWith("model.") && !i.item.startsWith("permission.") && (BAD.has(i.status) || i.status === "warning"),
-    );
-    if (models.length || other.length)
-      $("models").innerHTML = [
-        ...models.map(
-          (m) =>
-            `<div class="row"><div class="name">${esc(MODEL_NAMES[m.item] ?? m.item.slice(6))}${m.status === "failed" && m.detail ? `<small>${esc(m.detail)}</small>` : ""}</div>${statusHtml(m, "model")}</div>`,
-        ),
-        ...other.map(
-          (o) =>
-            `<div class="row"><div class="name">${esc(OTHER_NAMES[o.item] ?? o.item)}${o.detail && o.status !== "warning" ? `<small>${esc(o.detail)}</small>` : ""}</div>${statusHtml(o, "model")}</div>`,
-        ),
-      ].join("");
-    const p = totalProgress(models);
+    rates.feed(s.setup, performance.now());
+    const now = performance.now();
+    const key = JSON.stringify([
+      s.conn,
+      s.phase,
+      s.detail,
+      s.engineVersion,
+      Object.values(s.setup).map((i) => [i.item, i.status, i.progress, i.bytes, i.total, i.detail]),
+    ]);
+    if (key !== lastActivityKey) {
+      lastActivityKey = key;
+      lastActivityAt = now;
+    }
+    view = setupView(s, { health, waitedMs: now - waitedFrom, stalledMs: now - lastActivityAt, rates });
+    const v = view;
+    $("phase").textContent = v.line;
+    $("phase").hidden = !!v.failure; // the failure box says it
+    $("models-title").textContent = v.failure ? "Setup stopped" : v.ready && v.line === "Ready" ? "Models ready" : "Getting the models";
     const bar = $("total-bar");
-    (bar.firstElementChild as HTMLElement).style.transform = `scaleX(${(p ?? 0).toFixed(3)})`;
-    bar.setAttribute("aria-valuenow", String(Math.round((p ?? 0) * 100)));
-    $("total-pct").textContent = p == null ? "" : `${Math.round(p * 100)}%`;
-    const done = p === 1;
-    $("models-title").textContent = done ? "Models ready" : "Getting the models";
-    $("models-lead").textContent = done
-      ? "Everything is on this computer."
-      : s.conn === "closed"
-        ? "The engine is not running yet."
-        : "A one-time download. You can keep using your computer.";
+    (bar.firstElementChild as HTMLElement).style.transform = `scaleX(${(v.progress ?? 0).toFixed(3)})`;
+    bar.setAttribute("aria-valuenow", String(Math.round((v.progress ?? 0) * 100)));
+    $("total-pct").textContent = v.progress == null ? "" : `${Math.round(v.progress * 100)}%`;
+    (bar.parentElement as HTMLElement).hidden = v.progress == null;
+    const models = $("models");
+    models.hidden = v.models.length === 0;
+    models.innerHTML = v.models
+      .map((m) => {
+        const sub = [m.role, m.size].filter(Boolean).join(" · ");
+        const cls = m.state === "present" ? "ok" : m.state === "failed" ? "bad" : "";
+        const detail = m.state === "failed" && m.detail ? ` <span class="off">${esc(m.detail)}</span>` : "";
+        return `<div class="row"><div class="name">${esc(m.name)}${sub || detail ? `<small>${esc(sub)}${detail}</small>` : ""}</div><span class="status ${cls}">${esc(m.label)}</span></div>`;
+      })
+      .join("");
+    $("fail").hidden = !v.failure;
+    if (v.failure) {
+      $("fail-msg").textContent = v.failure.message;
+      $("fail-detail").textContent = v.failure.detail ?? "";
+      $("fail-detail").hidden = !v.failure.detail;
+    }
+    $("skipnote").hidden = v.ready;
+    if (!v.failure) actionError = "";
+    const ae = $("action-error");
+    ae.textContent = actionError;
+    ae.hidden = !actionError;
   }
 
   function renderShortcut(s: IslandState): void {
-    const hero = $("hero");
-    hero.replaceChildren(...accelCaps(app.hotkey, mac).map((k) => Object.assign(document.createElement("kbd"), { textContent: k })));
+    $("hero").replaceChildren(...accelCaps(app.hotkey, mac).map((k) => Object.assign(document.createElement("kbd"), { textContent: k })));
     $("shortcut-lead").textContent =
       app.hotkey_mode === "hold" ? "Hold the shortcut while you talk, then let go." : "Press the shortcut, then say what you want done.";
     if (s.phase === "listening" || s.phase === "hearing") sawListening = true;
     if (sawListening && s.turn) heard = s.turn;
     const tried = $("tried");
     tried.classList.toggle("ok", !!heard);
-    tried.textContent = heard ? `Heard: “${heard}”` : sawListening ? "Listening…" : "";
+    tried.textContent = heard ? `Heard: “${heard}”` : sawListening ? "Listening…" : view && !view.ready ? "Setup isn’t finished yet, so it can’t listen." : "";
   }
 
   function render(): void {
@@ -161,24 +127,49 @@ async function main(): Promise<void> {
     const i = STEPS.indexOf(step);
     for (const sec of document.querySelectorAll<HTMLElement>(".step")) sec.hidden = sec.dataset.step !== step;
     document.querySelectorAll("#dots i").forEach((d, j) => d.classList.toggle("on", j === i));
-    const left = renderPerms(s);
+    const left = renderPerms();
     renderModels(s);
     renderShortcut(s);
+    const ready = !!view?.ready;
     $("back").hidden = i === 0;
-    $("later").hidden = i === STEPS.length - 1;
-    const next = $("next");
-    if (step === "perms") next.textContent = left ? "Continue anyway" : "Continue";
-    else if (step === "models") next.textContent = "Continue";
-    else next.textContent = "Done";
-
+    $("later").hidden = step !== "perms";
+    $("skip").hidden = step !== "models" || ready;
+    const next = $("next") as HTMLButtonElement;
+    next.disabled = step === "models" && !ready;
+    next.textContent = step === "perms" ? (left ? "Continue anyway" : "Continue") : step === "models" ? "Continue" : "Done";
   }
 
+  const applyPerms = (st: PermStatus | null) => {
+    if (!st) return;
+    perms = st;
+    permErrors = permErrorsAfterStatus(permErrors, permRows(st));
+    render();
+  };
   src.subscribe(render);
   render();
+  pollPerms(applyPerms);
+  // The app watches its engine process: a crash shows at once, with the log's last error.
+  const pollHealth = async () => {
+    health = await invoke<EngineHealth>("engine_health").catch(() => null);
+    render();
+  };
+  void pollHealth();
+  setInterval(() => document.visibilityState === "visible" && void pollHealth(), 1000);
 
-  $("perms").addEventListener("click", (e) => {
-    const b = (e.target as HTMLElement).closest("button");
-    if (b?.dataset.pane) void invoke("open_privacy_pane", { pane: b.dataset.pane });
+  wirePermButtons($("perms"), {
+    onAction: (action) => {
+      delete permErrors[permErrorKey(action)];
+      render();
+    },
+    onError: (action, message) => {
+      permErrors = { ...permErrors, [permErrorKey(action)]: message };
+      render();
+    },
+    after: async () => {
+      const st = await invoke<PermStatus>("permission_status").catch(() => null);
+      if (st) applyPerms(st);
+      else render();
+    },
   });
   const go = (d: number) => {
     const i = Math.min(Math.max(STEPS.indexOf(step) + d, 0), STEPS.length - 1);
@@ -196,6 +187,32 @@ async function main(): Promise<void> {
   $("next").addEventListener("click", () => (step === "shortcut" ? void finish(true) : go(1)));
   $("back").addEventListener("click", () => go(-1));
   $("later").addEventListener("click", () => void finish(false));
+  $("skip").addEventListener("click", () => go(1));
+  $("retry").addEventListener("click", async () => {
+    try {
+      await invoke("restart_engine");
+      actionError = "";
+      waitedFrom = performance.now();
+      lastActivityAt = performance.now();
+      lastActivityKey = "";
+      health = null;
+      render();
+      void pollHealth();
+    } catch (e) {
+      actionError = `Couldn’t restart the engine: ${errorText(e)}`;
+      render();
+    }
+  });
+  $("show-log").addEventListener("click", async () => {
+    try {
+      await invoke("reveal_engine_log");
+      actionError = "";
+      render();
+    } catch (e) {
+      actionError = `Couldn’t show the log: ${errorText(e)}`;
+      render();
+    }
+  });
   $("change").addEventListener("click", () => void invoke("open_window", { label: "settings" }));
   window.addEventListener("focus", async () => {
     // The shortcut may have changed in Settings.
