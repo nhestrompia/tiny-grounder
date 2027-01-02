@@ -2291,15 +2291,50 @@ class VoiceSession(SkillsSession):
 
     # -- open: an app or an address
 
+    async def do_unavailable(self, step: Step, rep: StepReport) -> None:
+        """A known app this OS doesn't have and has no equivalent for: fail at once (the run ends, saying so)."""
+        rep.path, rep.ok, rep.verified = "rule", False, False
+        rep.error = f"{step.args.get('app')} isn't on {step.args.get('os') or 'this computer'}"
+
     async def do_open(self, step: Step, rep: StepReport) -> None:
         if step.args.get("url") or step.args.get("address"):
             await self.open_address(step, rep)
             return
-        res = await self.skill("open_app", {"app": step.args["app"], "window": None})
-        if not res.ok and step.args["app"] in BROWSERS:
+        app = step.args["app"]
+        if app in BROWSERS and self.platform_key() == "windows" and await self.to_browser():
+            # Windows: the browser is not launchable by name (an open by name searches for ~8 s and returns
+            # whatever is in front): the web path's way in, an open browser window or the desktop shortcut
+            title = clean_title(active_title(self._last_receipt)) or self.front_title()
+            rep.path, rep.ok, rep.verified, rep.evidence = "rule", True, True, f"front window {title!r}"
+            self.mark_verified("open_app", {"app": app}, rep.evidence)  # counts for the finish rule
+            return
+        before = getattr(self._last_receipt, "surface", "") if self._last_receipt is not None else ""
+        res = await self.skill("open_app", {"app": app, "window": None})
+        if not res.ok and app in BROWSERS:
             await self.launch_browser()
-            res = await self.skill("open_app", {"app": step.args["app"], "window": None})
+            res = await self.skill("open_app", {"app": app, "window": None})
         self.settle(rep, res, "rule")
+        if rep.ok and not self.came_to_front(app, before):
+            # the open "succeeded" on the window that was already in front (an app that isn't there: "open religious")
+            rep.ok = rep.verified = False
+            rep.error = f"not found: no app called {app!r} came to the front (still {self.front_title()!r})"
+
+    def came_to_front(self, app: str, before: str) -> bool:
+        """After an open: the front window is another one than before, or its title (or surface) names the app."""
+        r = self._last_receipt
+        surface = getattr(r, "surface", "") if r is not None else ""
+        if before and surface and surface != before:
+            return True
+        title = norm_label(f"{clean_title(active_title(r))} {self.front_title()} {surface}")
+        words = [w for w in norm_label(app).split() if len(w) > 2 and w not in ("microsoft", "the", "app")]
+        if words and all(w in title for w in words):
+            return True
+        if before:
+            return False
+        # nothing was looked at before (the open ran ahead of the split): an open by name that found no app
+        # returns the window in front with status "partial", never "arrived"
+        data = getattr(r, "data", None)
+        return not (isinstance(data, dict) and data.get("status") == "partial")
 
     async def launch_browser(self) -> bool:
         """Windows: the browser is not on PATH, so open it from its desktop shortcut."""
@@ -5061,6 +5096,8 @@ class VoiceSession(SkillsSession):
                 if self.ask:
                     # none of the candidates fits (or the answer is not on the page): ask instead of a guess
                     return await self.ask_user(result, self.ask, "step ask")
+                if step.type == "unavailable":  # nothing to re-plan: the app isn't on this OS
+                    return await self.hand_over(result, rep.error)
                 if self.settings.splitter == "grammar" and self.replans < self.MAX_REPLANS:
                     self.replans += 1
                     more, why = await self.replan(done, step, rep)

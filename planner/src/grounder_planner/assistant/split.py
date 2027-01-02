@@ -20,7 +20,7 @@ import json
 import re
 from typing import Any
 
-from .steps import TLDS, known_domain, said_domain, LANGUAGES, split_location, SETTINGS, Step, app_name, site_override, strip_article, url_q, web_intent, WebIntent
+from .steps import TLDS, known_domain, said_domain, LANGUAGES, split_location, SETTINGS, Step, app_name, app_step, site_override, strip_article, url_q, web_intent, WebIntent
 
 WEB_INTENTS = ["weather", "convert", "translate", "define", "directions", "place", "music", "video", "news", "chart",
                "price", "wiki", "search", "site"]
@@ -500,7 +500,11 @@ def to_steps(slot_steps: list[dict[str, Any]], request: str, platform: str, stri
         if kind == "search" and not _own_words(a.get("query") or "", request) and not _query_words_in(a.get("query") or "", request):
             raise SplitRefused(f"search query {a.get('query')!r} is not the request's own words")
         if kind in ("open", "quit"):
-            app = app_name(a["app"], platform) or strip_article(a["app"])
+            st = app_step(kind, a["app"], platform, "split")
+            if st is not None:
+                out.append(st)
+                continue
+            app = strip_article(a["app"])
             if app.islower():  # the compiler's form for an app it has no alias for
                 app = " ".join(w.capitalize() for w in app.split())
             out.append(Step(kind, {"app": app}, source="split"))

@@ -3084,3 +3084,52 @@ def test_a_recovery_plan_out_of_range_asks_too(monkeypatch) -> None:
     again = {"steps": [{"type": "set_value", "args": {"control": "volume", "value": 400, "unit": "percent", "delta": None}}]}
     s, result, sent, ran = run_plan(monkeypatch, [first, again], None, [(False, "x")], request="set the volume to 40")
     assert len(ran) == 1 and "goes from 0 to 100" in sent[-1]["blocked"]
+
+
+def _open_session(monkeypatch, receipt, platform="windows"):
+    s = make_session()
+    s.platform_key = lambda: platform
+    s.result = SimpleNamespace(skills_verified=0)
+
+    async def fake_skill(name, args, **kw):
+        s._last_receipt = receipt  # the open's receipt: the window in front afterwards
+        return SimpleNamespace(ok=True, verified=True, evidence=f"front window {receipt.data['title']!r}", error="")
+
+    monkeypatch.setattr(s, "skill", fake_skill)
+    return s
+
+
+def test_open_run_ahead_of_the_split_that_found_no_app_is_not_verified(monkeypatch) -> None:
+    # "open religious" on Windows: nothing was looked at before, the open by name returned the Edge window
+    # in front with status "partial"
+    edge = SimpleNamespace(surface="uia-1", data={"status": "partial", "title": "Search - Profile 1 - Microsoft Edge"},
+                           text="")
+    s = _open_session(monkeypatch, edge)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open(vs.Step("open", {"app": "Religious"}), rep))
+    assert not rep.ok and not rep.verified and rep.error.startswith("not found")
+
+
+def test_open_run_ahead_of_the_split_that_arrived_is_verified(monkeypatch) -> None:
+    pad = SimpleNamespace(surface="uia-2", data={"status": "arrived", "title": "Untitled - Notepad"}, text="")
+    s = _open_session(monkeypatch, pad)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open(vs.Step("open", {"app": "Calculator"}), rep))
+    assert rep.ok and rep.verified
+
+
+def test_windows_browser_open_counts_for_the_finish_rule(monkeypatch) -> None:
+    # "open Safari" -> Microsoft Edge through the web path: the step is verified and the finish rule sees it
+    s = make_session()
+    s.platform_key = lambda: "windows"
+    s.result = SimpleNamespace(skills_verified=0)
+    s.verified_any = False
+    s._last_receipt = SimpleNamespace(surface="uia-1", data={"surface": {"title": "Start - Microsoft Edge"}}, text="")
+
+    async def fake_to_browser():
+        return True
+
+    monkeypatch.setattr(s, "to_browser", fake_to_browser)
+    rep = vs.StepReport({})
+    asyncio.run(s.do_open(vs.Step("open", {"app": "Microsoft Edge"}), rep))
+    assert rep.ok and rep.verified and s.verified_any and s.result.skills_verified == 1

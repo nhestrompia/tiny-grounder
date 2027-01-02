@@ -34,7 +34,8 @@ from .cleanup import clean
 from .heard_check import answer_to
 
 PLANNER_DIR = Path(__file__).resolve().parents[3]
-REPO = PLANNER_DIR.parent
+# the checkout that holds tools/vm_mcp.py (the VM targets); a packaged engine is pointed at one with GROUNDER_VOICE_REPO
+REPO = Path(os.environ.get("GROUNDER_VOICE_REPO") or PLANNER_DIR.parent)
 SAMPLE_RATE = 16000
 STATE_DIR = Path(os.environ.get("GROUNDER_VOICE_HOME", Path.home() / ".grounder-voice"))
 
@@ -55,7 +56,9 @@ def target_command(target: str, session: bool = False) -> tuple[str, str]:
     kind = {"win-vm": "win", "mac-vm": "mac"}.get(target)
     if kind:
         inner = (f"cd {shlex.quote(str(REPO))} && exec {shlex.quote(py_cmd)} -m tools.vm_mcp {kind} --label 't3/voice-v0 voice'"
-                 + (" --session" if session else ""))
+                 + (" --session" if session else "")
+                 + (f" --lock-wait {float(os.environ['GROUNDER_VOICE_LOCK_WAIT']):g}"
+                    if os.environ.get("GROUNDER_VOICE_LOCK_WAIT") else ""))
         # what tiny-grounder can't set or read in the VM (volume, appearance, screenshots) goes through the VM's own
         # shell, inside the session that holds the VM lock (assistant/shell.py)
         os.environ.setdefault("GROUNDER_VOICE_SHELL", vm_shell_command(kind))
@@ -266,7 +269,9 @@ async def run_request(text: str, args: argparse.Namespace, client: Any = None) -
     from ..cli import run_session
     from ..config import load_config
 
-    cfg = load_config(args.config, {"planner.voice_strict": args.no_address_bar, "planner.voice_learn": not args.no_learn})
+    overrides = {"planner.voice_strict": args.no_address_bar, "planner.voice_learn": not args.no_learn,
+                 **(getattr(args, "config_overrides", None) or {})}  # the engine daemon: its own llama-server URL
+    cfg = load_config(args.config, overrides)
     if args.server_command:
         command, platform = args.server_command, args.platform
     else:
@@ -340,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "recipes":
         return cmd_recipes(argv[1:])
+    if argv and argv[0] == "serve":
+        from ..engine.server import main as serve_main
+
+        return serve_main(argv[1:])
     if argv and argv[0] == "echo-test":  # spoken replies on this machine's speakers: self-triggers and talk-over
         from ..speech.echotest import main as echo_test
 

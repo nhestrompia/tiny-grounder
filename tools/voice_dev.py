@@ -74,10 +74,16 @@ def take_lock(kind: str, label: str, wait: float = 1800.0) -> Path:
             lock.mkdir()
             break
         except FileExistsError:
+            from tools.vm_mcp import reclaim_if_dead
+
+            if reclaim_if_dead(lock):
+                continue
             if time.time() > end:
                 raise SystemExit(f"{lock} still held after {wait:.0f}s")
             time.sleep(5)
-    (lock / "owner").write_text(f"{label} {datetime.now():%Y-%m-%d %H:%M:%S}\n", encoding="utf-8")
+    from tools.vm_mcp import owner_line
+
+    (lock / "owner").write_text(owner_line(label), encoding="utf-8")
     return lock
 
 

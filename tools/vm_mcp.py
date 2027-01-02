@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -38,6 +39,38 @@ def debug(msg: str) -> None:
             fh.write(f"vm_mcp {time.strftime('%H:%M:%S')} {msg}\n")
 
 
+def owner_line(label: str) -> str:
+    """The lock's owner file: "<label> <date> pid=<pid>" (the pid lets a dead holder's lock be reclaimed)."""
+    return f"{label} {datetime.now():%Y-%m-%d %H:%M:%S} pid={os.getpid()}\n"
+
+
+def reclaim_if_dead(lock: Path) -> bool:
+    """Remove ``lock`` when its owner file names a pid that is no longer running (a holder killed with SIGKILL never
+    ran its release). A lock without a pid (older writers) is never touched."""
+    try:
+        text = (lock / "owner").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    m = re.search(r"\bpid=(\d+)\s*$", text)
+    if not m:
+        return False
+    pid = int(m.group(1))
+    try:
+        os.kill(pid, 0)
+        return False  # alive (or not ours to signal: treat as alive)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return False
+    try:
+        (lock / "owner").unlink(missing_ok=True)
+        lock.rmdir()
+    except OSError:
+        return False
+    debug(f"reclaimed {lock}: its holder (pid {pid}) is gone")
+    return True
+
+
 def take_lock(kind: str, label: str, wait_seconds: float = 900.0) -> Path:
     lock = LOCKS[kind]
     end = time.time() + wait_seconds
@@ -46,10 +79,12 @@ def take_lock(kind: str, label: str, wait_seconds: float = 900.0) -> Path:
             lock.mkdir()
             break
         except FileExistsError:
+            if reclaim_if_dead(lock):
+                continue
             if time.time() > end:
                 raise SystemExit(f"vm_mcp: {lock} still held after {wait_seconds:.0f}s")
             time.sleep(5)
-    (lock / "owner").write_text(f"{label} {datetime.now():%Y-%m-%d %H:%M:%S}\n", encoding="utf-8")
+    (lock / "owner").write_text(owner_line(label), encoding="utf-8")
     return lock
 
 
@@ -106,13 +141,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log", default="", help="proxy log (JSONL); default: a temp file")
     parser.add_argument("--no-lock", action="store_true", help="the caller already holds the VM lock")
     parser.add_argument("--session", action="store_true", help="one process for a voice session (see above)")
+    parser.add_argument("--lock-wait", type=float, default=900.0, help="seconds to wait for a VM lock another holds")
     args = parser.parse_args(argv)
     if args.session:
         args.max_calls = max(args.max_calls, 100000)
         if args.kind == "win":
             os.environ["PATH"] = f"{MUX}{os.pathsep}{os.environ.get('PATH', '')}"
     log = Path(args.log) if args.log else Path(f"/tmp/vm_mcp-{os.getpid()}.jsonl")
-    lock = None if args.no_lock else take_lock(args.kind, args.label)
+    lock = None if args.no_lock else take_lock(args.kind, args.label, args.lock_wait)
     bridge = None
     tunnel = None
     child = None

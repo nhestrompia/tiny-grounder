@@ -74,6 +74,19 @@ APP_ALIASES = {
 }
 BROWSERS = {"Safari", "Microsoft Edge", "Google Chrome", "Firefox"}
 
+# an app that only the other OS has -> what this OS uses instead ("Safari isn't on Windows, so I used Edge")
+EQUIVALENTS = {
+    "windows": {"Safari": "Microsoft Edge", "Notes": "Notepad", "TextEdit": "Notepad", "Finder": "File Explorer",
+                "System Settings": "Settings", "Stickies": "Sticky Notes", "Preview": "Photos",
+                "QuickTime Player": "Media Player", "Music": "Media Player", "App Store": "Microsoft Store"},
+    "macos": {"Microsoft Edge": "Safari", "Notepad": "TextEdit", "File Explorer": "Finder", "Settings": "System Settings",
+              "Sticky Notes": "Stickies", "Paint": "Preview", "Snipping Tool": "Screenshot",
+              "Media Player": "QuickTime Player"},
+}
+# known apps with nothing equivalent on the other OS: the request ends at once, saying so
+UNAVAILABLE = {"windows": {"FaceTime", "Messages", "Shortcuts", "Font Book", "Dictionary", "Stocks"}, "macos": set()}
+OS_NAMES = {"windows": "Windows", "macos": "macOS"}
+
 SITES = {
     # spoken site -> domain
     "youtube": "youtube.com", "you tube": "youtube.com", "google": "google.com", "bing": "bing.com",
@@ -679,18 +692,66 @@ def split_clauses(text: str) -> list[str]:
     return parts
 
 
-def app_name(spoken: str, platform: str) -> str | None:
-    """The app a spoken name means on this platform (None: not a known app)."""
+def _os(platform: str) -> str:
+    return "windows" if platform == "windows" else "macos"
+
+
+def _alias_key(spoken: str) -> str:
     s = strip_article(norm(spoken)).removesuffix(" app").strip()
     if s not in APP_ALIASES:
         # spacing and case are not part of a name: speech writes "text edit", "quick time", "Face Time", "safari"
         squash = s.replace(" ", "").replace("-", "")
         s = next((k for k in APP_ALIASES if k.replace(" ", "").replace("-", "") == squash), "") or next(
             (k for k, apps in APP_ALIASES.items() if any(a and a.casefold().replace(" ", "") == squash for a in apps)), s)
+    return s
+
+
+def other_os_app(spoken: str, platform: str) -> str | None:
+    """The app's name on the other OS when this one has none under that name ("safari" on Windows -> "Safari")."""
+    s = _alias_key(spoken)
+    if s not in APP_ALIASES:
+        return None
+    mac, win = APP_ALIASES[s]
+    here, there = (win, mac) if _os(platform) == "windows" else (mac, win)
+    return there if (there and not here) else None
+
+
+def app_name(spoken: str, platform: str) -> str | None:
+    """The app a spoken name means on this platform (None: not a known app). An app only the other OS has maps to
+    this OS's equivalent (EQUIVALENTS); ``app_substitute`` says when that happened."""
+    s = _alias_key(spoken)
     if s in APP_ALIASES:
         mac, win = APP_ALIASES[s]
-        return (win if platform == "windows" else mac) or None
+        app = (win if _os(platform) == "windows" else mac) or None
+        if app is None and (mac or win):
+            app = EQUIVALENTS[_os(platform)].get(mac or win or "")
+        return app
     return None
+
+
+def app_substitute(spoken: str, platform: str) -> str | None:
+    """The name the user asked for when ``app_name`` gave this OS's equivalent instead ("Safari"), else None."""
+    there = other_os_app(spoken, platform)
+    return there if there and there in EQUIVALENTS[_os(platform)] else None
+
+
+def app_unavailable(spoken: str, platform: str) -> str | None:
+    """A known app this OS doesn't have and has no equivalent for ("FaceTime" on Windows), else None."""
+    there = other_os_app(spoken, platform)
+    return there if there and there in UNAVAILABLE[_os(platform)] else None
+
+
+def app_step(kind: str, spoken: str, platform: str, source: str) -> "Step | None":
+    """open/quit for a spoken app name: the app, its equivalent here (noted in ``instead_of``), or an ``unavailable``
+    step that ends the request at once; None when the words are not a known app."""
+    gone = app_unavailable(spoken, platform)
+    if gone:
+        return Step("unavailable", {"app": gone, "os": OS_NAMES[_os(platform)]}, source)
+    app = app_name(spoken, platform)
+    if not app:
+        return None
+    asked = app_substitute(spoken, platform)
+    return Step(kind, {"app": app, **({"instead_of": asked, "os": OS_NAMES[_os(platform)]} if asked else {})}, source)
 
 
 ON = r"(?:on|true|enable|enabled|1)"
@@ -803,9 +864,9 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
     # quit an app: "quit the calculator" (a tab or a window is not an app)
     m = re.match(r"^(?:close|quit|exit|shut down)\s+(?P<x>.+?)$", t)
     if m and not re.search(r"\b(?:tab|tabs|window|dialog|popup)$", m.group("x")):
-        app = app_name(re.sub(r"\s+(?:app|application)$", "", m.group("x")), platform)
-        if app:
-            return [Step("quit", {"app": app}, c)]
+        st = app_step("quit", re.sub(r"\s+(?:app|application)$", "", m.group("x")), platform, c)
+        if st is not None:
+            return [st]
 
     # a change to a known system setting (the settings index in the skill library): open the app, the pane, set the control
     setting = setting_clause(c, t, platform)
@@ -827,18 +888,18 @@ def parse_clause(clause: str, platform: str, prev: list[Step]) -> list[Step] | N
     # "i need the calculator", "get me the reminders app"
     m = re.match(r"^(?:i need|i want|get me|give me)\s+(?P<x>.+?)$", t)
     if m:
-        app = app_name(re.sub(r"\s+(?:app|application|window)$", "", m.group("x")), platform)
-        if app:
-            return [Step("open", {"app": app}, c)]
+        st = app_step("open", re.sub(r"\s+(?:app|application|window)$", "", m.group("x")), platform, c)
+        if st is not None:
+            return [st]
 
     # open / launch an app (or a site inside a desktop request)
     m = re.match(r"^(?:open|launch|start|bring up|fire up|run|switch to|go to|bring)\s+(?:up\s+)?(?P<x>.+?)$", t)
     if m:
         x = m.group("x")
         x = re.sub(r"\s+(?:app|application|window)$", "", x)
-        app = app_name(x, platform)
-        if app:
-            return [Step("open", {"app": app}, c)]
+        st = app_step("open", x, platform, c)
+        if st is not None:
+            return [st]
         if prev and m.group(0).startswith(("go to", "switch to")):
             return [Step("go_to", {"place": strip_article(x)}, c)]
         tab = re.match(r"^(?:the\s+)?(?P<x>.+?)\s+tab$", x)
@@ -1252,4 +1313,4 @@ def _fold(steps: list[Step]) -> list[Step]:
     return out
 
 
-__all__ = ["known_domain", "said_domain", "split_generic", "NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name"]
+__all__ = ["known_domain", "said_domain", "split_generic", "NamedSite", "named_site", "site_override", "same_site", "Step", "STEP_TYPES", "WebIntent", "compile_request", "split_clauses", "parse_clause", "web_intent", "app_name", "app_step", "app_substitute", "app_unavailable"]

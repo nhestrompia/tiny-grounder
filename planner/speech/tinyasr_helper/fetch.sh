@@ -21,8 +21,11 @@ FILES=(
 )
 [ -n "${EXTRA_PACK:-}" ] && FILES+=("en-es-it-pt.tzf 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20 93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3")
 
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-crate_sha() { (cd vendor/tinyasr && find Cargo.toml src include -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1); }
+# shasum (macOS) or sha256sum (Linux, Git Bash on Windows): the same "hash  path" lines
+if command -v shasum >/dev/null 2>&1; then SHA256=(shasum -a 256); else SHA256=(sha256sum); fi
+sha() { "${SHA256[@]}" "$1" | cut -d' ' -f1; }
+# (sha256sum on Git Bash marks binary mode as "hash *path": normalize to "hash  path" before the outer hash)
+crate_sha() { (cd vendor/tinyasr && find Cargo.toml src include -type f | LC_ALL=C sort | xargs "${SHA256[@]}" | sed 's/ [*]/  /' | "${SHA256[@]}" | cut -d' ' -f1); }
 
 # -- crate
 if [ ! -d vendor/tinyasr/.git ] || [ "$(git -C vendor/tinyasr rev-parse HEAD 2>/dev/null)" != "$CRATE_REV" ]; then
@@ -41,15 +44,16 @@ want=$(cat crate.sha256)
 echo "crate ok: $CRATE_REV sha256 $got"
 # our one patch: each beam search records its n-best on the calling thread (Models::take_nbest), for word
 # confidences and short turns; Models::decode_span decodes a span with no VAD (the short-turn fallback)
-git -C vendor/tinyasr apply "$(pwd)/confidence.patch"
+git -C vendor/tinyasr apply "$(pwd -W 2>/dev/null || pwd)/confidence.patch"   # pwd -W: a Windows path under Git Bash
 got=$(crate_sha)
 want=$(cat crate.patched.sha256)
 [ "$got" = "$want" ] || { echo "patched crate sha256 $got != $want (crate.patched.sha256)" >&2; exit 1; }
 echo "patched ok: confidence.patch sha256 $got"
 
-# -- weights
+# -- weights (SKIP_WEIGHTS=1: build only, e.g. the packaging job; the engine downloads them on first run)
+[ -n "${SKIP_WEIGHTS:-}" ] && FILES=()
 mkdir -p "$HOME_DIR"
-for row in "${FILES[@]}"; do
+for row in ${FILES[@]+"${FILES[@]}"}; do
   read -r name gzsha filesha <<<"$row"
   out="$HOME_DIR/$name"
   if [ -f "$out" ] && [ "$(sha "$out")" = "$filesha" ]; then echo "ok   $name"; continue; fi

@@ -5,6 +5,9 @@ did and whether it checked the result. No cloud model runs at any point: speech 
 resident helper process, ~60 ms from speech end to text; Parakeet TDT stays a config option), the only language model is Gemma 4 E4B (Q4_K_M, llama.cpp, local; E2B in voice-v0), and every action goes through
 tiny-grounder's MCP tools.
 
+The desktop app talks to the engine daemon (`grounder-voice serve`): protocol, sidecar layout and setup are in
+[voice-engine-protocol.md](voice-engine-protocol.md).
+
 ## Run it (current setup: voice-v5, Gemma 4 E4B, `planner/configs/voice-v5.toml`)
 
 Everything runs on the host Mac. The only GUI it drives is the VM's (`--target mac-vm` or `--target win-vm`); the
